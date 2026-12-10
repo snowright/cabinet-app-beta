@@ -217,6 +217,44 @@ function useKeyboardOpen() {
   return open;
 }
 
+// ─── TOASTS — one confirmation system for every action (2026-12-10) ──────────
+// toast("Added to your cabinet ✓", { action: { label: "View", onClick } })
+// toast("Couldn't save — try again", { error: true })
+const toastListeners = new Set();
+let toastSeq = 0;
+function toast(message, opts = {}) {
+  const t = { id: ++toastSeq, message, error: !!opts.error, action: opts.action || null, duration: opts.duration || (opts.action ? 4500 : 2800) };
+  if (!t.error) { try { navigator.vibrate?.(8); } catch {} }   // light haptic where supported (Android)
+  toastListeners.forEach(fn => fn(t));
+}
+const toastError = (msg = "Couldn't save — try again") => toast(msg, { error: true });
+
+function ToastHost() {
+  const [t, setT] = useState(null);
+  const keyboardOpen = useKeyboardOpen();
+  useEffect(() => {
+    let timer;
+    const on = (next) => { setT(next); clearTimeout(timer); timer = setTimeout(() => setT(cur => cur?.id === next.id ? null : cur), next.duration); };
+    toastListeners.add(on);
+    return () => { toastListeners.delete(on); clearTimeout(timer); };
+  }, []);
+  if (!t) return null;
+  // Sits just above the bottom nav (or just above the keyboard while typing); above sheets too
+  return createPortal(
+    <div key={t.id} role="status" aria-live="polite" style={{ position: "fixed", left: "50%", transform: "translateX(-50%)", zIndex: 10001,
+      top: `calc(var(--vvtop, 0px) + var(--vvh, 100dvh) - ${keyboardOpen ? 64 : 136}px - ${keyboardOpen ? "0px" : "env(safe-area-inset-bottom)"})`,
+      maxWidth: 440, width: "calc(100% - 32px)", background: t.error ? "#8B2E2E" : "#1A140F", borderRadius: 14, padding: "12px 16px",
+      display: "flex", alignItems: "center", gap: 10, animation: "fadeUp 0.22s ease", boxShadow: "0 8px 24px rgba(0,0,0,0.25)" }}>
+      {t.error
+        ? <span style={{ color: "#FFB4A8", fontSize: 14 }}>!</span>
+        : <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="7" stroke="#7EC8A0" strokeWidth="1.2"/><path d="M5 8L7 10L11 6" stroke="#7EC8A0" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+      <span style={{ flex: 1, fontSize: 13, color: "#FDFAF7", lineHeight: 1.4 }}>{t.message}</span>
+      {t.action && <button onClick={() => { t.action.onClick?.(); setT(null); }} style={{ background: "none", border: "none", color: "#C8B8A2", fontSize: 12, fontFamily: "'DM Mono', monospace", cursor: "pointer", padding: "2px 4px", flexShrink: 0 }}>{t.action.label}</button>}
+    </div>,
+    document.body
+  );
+}
+
 // ─── useViewportSync — app-wide keyboard handling (2026-12-10) ────────────────
 // iOS overlays the keyboard on top of the page instead of resizing it, so anything
 // anchored to the bottom (sheets, sticky buttons, auth "Continue") ends up hidden.
@@ -422,6 +460,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
     setSavingNote(false);
     if (ok === false) { setNoteError("Couldn't save — try again"); return; }
     setNote(text); setEditingNote(false);
+    toast(text ? "Note saved · visible on your cabinet" : "Note removed");
   };
 
   if (!product) return null;
@@ -586,7 +625,6 @@ function AddProductModal({ onClose, onAdd, ownedIds = new Set() }) {
   const [searchQuery, setSearchQuery]     = useState("");
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [browseProducts, setBrowseProducts] = useState([]);
-  const [adding, setAdding]               = useState(null);   // null | "added" | "already"
 
   const { results, searching } = useProductSearch(searchQuery);
 
@@ -606,15 +644,9 @@ function AddProductModal({ onClose, onAdd, ownedIds = new Set() }) {
   }, [selectedCategory]);
 
   const handleAdd = (product) => {
-    if (adding) return;
-    if (ownedIds.has(product.id)) {
-      // Already in the cabinet: say so, don't fake an add
-      setAdding("already");
-      setTimeout(() => setAdding(null), 1300);
-      return;
-    }
-    setAdding("added");
-    setTimeout(() => { onAdd(product); onClose(); }, 1600);
+    if (ownedIds.has(product.id)) { toast("Already in your cabinet ✓"); return; }
+    onAdd(product);      // App shows the confirmation toast
+    onClose();
   };
   const goBack = () => { setMode(null); setSearchQuery(""); setSelectedCategory(null); };
 
@@ -726,12 +758,6 @@ function AddProductModal({ onClose, onAdd, ownedIds = new Set() }) {
         </div>
       )}
 
-      {adding && (
-        <div style={{ position: "absolute", inset: 0, background: "rgba(253,250,247,0.95)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", borderRadius: "24px 24px 0 0" }}>
-          <div style={{ fontSize: 56, animation: "popIn 0.4s ease" }}>{adding === "already" ? "✓" : "✨"}</div>
-          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, color: "#1A1A1A", marginTop: 12 }}>{adding === "already" ? "Already in your cabinet" : "Added to your cabinet!"}</div>
-        </div>
-      )}
     </BottomSheet>
   );
 }
@@ -940,6 +966,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
         hairType:     fresh?.hair_type     || null,
         avatarUrl:    fresh?.avatar_url    || avatarUrl,
       });
+      toast("Profile updated");
     } else {
       setSaving(false);
     }
@@ -1027,8 +1054,6 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   const [showSettings,     setShowSettings]     = useState(false);
   const [signingOut,       setSigningOut]       = useState(false);
   const [activeFilter,     setActiveFilter]     = useState("all");
-  const [toast,            setToast]            = useState(null);
-  const undoRef = useRef(null);
 
   const rawName     = user?.name || "";
   const displayName = rawName.includes("@") ? rawName.split("@")[0] : rawName || "User";
@@ -1045,9 +1070,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
     onRemoveProduct(product, false);   // remove from UI immediately
     onRemoveProduct(product, true);    // AND commit soft-delete to DB now (not on a timer)
     setSelectedProduct(null);
-    setToast({ product: snapshot, visible: true });
-    if (undoRef.current) clearTimeout(undoRef.current);
-    undoRef.current = setTimeout(() => setToast(null), 5000);  // timer only hides the toast
+    toast(`${snapshot.name || "Product"} removed`, { action: { label: "Undo", onClick: () => onRestoreProduct(snapshot, true) } });
   };
 
   const handleRepurchase = (product, status) => {
@@ -1056,13 +1079,6 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
     if (status === "discontinued") setTimeout(() => setSelectedProduct(null), 400);
   };
 
-  const handleUndo = () => {
-    if (undoRef.current) clearTimeout(undoRef.current);
-    if (toast?.product) {
-      onRestoreProduct(toast.product, true);  // un-delete in DB + restore to UI
-    }
-    setToast(null);
-  };
 
   return (
     <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", paddingBottom: 100 }}>
@@ -1128,13 +1144,6 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
         <CabinetGrid products={products} onProductClick={setSelectedProduct} isOwn={true} activeFilter={activeFilter} />
       </div>
 
-      {toast?.visible && (
-        <div style={{ position: "fixed", bottom: 90, left: "50%", transform: "translateX(-50%)", maxWidth: 440, width: "calc(100% - 32px)", background: "#1A140F", borderRadius: 14, padding: "12px 16px", display: "flex", alignItems: "center", gap: 10, zIndex: 60, animation: "fadeUp 0.25s ease", boxShadow: "0 8px 24px rgba(0,0,0,0.25)" }}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="7" stroke="#7EC8A0" strokeWidth="1.2"/><path d="M5 8L7 10L11 6" stroke="#7EC8A0" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-          <span style={{ flex: 1, fontSize: 13, color: "#FDFAF7" }}>{toast.product?.name || "Product"} removed</span>
-          <button onClick={handleUndo} style={{ background: "none", border: "none", color: "#C8B8A2", fontSize: 12, fontFamily: "'DM Mono', monospace", cursor: "pointer", padding: "2px 4px" }}>Undo</button>
-        </div>
-      )}
 
       {showEditProfile  && <EditProfileModal user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
       {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} isOwn={true} />}
@@ -1401,24 +1410,21 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
     if (!currentUserId || loadingFollow) return;
     setLoadingFollow(true);
 
+    const first = (user.name || "").split(" ")[0] || "them";
     if (following) {
-      // Unfollow
-      await supabase
-        .from("follows")
-        .delete()
-        .eq("follower_id", currentUserId)
-        .eq("following_id", user.id);
+      const { error } = await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", user.id);
+      if (error) { toastError("Couldn't unfollow — try again"); setLoadingFollow(false); return; }
       setFollowing(false);
       setFollowerCount(c => Math.max(0, c - 1));
       onFollowChange?.(user.id, false);
+      toast(`Unfollowed ${first}`);
     } else {
-      // Follow
-      await supabase
-        .from("follows")
-        .insert({ follower_id: currentUserId, following_id: user.id });
+      const { error } = await supabase.from("follows").insert({ follower_id: currentUserId, following_id: user.id });
+      if (error && error.code !== "23505") { toastError("Couldn't follow — try again"); setLoadingFollow(false); return; }
       setFollowing(true);
       setFollowerCount(c => c + 1);
       onFollowChange?.(user.id, true);
+      toast(`Following ${first} ✓`);
     }
     setLoadingFollow(false);
   };
@@ -1511,14 +1517,19 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
     e.stopPropagation();
     if (!currentUserId) return;
     const isFollowing = followedIds.has(userId);
+    const first = (userResults.find(u => u.id === userId)?.name || "").split(" ")[0] || "them";
     if (isFollowing) {
-      await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", userId);
+      const { error } = await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", userId);
+      if (error) { toastError("Couldn't unfollow — try again"); return; }
       setFollowedIds(prev => { const s = new Set(prev); s.delete(userId); return s; });
       onFollowChange?.(-1);
+      toast(`Unfollowed ${first}`);
     } else {
-      await supabase.from("follows").insert({ follower_id: currentUserId, following_id: userId });
+      const { error } = await supabase.from("follows").insert({ follower_id: currentUserId, following_id: userId });
+      if (error && error.code !== "23505") { toastError("Couldn't follow — try again"); return; }
       setFollowedIds(prev => new Set([...prev, userId]));
       onFollowChange?.(1);
+      toast(`Following ${first} ✓`);
     }
   };
 
@@ -2439,7 +2450,9 @@ export default function App() {
   const handleSignOut       = () => { setAuthedUser(null); setActiveTab("feed"); setCabinetTheme(CABINET_THEMES[0]); setMyProducts([]); };
 
   const handleAddProduct = async (product) => {
+    if (myProducts.some(p => p.id === product.id)) { toast("Already in your cabinet ✓"); return; }
     setMyProducts(prev => prev.find(p => p.id === product.id) ? prev : [...prev, { ...product, status: "using", addedAt: new Date().toISOString() }]);
+    const viewCabinet = { label: "View", onClick: () => setActiveTab("cabinet") };
 
     if (!authedUser?.id || !product.id) return;
 
@@ -2462,10 +2475,13 @@ export default function App() {
         .select("id, status").eq("user_id", authedUser.id).eq("product_id", product.id)
         .is("deleted_at", null).maybeSingle();
       if (existing) setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, user_product_id: existing.id, status: existing.status } : p));
+      toast("Already in your cabinet ✓", { action: viewCabinet });
     } else if (error) {
       console.warn("[handleAddProduct] insert error:", error.message);
       setMyProducts(prev => prev.filter(p => !(p.id === product.id && !p.user_product_id)));  // roll back the optimistic add
+      toastError("Couldn't add — try again");
     } else if (data?.id) {
+      toast("Added to your cabinet ✓", { action: viewCabinet });
       setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, user_product_id: data.id } : p));
     }
   };
@@ -2490,6 +2506,7 @@ export default function App() {
     const error = await setProductDeleted(product, false);
     if (error) {
       console.warn("[handleRestoreProduct] undelete error:", error.message);
+      toastError("Couldn't undo — try again");
       setMyProducts(prev => prev.filter(p => p.id !== product.id));  // keep UI honest
     }
   };
@@ -2502,6 +2519,7 @@ export default function App() {
     const error = await setProductDeleted(product, true);
     if (error) {
       console.warn("[handleRemoveProduct] soft-delete error:", error.message);
+      toastError("Couldn't remove — try again");
       setMyProducts(prev => prev.find(p => p.id === product.id) ? prev : [product, ...prev]);  // roll back
     }
   };
@@ -2541,7 +2559,8 @@ export default function App() {
     if (authedUser?.id) localStorage.setItem("cabinet_theme_" + authedUser.id, theme.id);
   };
 
-  const handleRepurchaseChange = async (product, status) => {
+  const handleRepurchaseChange = async (product, status, { silent = false } = {}) => {
+    const previous = product.status || "using";
     setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, status } : p));
 
     if (!authedUser?.id) return;
@@ -2552,7 +2571,19 @@ export default function App() {
       ? await query.eq("id", product.user_product_id)
       : await query.eq("user_id", authedUser.id).eq("product_id", product.id);
 
-    if (error) console.warn("[handleRepurchaseChange] update error:", error.message);
+    if (error) {
+      console.warn("[handleRepurchaseChange] update error:", error.message);
+      setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, status: previous } : p));  // roll back
+      toastError();
+      return;
+    }
+    if (silent) return;
+    const undo = { label: "Undo", onClick: () => handleRepurchaseChange({ ...product, status }, previous, { silent: true }) };
+    const msg = status === "repurchased" ? "Marked as repurchased ↻"
+      : status === "discontinued" ? "Moved to Tried & moved on"
+      : previous === "discontinued" ? "Moved back to your cabinet"
+      : "Repurchase removed";
+    toast(msg, { action: undo });
   };
 
   const shell = (children) => (
@@ -2561,6 +2592,7 @@ export default function App() {
     <div style={{ maxWidth: 480, margin: "0 auto", position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", display: "flex", flexDirection: "column", background: "#F7F5F2", overflow: "hidden" }}>
       <GlobalStyles />
       {children}
+      <ToastHost />
     </div>
   );
 
