@@ -1,35 +1,88 @@
+// api/save-image.js — admin-only: list catalog image status, save a product image URL.
+//
+// SECURITY (2026-12-10): replaced the shared "cabinet" password with real auth.
+// The caller must send a signed-in Supabase session token (Authorization: Bearer <jwt>),
+// and that user's profiles.role must be 'admin'. The service key stays server-side only.
+
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 
+// Only our own sites may call this from a browser
+const ALLOWED_ORIGINS = [
+  "https://cabinetappbeta.vercel.app",
+  "https://my-cabinet.app",
+  "https://www.my-cabinet.app",
+];
+
+// Only images hosted here can be saved (add a host here before using a new image source)
+const ALLOWED_IMAGE_HOSTS = ["res.cloudinary.com"];
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const sb = (path, init = {}) =>
+  fetch(`${SUPABASE_URL}${path}`, {
+    ...init,
+    headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, ...(init.headers || {}) },
+  });
+
+// Returns the admin's user id, or null if the caller isn't a signed-in admin
+async function requireAdmin(req) {
+  const auth = req.headers.authorization || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : null;
+  if (!token) return null;
+
+  // Ask Supabase who this token belongs to (rejects expired / forged tokens)
+  const u = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${token}` },
+  });
+  if (!u.ok) return null;
+  const user = await u.json();
+  if (!user?.id || !UUID_RE.test(user.id)) return null;
+
+  const p = await sb(`/rest/v1/profiles?id=eq.${user.id}&select=role&limit=1`);
+  if (!p.ok) return null;
+  const [profile] = await p.json();
+  return profile?.role === "admin" ? user.id : null;
+}
+
+function isAllowedImageUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && ALLOWED_IMAGE_HOSTS.includes(url.hostname) && value.length <= 2000;
+  } catch {
+    return false;
+  }
+}
+
 export default async function handler(req, res) {
-  // CORS for the admin page
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  const origin = req.headers.origin;
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.setHeader("Cache-Control", "no-store");
 
-  if (req.method === "OPTIONS") {
-    return res.status(200).end();
+  if (req.method === "OPTIONS") return res.status(204).end();
+
+  if (!SUPABASE_KEY) return res.status(500).json({ error: "Server not configured" });
+
+  let adminId;
+  try {
+    adminId = await requireAdmin(req);
+  } catch {
+    adminId = null;
   }
+  if (!adminId) return res.status(401).json({ error: "Sign in with an admin account" });
 
-  // Secret gate
-  const secret = req.query.secret || req.body?.secret;
-  if (secret !== "cabinet") {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-
-  // GET: return all products with their current image status
+  // GET: all products with their current image status
   if (req.method === "GET") {
     try {
-      const r = await fetch(
-        `${SUPABASE_URL}/rest/v1/products?select=id,name,image_url,product_lines(name,category,brands(name))&order=id&limit=1000`,
-        {
-          headers: {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${SUPABASE_KEY}`,
-          },
-        }
+      const r = await sb(
+        `/rest/v1/products?select=id,name,image_url,product_lines(name,category,brands(name))&deleted_at=is.null&order=id&limit=2000`
       );
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) throw new Error("Catalog read failed");
       const data = await r.json();
       const products = data.map((p) => ({
         id: p.id,
@@ -41,34 +94,34 @@ export default async function handler(req, res) {
       }));
       return res.status(200).json({ products });
     } catch (err) {
-      return res.status(500).json({ error: err.message });
+      console.error("[save-image GET]", err);
+      return res.status(500).json({ error: "Could not load products" });
     }
   }
 
-  // POST: save an image URL to a product
+  // POST: save an image URL to one product
   if (req.method === "POST") {
     const { productId, imageUrl } = req.body || {};
-    if (!productId || !imageUrl) {
-      return res.status(400).json({ error: "Missing productId or imageUrl" });
+    if (typeof productId !== "string" || !UUID_RE.test(productId)) {
+      return res.status(400).json({ error: "Invalid productId" });
+    }
+    if (typeof imageUrl !== "string" || !isAllowedImageUrl(imageUrl)) {
+      return res.status(400).json({ error: `Image must be an https URL on: ${ALLOWED_IMAGE_HOSTS.join(", ")}` });
     }
     try {
-      const r = await fetch(
-        `${SUPABASE_URL}/rest/v1/products?id=eq.${productId}`,
-        {
-          method: "PATCH",
-          headers: {
-            apikey: SUPABASE_KEY,
-            Authorization: `Bearer ${SUPABASE_KEY}`,
-            "Content-Type": "application/json",
-            Prefer: "return=minimal",
-          },
-          body: JSON.stringify({ image_url: imageUrl }),
-        }
-      );
-      if (!r.ok) throw new Error(await r.text());
+      const r = await sb(`/rest/v1/products?id=eq.${productId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Prefer: "return=representation" },
+        body: JSON.stringify({ image_url: imageUrl, updated_at: new Date().toISOString() }),
+      });
+      if (!r.ok) throw new Error("Update failed");
+      const rows = await r.json();
+      if (!rows.length) return res.status(404).json({ error: "Product not found" });
+      console.info("[save-image] admin", adminId, "set image for", productId);
       return res.status(200).json({ success: true });
     } catch (err) {
-      return res.status(500).json({ error: err.message });
+      console.error("[save-image POST]", err);
+      return res.status(500).json({ error: "Could not save image" });
     }
   }
 
