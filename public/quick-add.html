@@ -4,7 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>cabinet. — Image Admin</title>
+<meta name="robots" content="noindex, nofollow" />
 <script src="https://upload-widget.cloudinary.com/global/all.js" type="text/javascript"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
   :root {
     --ivory: #FAF8F5;
@@ -59,38 +61,118 @@
   }
   button.upload:hover { opacity: 0.9; }
   .loading { text-align: center; padding: 40px; color: var(--muted); }
+  .signin { max-width: 340px; margin: 40px auto; display: flex; flex-direction: column; gap: 10px; }
+  .signin input { padding: 11px 13px; border: 1px solid var(--line); border-radius: 8px; font-size: 15px; background: #fff; }
+  .signin button { background: var(--espresso); color: #fff; border: none; border-radius: 8px; padding: 12px; font-size: 14px; cursor: pointer; }
+  .signin button:disabled { opacity: 0.6; cursor: default; }
+  .err { color: #C0392B; font-size: 13px; min-height: 18px; }
+  .who { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .who button { background: none; border: none; color: var(--wine); cursor: pointer; font-size: 12px; text-decoration: underline; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--espresso); color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none; }
+  .toast.error { background: #C0392B; }
 </style>
 </head>
 <body>
   <h1>cabinet<span class="dot">.</span> Image Admin</h1>
   <div class="sub">Upload product images. Saves straight to your catalog.</div>
 
-  <div class="controls">
-    <button class="filter active" data-filter="all">All</button>
-    <button class="filter" data-filter="missing">Missing only</button>
-    <span class="stat" id="stat"></span>
+  <!-- Sign-in (shown until an admin session exists) -->
+  <form class="signin" id="signin" style="display:none" autocomplete="on">
+    <div class="sub" style="margin:0">Sign in with your cabinet. admin account.</div>
+    <input id="email" type="email" placeholder="Email" autocomplete="username" required />
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" required />
+    <button id="signinBtn" type="submit">Sign in</button>
+    <div class="err" id="signinErr"></div>
+  </form>
+
+  <div id="app" style="display:none">
+    <div class="controls">
+      <button class="filter active" data-filter="all">All</button>
+      <button class="filter" data-filter="missing">Missing only</button>
+      <span class="stat" id="stat"></span>
+      <span class="who" id="who"></span>
+    </div>
+    <div id="list"><div class="loading">Loading products…</div></div>
   </div>
 
-  <div id="list"><div class="loading">Loading products…</div></div>
+  <div class="toast" id="toast"></div>
 
 <script>
-  const SECRET = new URLSearchParams(location.search).get("secret") || "cabinet";
+  // SECURITY (2026-12-10): no shared password. Sign in with Supabase; the server
+  // checks the session token and requires profiles.role = 'admin'.
+  // The anon key below is public by design (same one the app uses); it grants nothing on its own.
+  const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
+  const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InphaWx1Ymtxem91dmphdW9kbXJrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIxMzg1MDgsImV4cCI6MjA4NzcxNDUwOH0.CL2ZZhOl4fYoKfVcQPZ8dkotUYL74HVhaytK3D2VTrI";
   const CLOUD_NAME = "dp2r3kmwk";
   const UPLOAD_PRESET = "cabinet-admin-upload";
-  const API = "/api/save-image?secret=" + SECRET;
+  const API = "/api/save-image";
 
+  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
   let products = [];
   let filter = "all";
+
+  // Product names now come from imports and (later) users: never inject raw HTML
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function toast(msg, isError = false) {
+    const t = document.getElementById("toast");
+    t.textContent = msg; t.className = "toast" + (isError ? " error" : ""); t.style.display = "block";
+    clearTimeout(toast._t); toast._t = setTimeout(() => { t.style.display = "none"; }, 3500);
+  }
+
+  async function authedFetch(url, init = {}) {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) { showSignIn(); throw new Error("Not signed in"); }
+    const r = await fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: "Bearer " + session.access_token } });
+    if (r.status === 401) { showSignIn("This account isn't an admin, or the session expired."); throw new Error("Unauthorized"); }
+    return r;
+  }
+
+  function showSignIn(msg = "") {
+    document.getElementById("app").style.display = "none";
+    document.getElementById("signin").style.display = "flex";
+    document.getElementById("signinErr").textContent = msg;
+  }
+
+  async function showApp(session) {
+    document.getElementById("signin").style.display = "none";
+    document.getElementById("app").style.display = "block";
+    document.getElementById("who").innerHTML = esc(session.user.email) + ' · <button id="signout">Sign out</button>';
+    document.getElementById("signout").onclick = async () => { await sb.auth.signOut(); products = []; showSignIn(); };
+    await load();
+  }
+
+  document.getElementById("signin").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("signinBtn");
+    btn.disabled = true; document.getElementById("signinErr").textContent = "";
+    const { data, error } = await sb.auth.signInWithPassword({
+      email: document.getElementById("email").value.trim(),
+      password: document.getElementById("password").value,
+    });
+    btn.disabled = false;
+    if (error) { document.getElementById("signinErr").textContent = "Incorrect email or password"; return; }
+    document.getElementById("password").value = "";
+    showApp(data.session);
+  });
 
   function isMissing(p) {
     return !p.image_url || p.image_url === "NEEDS_MANUAL_IMAGE" || p.image_url.includes("sephora.com");
   }
 
   async function load() {
-    const r = await fetch(API);
-    const data = await r.json();
-    products = data.products || [];
-    render();
+    document.getElementById("list").innerHTML = '<div class="loading">Loading products…</div>';
+    try {
+      const r = await authedFetch(API);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "Load failed");
+      products = data.products || [];
+      render();
+    } catch (err) {
+      if (err.message !== "Unauthorized" && err.message !== "Not signed in") {
+        document.getElementById("list").innerHTML = '<div class="loading">Couldn\'t load products: ' + esc(err.message) + '</div>';
+      }
+    }
   }
 
   function render() {
@@ -108,18 +190,18 @@
     list.innerHTML = shown.map(p => {
       const missing = isMissing(p);
       const thumb = (p.image_url && !missing)
-        ? `<img class="thumb" src="${p.image_url}" alt="" />`
+        ? `<img class="thumb" src="${esc(p.image_url)}" alt="" />`
         : `<div class="thumb">no img</div>`;
       return `
-        <div class="row" data-id="${p.id}">
+        <div class="row" data-id="${esc(p.id)}">
           ${thumb}
           <div class="info">
-            <div class="brand">${p.brand}</div>
-            <div class="line">${p.line}</div>
-            <div class="cat">${p.category}</div>
+            <div class="brand">${esc(p.brand)}</div>
+            <div class="line">${esc(p.line || p.name)}</div>
+            <div class="cat">${esc(p.category)}</div>
           </div>
           <span class="status ${missing ? "missing" : "has"}">${missing ? "needs image" : "has image"}</span>
-          <button class="upload" data-id="${p.id}">Upload</button>
+          <button class="upload" data-id="${esc(p.id)}">Upload</button>
         </div>`;
     }).join("");
 
@@ -138,16 +220,22 @@
       cropping: false,
       maxImageWidth: 800,
     }, async (error, result) => {
-      if (!error && result && result.event === "success") {
-        const imageUrl = result.info.secure_url;
-        await fetch(API, {
+      if (error || !result || result.event !== "success") return;
+      const imageUrl = result.info.secure_url;
+      try {
+        const r = await authedFetch(API, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ secret: SECRET, productId, imageUrl }),
+          body: JSON.stringify({ productId, imageUrl }),
         });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || "Save failed");
         const p = products.find(x => x.id === productId);
         if (p) p.image_url = imageUrl;
         render();
+        toast("Image saved ✓");
+      } catch (err) {
+        if (err.message !== "Unauthorized" && err.message !== "Not signed in") toast("Not saved: " + err.message, true);
       }
     });
     widget.open();
@@ -162,7 +250,8 @@
     };
   });
 
-  load();
+  // Boot: reuse a saved session if there is one
+  sb.auth.getSession().then(({ data: { session } }) => session ? showApp(session) : showSignIn());
 </script>
 </body>
 </html>
