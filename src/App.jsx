@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
 
 // ─── FONTS & GLOBAL STYLES ───────────────────────────────────────────────────
@@ -264,7 +265,10 @@ function BottomSheet({ onClose, children, footer = null, maxHeight = "88dvh", pa
     return () => { document.body.style.overflow = prev; };
   }, []);
 
-  return (
+  // Rendered into <body> via a portal: a sheet opened inside another layer (e.g. someone
+  // else's cabinet, z-index 80) would otherwise be trapped under the bottom nav (z 9999)
+  // and its footer button (+ Add to my cabinet) hidden. Portal = always on top, everywhere.
+  return createPortal(
     <div
       // Pinned to the VISIBLE viewport, so the sheet sits on top of the keyboard, not behind it
       style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 10000, background: "rgba(26,20,15,0.6)", backdropFilter: "blur(8px)", display: "flex", alignItems: "flex-end", overscrollBehavior: "contain" }}
@@ -291,7 +295,7 @@ function BottomSheet({ onClose, children, footer = null, maxHeight = "88dvh", pa
         )}
       </div>
     </div>
-  );
+  , document.body);
 }
 
 // ─── SIGNAL DATA ──────────────────────────────────────────────────────────────
