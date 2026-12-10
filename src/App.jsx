@@ -41,6 +41,7 @@ const GlobalStyles = () => (
       border-radius: 8px;
     }
     input:focus { outline: none; }
+    input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; display: none; }
     textarea:focus { outline: none; }
     button { font-family: 'Jost', sans-serif; cursor: pointer; }
 
@@ -194,6 +195,23 @@ function useProductSearch(query) {
   }, [q]);
 
   return { results, searching };
+}
+
+// ─── useKeyboardOpen — true while a text field has focus (mobile keyboard up) ─
+// Used to get the bottom nav + FAB out of the way so results aren't buried.
+function useKeyboardOpen() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const isField = (el) => !!el && (el.tagName === "TEXTAREA" || el.isContentEditable ||
+      (el.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "file", "range", "color"].includes(el.type)));
+    const onIn  = (e) => { if (isField(e.target)) setOpen(true); };
+    // Defer so focus moving between two fields doesn't flash the nav
+    const onOut = () => setTimeout(() => setOpen(isField(document.activeElement)), 60);
+    document.addEventListener("focusin", onIn);
+    document.addEventListener("focusout", onOut);
+    return () => { document.removeEventListener("focusin", onIn); document.removeEventListener("focusout", onOut); };
+  }, []);
+  return open;
 }
 
 // ─── MOVE 2: BottomSheet — shared wrapper for all slide-up modals ─────────────
@@ -1355,7 +1373,9 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
   const [addedIds, setAddedIds]           = useState(new Set(myProducts.map(p => p.id)));
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [followedIds, setFollowedIds]     = useState(new Set());
+  const [searchFocused, setSearchFocused] = useState(false);
   const inputRef = useRef(null);
+  const dismissKeyboard = () => { if (document.activeElement === inputRef.current) inputRef.current.blur(); };
 
   // Load existing follows on mount
   useEffect(() => {
@@ -1445,27 +1465,35 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-      <div style={{ padding: "20px 16px 0", background: "#F7F5F2", flexShrink: 0 }}>
-        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A", marginBottom: 14 }}>Discover</div>
+      <div style={{ padding: (searchFocused || query.length > 0) ? "10px 16px 0" : "20px 16px 0", background: "#F7F5F2", flexShrink: 0, transition: "padding 0.22s ease" }}>
+        {/* Title collapses while searching so results get the space above the keyboard */}
+        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A", overflow: "hidden", transition: "max-height 0.22s ease, opacity 0.18s ease, margin 0.22s ease",
+          maxHeight: (searchFocused || query.length > 0) ? 0 : 40, opacity: (searchFocused || query.length > 0) ? 0 : 1, marginBottom: (searchFocused || query.length > 0) ? 0 : 14 }}>Discover</div>
         <div style={{ position: "relative", marginBottom: 12 }}>
           <span style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" }}>
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="#C8B8A2" strokeWidth="1.5"/><path d="M11 11L14 14" stroke="#C8B8A2" strokeWidth="1.5" strokeLinecap="round"/></svg>
           </span>
-          <input ref={inputRef} value={query} onChange={e => setQuery(e.target.value)} placeholder="Products, people, categories…" style={{ width: "100%", padding: "13px 40px 13px 40px", background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 14, fontSize: 15, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", boxShadow: "0 2px 8px rgba(0,0,0,0.04)", transition: "border-color 0.2s" }} onFocus={e => e.target.style.borderColor = "#C8B8A2"} onBlur={e => e.target.style.borderColor = "#EDE9E3"} />
+          <input ref={inputRef} value={query} onChange={e => setQuery(e.target.value)} placeholder="Products, people, categories…"
+            type="search" enterKeyHint="search" autoCorrect="off" autoCapitalize="none" spellCheck={false}
+            onKeyDown={e => { if (e.key === "Enter") dismissKeyboard(); }}
+            style={{ width: "100%", padding: "11px 40px 11px 40px", background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 14, fontSize: 16, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", boxShadow: "0 2px 8px rgba(0,0,0,0.04)", transition: "border-color 0.2s", WebkitAppearance: "none" }}
+            onFocus={e => { e.target.style.borderColor = "#C8B8A2"; setSearchFocused(true); }}
+            onBlur={e => { e.target.style.borderColor = "#EDE9E3"; setSearchFocused(false); }} />
           {query.length > 0 && (
             <button onClick={() => { setQuery(""); setActiveCategory(null); setCategoryResults([]); }} style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", background: "#E5E0D8", border: "none", borderRadius: "50%", width: 22, height: 22, fontSize: 12, color: "#888", display: "flex", alignItems: "center", justifyContent: "center" }}>✕</button>
           )}
         </div>
         {query.length > 0 && (
-          <div style={{ display: "flex", gap: 8, overflowX: "auto", paddingBottom: 14 }}>
+          <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 8 }}>
             {[{ id: "all", label: "All" }, { id: "products", label: "Products" }, { id: "people", label: "People" }, { id: "topics", label: "Categories" }].map(f => (
-              <button key={f.id} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : "#DDD"}`, borderRadius: 20, padding: "5px 14px", fontSize: 12, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : "#888", whiteSpace: "nowrap", flexShrink: 0, transition: "all 0.2s" }}>{f.label}</button>
+              <button key={f.id} onMouseDown={e => e.preventDefault()} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : "#DDD"}`, borderRadius: 20, padding: "4px 12px", fontSize: 12, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : "#888", whiteSpace: "nowrap", flexShrink: 0, transition: "all 0.2s" }}>{f.label}</button>
             ))}
           </div>
         )}
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto", padding: "0 16px 120px" }}>
+      {/* Dragging the results dismisses the keyboard (standard iOS search behavior) */}
+      <div onTouchMove={dismissKeyboard} style={{ flex: 1, overflowY: "auto", padding: `0 16px ${searchFocused ? 24 : 120}px`, WebkitOverflowScrolling: "touch" }}>
         {query.length === 0 && (
           <div>
             <TrendingSection addedIds={addedIds} onAdd={handleAdd} onProductClick={setSelectedProduct} />
@@ -1632,7 +1660,7 @@ function UserRow({ user, index = 0, onTap, isFollowing = false, onFollowToggle }
 }
 
 // ─── BOTTOM NAV ───────────────────────────────────────────────────────────────
-function BottomNav({ active, onChange, onAddPress }) {
+function BottomNav({ active, onChange, onAddPress, hidden = false }) {
   const TABS = [
     { id: "feed",     label: "Feed",     icon: FeedIcon },
     { id: "discover", label: "Discover", icon: DiscoverIcon },
@@ -1667,13 +1695,15 @@ function BottomNav({ active, onChange, onAddPress }) {
         .nav-tab-label { font-family: 'DM Mono', monospace; font-size: 9.5px; font-weight: 500; letter-spacing: 0.05em; transition: color 0.2s ease; }
         .fab { position: fixed; bottom: calc(80px + env(safe-area-inset-bottom)); right: max(16px, calc((100vw - 480px) / 2 + 16px)); width: 52px; height: 52px; background: #1A1A1A; border: none; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 20px rgba(26,26,26,0.24), 0 1px 4px rgba(26,26,26,0.12); cursor: pointer; z-index: 51; -webkit-tap-highlight-color: transparent; transition: transform 0.15s cubic-bezier(0.34,1.56,0.64,1), box-shadow 0.15s ease; }
         .fab:active { transform: scale(0.9); box-shadow: 0 2px 10px rgba(26,26,26,0.18); }
+        .bottom-nav { transition: transform 0.22s ease, opacity 0.18s ease; }
+        .bottom-nav.kb-hidden { transform: translateX(-50%) translateY(120%) !important; -webkit-transform: translateX(-50%) translateY(120%) !important; opacity: 0; pointer-events: none; }
       `}</style>
 
-      <button className="fab" onClick={onAddPress} aria-label="Add product" style={{ transform: fabVisible ? "scale(1)" : "scale(0)", opacity: fabVisible ? 1 : 0, transition: "transform 0.25s cubic-bezier(0.34,1.56,0.64,1), opacity 0.2s ease", pointerEvents: fabVisible ? "auto" : "none" }}>
+      <button className="fab" onClick={onAddPress} aria-label="Add product" style={{ transform: fabVisible && !hidden ? "scale(1)" : "scale(0)", opacity: fabVisible && !hidden ? 1 : 0, transition: "transform 0.25s cubic-bezier(0.34,1.56,0.64,1), opacity 0.2s ease", pointerEvents: fabVisible && !hidden ? "auto" : "none" }}>
         <svg width="22" height="22" viewBox="0 0 22 22" fill="none"><path d="M11 4V18M4 11H18" stroke="#FFF" strokeWidth="2" strokeLinecap="round"/></svg>
       </button>
 
-      <nav className="bottom-nav">
+      <nav className={`bottom-nav${hidden ? " kb-hidden" : ""}`} aria-hidden={hidden}>
         {TABS.map(tab => (
           <button key={tab.id} className="nav-tab-btn" onClick={() => onChange(tab.id)} aria-label={tab.label} aria-current={active === tab.id ? "page" : undefined}>
             {active === tab.id && <div className="nav-tab-indicator" />}
@@ -2228,6 +2258,7 @@ export default function App() {
   const [myProducts, setMyProducts]     = useState([]);
   const [showAddModal, setShowAddModal] = useState(false);
   const [loadingCabinet, setLoadingCabinet] = useState(false);
+  const keyboardOpen = useKeyboardOpen();
 
   const loadCabinet = async (userId) => {
     setLoadingCabinet(true);
@@ -2357,6 +2388,6 @@ export default function App() {
     {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
     {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} ownedIds={new Set(myProducts.map(p => p.id))} />}
-    <BottomNav active={activeTab} onChange={setActiveTab} onAddPress={() => setShowAddModal(true)} />
+    <BottomNav active={activeTab} onChange={setActiveTab} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);
 }
