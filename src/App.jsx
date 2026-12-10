@@ -249,17 +249,10 @@ function BottomSheet({ onClose, children, footer = null, maxHeight = "88dvh", pa
 }
 
 // ─── SIGNAL DATA ──────────────────────────────────────────────────────────────
-const MOCK_FRIEND_SIGNALS = {
-  1: [{ initials: "SR", color: "#D4A5A5" }, { initials: "MC", color: "#C8B8A2" }],
-  3: [{ initials: "JW", color: "#A5C8B8" }],
-  5: [{ initials: "AJ", color: "#A5B8C8" }],
-  6: [{ initials: "PP", color: "#B8A5C8" }],
-  7: [{ initials: "MC", color: "#C8B8A2" }, { initials: "SR", color: "#D4A5A5" }],
-};
-const MOCK_REPURCHASE_RATES = { 2: 87, 4: 91, 8: 79, 9: 82, 10: 84, 11: 76, 12: 68 };
-
-const friendAvatarsFor  = (id) => MOCK_FRIEND_SIGNALS[id] || [];
-const repurchaseRateFor = (id) => MOCK_REPURCHASE_RATES[id] ?? null;
+// UX3 (2026-12-10): mock friend avatars + repurchase % removed — they showed fake
+// data as real. These return nothing until real signals are computed from user_products.
+const friendAvatarsFor  = (_id) => [];
+const repurchaseRateFor = (_id) => null;
 
 // ─── PRODUCT THUMB ───────────────────────────────────────────────────────────
 // One source of truth for product imagery. Real image → white background
@@ -360,11 +353,26 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
 }
 
 // ─── PRODUCT DETAIL MODAL ────────────────────────────────────────────────────
-function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd }) {
+const NOTE_MAX = 280;
+
+function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, owned = false, ownerName = "" }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving]           = useState(false);
-  const [note, setNote]                   = useState("");
+  const [note, setNote]                   = useState(product?.note || "");
+  const [draft, setDraft]                 = useState(product?.note || "");
   const [editingNote, setEditingNote]     = useState(false);
+  const [savingNote, setSavingNote]       = useState(false);
+  const [noteError, setNoteError]         = useState("");
+
+  const saveNote = async () => {
+    const text = draft.trim().slice(0, NOTE_MAX);
+    if (text === note) { setEditingNote(false); return; }
+    setSavingNote(true); setNoteError("");
+    const ok = await onSaveNote?.(product, text, note);
+    setSavingNote(false);
+    if (ok === false) { setNoteError("Couldn't save — try again"); return; }
+    setNote(text); setEditingNote(false);
+  };
 
   if (!product) return null;
 
@@ -386,7 +394,9 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
       maxHeight="88dvh"
       footer={confirmRemove ? null : (
         !isOwn
-          ? <button onClick={() => { onAdd?.(product); onClose(); }} style={{ width: "100%", padding: "14px", background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>+ Add to my cabinet</button>
+          ? (owned
+              ? <div style={{ width: "100%", padding: "14px", background: "rgba(122,175,138,0.1)", border: "1px solid rgba(122,175,138,0.3)", color: "#4A7C59", borderRadius: 12, fontSize: 14, fontWeight: 500, textAlign: "center" }}>✓ In your cabinet</div>
+              : <button onClick={() => { onAdd?.(product); onClose(); }} style={{ width: "100%", padding: "14px", background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>+ Add to my cabinet</button>)
           : <button onClick={() => setConfirmRemove(true)} style={{ width: "100%", padding: "12px", background: "none", border: "1px solid rgba(212,112,112,0.3)", borderRadius: 12, color: "#D47070", fontSize: 13, fontWeight: 500, cursor: "pointer" }}>Remove from cabinet</button>
       )}
     >
@@ -470,23 +480,35 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
               <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 8 }}>Your note</div>
               {editingNote ? (
                 <div style={{ background: "#FFF", border: "1px solid #EDE9E3", borderRadius: 12, overflow: "hidden" }}>
-                  <textarea value={note} onChange={e => setNote(e.target.value)} placeholder="What do you love about this?" autoFocus rows={3} style={{ width: "100%", background: "none", border: "none", outline: "none", fontFamily: "'Jost', sans-serif", fontSize: 13, color: "#1A1A1A", lineHeight: 1.65, padding: "12px 14px", resize: "none" }} />
-                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, padding: "8px 12px", borderTop: "0.5px solid #F0EDE8" }}>
-                    <button onClick={() => setEditingNote(false)} style={{ fontSize: 11, color: "#AAA", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
-                    <button onClick={() => setEditingNote(false)} style={{ fontSize: 11, color: "#FFF", background: "#1A1A1A", border: "none", borderRadius: 6, padding: "5px 12px", cursor: "pointer" }}>Save</button>
+                  <textarea value={draft} onChange={e => setDraft(e.target.value.slice(0, NOTE_MAX))} maxLength={NOTE_MAX} placeholder="What do you love about this?" autoFocus rows={3} style={{ width: "100%", background: "none", border: "none", outline: "none", fontFamily: "'Jost', sans-serif", fontSize: 16, color: "#1A1A1A", lineHeight: 1.55, padding: "12px 14px", resize: "none" }} />
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderTop: "0.5px solid #F0EDE8" }}>
+                    <span style={{ fontSize: 10, color: "#BBB", fontFamily: "'DM Mono', monospace", marginRight: "auto" }}>👁 Visible on your cabinet · {draft.length}/{NOTE_MAX}</span>
+                    <button onClick={() => { setDraft(note); setEditingNote(false); setNoteError(""); }} style={{ fontSize: 11, color: "#AAA", background: "none", border: "none", cursor: "pointer" }}>Cancel</button>
+                    <button onClick={saveNote} disabled={savingNote} style={{ fontSize: 11, color: "#FFF", background: savingNote ? "#AAA" : "#1A1A1A", border: "none", borderRadius: 6, padding: "5px 12px", cursor: "pointer" }}>{savingNote ? "Saving…" : "Save"}</button>
                   </div>
+                  {noteError && <div style={{ fontSize: 11, color: "#E07070", padding: "0 12px 8px", fontFamily: "'DM Mono', monospace" }}>{noteError}</div>}
                 </div>
               ) : note ? (
                 <div style={{ background: "#FFF", border: "0.5px solid #EDE9E3", borderRadius: 12, padding: "12px 14px" }}>
                   <div style={{ fontSize: 13, color: "#666", lineHeight: 1.65, fontStyle: "italic" }}>"{note}"</div>
-                  <button onClick={() => setEditingNote(true)} style={{ fontSize: 10, color: "#BBB", background: "none", border: "none", cursor: "pointer", marginTop: 6, fontFamily: "'DM Mono', monospace" }}>✎ Edit note</button>
+                  <div style={{ display: "flex", alignItems: "center", marginTop: 6 }}>
+                    <button onClick={() => { setDraft(note); setEditingNote(true); }} style={{ fontSize: 10, color: "#BBB", background: "none", border: "none", cursor: "pointer", fontFamily: "'DM Mono', monospace", padding: 0 }}>✎ Edit note</button>
+                    <span style={{ fontSize: 10, color: "#CCC", fontFamily: "'DM Mono', monospace", marginLeft: "auto" }}>👁 Visible on your cabinet</span>
+                  </div>
                 </div>
               ) : (
-                <div onClick={() => setEditingNote(true)} style={{ border: "1px dashed #E8E2D9", borderRadius: 12, padding: "14px", textAlign: "center", cursor: "pointer" }}>
+                <div onClick={() => { setDraft(""); setEditingNote(true); }} style={{ border: "1px dashed #E8E2D9", borderRadius: 12, padding: "14px", textAlign: "center", cursor: "pointer" }}>
                   <div style={{ fontSize: 12, color: "#C8C0B8", fontStyle: "italic" }}>What do you love about this?</div>
-                  <div style={{ fontSize: 11, color: "#AAA", marginTop: 4 }}>✎ Add a note</div>
+                  <div style={{ fontSize: 11, color: "#AAA", marginTop: 4 }}>✎ Add a note · visible on your cabinet</div>
                 </div>
               )}
+            </div>
+          )}
+
+          {!isOwn && product.note && (
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 8 }}>{ownerName ? `${ownerName.split(" ")[0]}'s note` : "Their note"}</div>
+              <div style={{ background: "#FFF", border: "0.5px solid #EDE9E3", borderRadius: 12, padding: "12px 14px", fontSize: 13, color: "#555", lineHeight: 1.65, fontStyle: "italic" }}>"{product.note}"</div>
             </div>
           )}
 
@@ -699,7 +721,7 @@ function FeedPostCard({ post, index }) {
           <div style={{ fontSize: 11, color: "#BBB", fontFamily: "'DM Mono', monospace" }}>{post.handle} · {post.time}</div>
         </div>
       </div>
-      <div style={{ fontSize: 13, color: "#888", marginBottom: 12, fontStyle: "italic" }}>added to their cabinet</div>
+      <div style={{ fontSize: 13, color: "#888", marginBottom: 12, fontStyle: "italic" }}>{post.kind === "note" ? "left a note on" : "added to their cabinet"}</div>
       <div style={{ display: "flex", alignItems: "center", gap: 14, background: "#F7F4F0", borderRadius: 14, padding: "14px", marginBottom: 14 }}>
         <div style={{ width: 54, height: 76, background: showImg ? "#FFFFFF" : `linear-gradient(145deg, ${post.product.color}FF, ${post.product.color}88)`, borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, flexShrink: 0, position: "relative", overflow: "hidden", boxShadow: showImg ? "0 2px 8px rgba(0,0,0,0.06)" : `0 4px 12px ${post.product.color}44` }}>
           {showImg
@@ -715,6 +737,9 @@ function FeedPostCard({ post, index }) {
           </div>
         </div>
       </div>
+      {post.note && (
+        <div style={{ fontSize: 13, color: "#555", lineHeight: 1.6, fontStyle: "italic", borderLeft: "2px solid #E8D5BC", padding: "2px 0 2px 12px", margin: "-2px 0 14px" }}>"{post.note}"</div>
+      )}
       <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
         <button onClick={() => setLiked(l => !l)} style={{ background: "none", border: "none", padding: 0, display: "flex", alignItems: "center", gap: 5, color: liked ? "#D4006A" : "#CCC", fontSize: 14, fontWeight: 500, transition: "all 0.2s" }}>
           <span style={{ fontSize: 18, transform: liked ? "scale(1.2)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>{liked ? "♥" : "♡"}</span>
@@ -945,7 +970,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
 }
 
 // ─── PROFILE TAB ─────────────────────────────────────────────────────────────
-function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSignOut, onUpdateUser, loading }) {
+function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSignOut, onUpdateUser, loading }) {
   const [showThemePicker,  setShowThemePicker]  = useState(false);
   const [showEditProfile,  setShowEditProfile]  = useState(false);
   const [selectedProduct,  setSelectedProduct]  = useState(null);
@@ -1062,7 +1087,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
       )}
 
       {showEditProfile  && <EditProfileModal user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
-      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} isOwn={true} />}
+      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} isOwn={true} />}
     </div>
   );
 }
@@ -1127,6 +1152,7 @@ async function loadFeed(userId, categoryFilter = "all") {
       id,
       created_at,
       status,
+      notes,
       profiles_public ( id, username, display_name, avatar_url ),
       products (
         id, name, price_usd, image_url,
@@ -1175,12 +1201,56 @@ async function loadFeed(userId, categoryFilter = "all") {
         emoji:    categoryEmoji(cat),
         color:    categoryColor(cat),
       },
+      note:      row.notes || "",
+      kind:      "added",
+      key:       `${row.profiles_public.id}-${row.products.id}`,
+      createdAt: row.created_at,
       likes: 0,
     });
 
     if (posts.length >= 20) break;
   }
-  return posts;
+
+  // Note posts (first note on a product) from feed_posts — visibility enforced by RLS
+  try {
+    const { data: notePosts } = await supabase.from("feed_posts")
+      .select("id, user_id, product_id, note, created_at")
+      .eq("post_type", "note").neq("user_id", userId)
+      .order("created_at", { ascending: false }).limit(20);
+    if (notePosts?.length) {
+      const uids = [...new Set(notePosts.map(n => n.user_id))];
+      const pids = [...new Set(notePosts.map(n => n.product_id))];
+      const [{ data: people }, { data: prods }] = await Promise.all([
+        supabase.from("profiles_public").select("id, username, display_name, avatar_url").in("id", uids),
+        supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").in("id", pids),
+      ]);
+      const pBy = Object.fromEntries((people || []).map(x => [x.id, x]));
+      const prBy = Object.fromEntries((prods || []).map(x => [x.id, x]));
+      for (const n of notePosts) {
+        const who = pBy[n.user_id], pr = prBy[n.product_id];
+        if (!who || !pr || !n.note) continue;
+        const pl = pr.product_lines, cat = pl?.category || "other";
+        if (categoryFilter !== "all" && cat !== categoryFilter) continue;
+        const name = who.display_name || who.username || "cabinet. user";
+        posts.push({
+          id: "note-" + n.id, kind: "note", note: n.note, createdAt: n.created_at, key: `${n.user_id}-${n.product_id}`,
+          user: name, handle: who.username ? "@" + who.username : "@user",
+          initials: name.split(/[\s._-]/).map(x => x[0]).filter(Boolean).join("").slice(0,2).toUpperCase() || "CB",
+          avatarUrl: who.avatar_url || null, avatarColor: stringToColor(who.id), time: timeAgo(n.created_at),
+          product: { id: pr.id, name: pl?.name || pr.name, brand: pl?.brands?.name || "", category: cat,
+            price: pr.price_usd ? `$${pr.price_usd}` : "", image_url: pr.image_url || null,
+            emoji: categoryEmoji(cat), color: categoryColor(cat) },
+          likes: 0,
+        });
+      }
+    }
+  } catch (e) { console.warn("[loadFeed] notes", e); }
+
+  // One card per person+product: a note card replaces the plain "added" card
+  const noteKeys = new Set(posts.filter(p => p.kind === "note").map(p => p.key));
+  const merged = posts.filter(p => p.kind === "note" || !noteKeys.has(p.key));
+  merged.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  return merged.slice(0, 30);
 }
 
 function stringToColor(str = "") {
@@ -1213,7 +1283,7 @@ function FeedEmptyState() {
 }
 
 // ─── USER PROFILE VIEW ───────────────────────────────────────────────────────
-function UserProfileView({ user, onBack, currentUserId, onFollowChange }) {
+function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddProduct, ownedIds = new Set() }) {
   const [tab, setTab]                         = useState("cabinet");
   const [following, setFollowing]             = useState(false);
   const [followerCount, setFollowerCount]     = useState(user.followers || 0);
@@ -1242,7 +1312,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange }) {
       const { data, error } = await supabase
         .from("user_products")
         .select(`
-          id, status,
+          id, status, notes,
           products (
             id, name, price_usd, image_url,
             product_lines ( name, category, brands ( name ) )
@@ -1266,6 +1336,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange }) {
           price:     row.products.price_usd ? `$${row.products.price_usd}` : "",
           image_url: row.products.image_url || null,
           status:    row.status || "using",
+          note:      row.notes || "",
           color:     categoryColor(cat),
           emoji:     categoryEmoji(cat),
         };
@@ -1358,7 +1429,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange }) {
           </div>
         )}
       </div>
-      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} />}
+      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.(p)} ownerName={user.name} />}
     </div>
   );
 }
@@ -1461,7 +1532,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
   const showProducts = activeFilter === "all" || activeFilter === "products";
   const showTopics   = activeFilter === "all" || activeFilter === "topics";
 
-  if (selectedUser) return <UserProfileView user={selectedUser} onBack={() => setSelectedUser(null)} currentUserId={currentUserId} onFollowChange={(userId, isNowFollowing) => { setFollowedIds(prev => { const s = new Set(prev); isNowFollowing ? s.add(userId) : s.delete(userId); return s; }); onFollowChange?.(isNowFollowing ? 1 : -1); }} />;
+  if (selectedUser) return <UserProfileView user={selectedUser} onBack={() => setSelectedUser(null)} currentUserId={currentUserId} onAddProduct={handleAdd} ownedIds={addedIds} onFollowChange={(userId, isNowFollowing) => { setFollowedIds(prev => { const s = new Set(prev); isNowFollowing ? s.add(userId) : s.delete(userId); return s; }); onFollowChange?.(isNowFollowing ? 1 : -1); }} />;
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
@@ -1563,19 +1634,46 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
         )}
       </div>
 
-      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={addedIds.has(selectedProduct.id)} onAdd={(p) => { handleAdd(p); setSelectedProduct(null); }} />}
+      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={addedIds.has(selectedProduct.id)} onAdd={(p) => { handleAdd(p); setSelectedProduct(null); }} />}
     </div>
   );
 }
 
 // ─── TRENDING SECTION ─────────────────────────────────────────────────────────
+// Real trending: products in the most public cabinets (trending_products RPC)
 function TrendingSection({ addedIds, onAdd, onProductClick }) {
+  const [items, setItems]     = useState(null);   // null = loading
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data: ranked, error } = await supabase.rpc("trending_products", { p_limit: 6 });
+      if (error || !ranked?.length) { if (!cancelled) setItems([]); return; }
+      const ids = ranked.map(r => r.product_id);
+      const { data: prods } = await supabase.from("products")
+        .select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )")
+        .in("id", ids);
+      const byId = Object.fromEntries((prods || []).map(p => [p.id, p]));
+      const mapped = ranked.map(r => {
+        const p = byId[r.product_id]; if (!p) return null;
+        const pl = p.product_lines; const cat = pl?.category || "other";
+        return { id: p.id, name: pl?.name || p.name, brand: pl?.brands?.name || "", category: cat,
+          price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url || null,
+          emoji: categoryEmoji(cat), color: categoryColor(cat), owners: Number(r.owners) };
+      }).filter(Boolean);
+      if (!cancelled) setItems(mapped);
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  if (items && items.length === 0) return null;   // nothing real to show yet → hide, don't fake it
   return (
     <div style={{ paddingTop: 20 }}>
       <SectionLabel>Trending in cabinet.</SectionLabel>
-      {MOCK_PRODUCTS.slice(0, 6).map((product, i) => (
-        <TrendingRow key={product.id} product={product} rank={i + 1} index={i} owned={addedIds.has(product.id)} onAdd={() => onAdd(product)} onProductClick={onProductClick} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />
-      ))}
+      {items === null
+        ? [1,2,3].map(i => <div key={i} className="skeleton" style={{ height: 84, borderRadius: 14, marginBottom: 8 }} />)
+        : items.map((product, i) => (
+          <TrendingRow key={product.id} product={product} rank={i + 1} index={i} owned={addedIds.has(product.id)} onAdd={() => onAdd(product)} onProductClick={onProductClick} friendAvatars={[]} repurchaseRate={null} />
+        ))}
     </div>
   );
 }
@@ -1588,7 +1686,9 @@ function TrendingRow({ product, rank, index, owned, onAdd, onProductClick, frien
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginBottom: 2 }}>{product.name}</div>
         <div style={{ fontSize: 10, color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 4 }}>{product.brand}</div>
-        <SignalRow friendAvatars={friendAvatars} repurchaseRate={repurchaseRate} />
+        {product.owners > 0
+          ? <div style={{ fontSize: 10, color: "#A89E94", fontFamily: "'DM Mono', monospace", height: 18, display: "flex", alignItems: "center" }}>in {product.owners} {product.owners === 1 ? "cabinet" : "cabinets"}</div>
+          : <SignalRow friendAvatars={friendAvatars} repurchaseRate={repurchaseRate} />}
       </div>
       <AddButton owned={owned} onAdd={onAdd} />
     </div>
@@ -2277,7 +2377,7 @@ export default function App() {
         seen.add(up.product_id);
         const p = up.products;
         const pl = p.product_lines;
-        products.push({ id: p.id, user_product_id: up.id, name: pl?.name || p.name, sku: p.name, brand: pl?.brands?.name || "", category: pl?.category || "other", price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url, emoji: categoryEmoji(pl?.category), color: categoryColor(pl?.category), status: up.status, addedAt: up.created_at });
+        products.push({ id: p.id, user_product_id: up.id, name: pl?.name || p.name, sku: p.name, brand: pl?.brands?.name || "", category: pl?.category || "other", price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url, emoji: categoryEmoji(pl?.category), color: categoryColor(pl?.category), status: up.status, addedAt: up.created_at, note: up.notes || "" });
       }
       setMyProducts(products);
     }
@@ -2355,6 +2455,36 @@ export default function App() {
     }
   };
 
+  // Notes are public (visible on the cabinet). The FIRST note on a product creates one
+  // feed post; edits update that post's text; clearing the note removes the post.
+  // Returns false on failure so the sheet can show an error.
+  const handleSaveNote = async (product, text, previous = "") => {
+    if (!authedUser?.id) return false;
+    const notes = text || null;
+    const q = supabase.from("user_products").update({ notes }).is("deleted_at", null);
+    const { error } = product.user_product_id
+      ? await q.eq("id", product.user_product_id)
+      : await q.eq("user_id", authedUser.id).eq("product_id", product.id);
+    if (error) { console.warn("[handleSaveNote]", error.message); return false; }
+
+    setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, note: text } : p));
+
+    // Feed side — best effort; a feed hiccup never loses the note itself
+    try {
+      if (!text) {
+        await supabase.from("feed_posts").delete().eq("user_id", authedUser.id).eq("product_id", product.id).eq("post_type", "note");
+      } else if (!previous) {
+        const { error: insErr } = await supabase.from("feed_posts").insert({ user_id: authedUser.id, product_id: product.id, post_type: "note", note: text });
+        if (insErr?.code === "23505") {   // post already exists (note was cleared + re-added fast) → update instead
+          await supabase.from("feed_posts").update({ note: text }).eq("user_id", authedUser.id).eq("product_id", product.id).eq("post_type", "note");
+        }
+      } else {
+        await supabase.from("feed_posts").update({ note: text }).eq("user_id", authedUser.id).eq("product_id", product.id).eq("post_type", "note");
+      }
+    } catch (e) { console.warn("[handleSaveNote] feed", e); }
+    return true;
+  };
+
   const handleThemeChange = (theme) => {
     setCabinetTheme(theme);
     if (authedUser?.id) localStorage.setItem("cabinet_theme_" + authedUser.id, theme.id);
@@ -2386,7 +2516,7 @@ export default function App() {
   return shell(<>
     {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} />}
     {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
-    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
+    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} ownedIds={new Set(myProducts.map(p => p.id))} />}
     <BottomNav active={activeTab} onChange={setActiveTab} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);
