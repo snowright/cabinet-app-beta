@@ -59,8 +59,10 @@ const CATEGORIES = [
   { id: "makeup",    label: "Makeup",     icon: "◈", color: "#D4A5A5", emoji: "💄", cardColor: "#D4A0A0" },
   { id: "haircare",  label: "Haircare",   icon: "◉", color: "#A5B8C8", emoji: "💇🏽", cardColor: "#C8B8E8" },
   { id: "fragrance", label: "Fragrance",  icon: "◇", color: "#B8A5C8", emoji: "🌸", cardColor: "#E8D4F0" },
-  { id: "body",      label: "Body & Bath",icon: "○", color: "#A5C8B8", emoji: "🌺", cardColor: "#FFD4A0" },
-  { id: "wellness",  label: "Wellness",   icon: "◎", color: "#C8C4A5", emoji: "💛", cardColor: "#FFF0A0" },
+  // ids must match the product_lines.category enum in Supabase
+  { id: "bodycare",  label: "Body & Bath",icon: "○", color: "#A5C8B8", emoji: "🌺", cardColor: "#FFD4A0" },
+  { id: "tools",     label: "Tools",      icon: "◬", color: "#B8B8B8", emoji: "🪮", cardColor: "#E0DCD6" },
+  { id: "supplements", label: "Wellness", icon: "◎", color: "#C8C4A5", emoji: "💛", cardColor: "#FFF0A0" },
 ];
 
 const CABINET_THEMES = [
@@ -75,14 +77,14 @@ const MOCK_PRODUCTS = [
   { id: 2,  name: "Tatcha The Water Cream",                brand: "Tatcha",            category: "skincare",  retailer: "Sephora", price: "$68",  emoji: "🧴", color: "#B8D4E8" },
   { id: 3,  name: "Charlotte Tilbury Pillow Talk",         brand: "Charlotte Tilbury", category: "makeup",    retailer: "Sephora", price: "$35",  emoji: "💄", color: "#D4A0A0" },
   { id: 4,  name: "Olaplex No. 3",                         brand: "Olaplex",           category: "haircare",  retailer: "Ulta",    price: "$30",  emoji: "🧪", color: "#C8B8E8" },
-  { id: 5,  name: "Sol de Janeiro Brazilian Bum Bum Cream", brand: "Sol de Janeiro",   category: "body",      retailer: "Sephora", price: "$48",  emoji: "🌺", color: "#FFD4A0" },
+  { id: 5,  name: "Sol de Janeiro Brazilian Bum Bum Cream", brand: "Sol de Janeiro",   category: "bodycare",  retailer: "Sephora", price: "$48",  emoji: "🌺", color: "#FFD4A0" },
   { id: 6,  name: "Maison Margiela Replica",               brand: "Maison Margiela",   category: "fragrance", retailer: "Sephora", price: "$165", emoji: "🌸", color: "#E8D4F0" },
   { id: 7,  name: "Glow Recipe Watermelon Toner",          brand: "Glow Recipe",       category: "skincare",  retailer: "Sephora", price: "$39",  emoji: "🍉", color: "#FFB3C0" },
   { id: 8,  name: "Rare Beauty Soft Pinch Blush",          brand: "Rare Beauty",       category: "makeup",    retailer: "Sephora", price: "$23",  emoji: "🌷", color: "#FFB8C8" },
   { id: 9,  name: "Briogeo Scalp Revival Scrub",           brand: "Briogeo",           category: "haircare",  retailer: "Ulta",    price: "$42",  emoji: "🫧", color: "#A8D4C0" },
-  { id: 10, name: "Nécessaire Body Serum",                 brand: "Nécessaire",        category: "body",      retailer: "Sephora", price: "$45",  emoji: "✨", color: "#D4E8D0" },
+  { id: 10, name: "Nécessaire Body Serum",                 brand: "Nécessaire",        category: "bodycare",  retailer: "Sephora", price: "$45",  emoji: "✨", color: "#D4E8D0" },
   { id: 11, name: "Le Labo Santal 33",                     brand: "Le Labo",           category: "fragrance", retailer: "Amazon",  price: "$220", emoji: "🕯️", color: "#D8C8B0" },
-  { id: 12, name: "Ritual Multivitamin",                   brand: "Ritual",            category: "wellness",  retailer: "Amazon",  price: "$35",  emoji: "💛", color: "#FFF0A0" },
+  { id: 12, name: "Ritual Multivitamin",                   brand: "Ritual",            category: "supplements", retailer: "Amazon",  price: "$35",  emoji: "💛", color: "#FFF0A0" },
 ];
 
 const SEARCH_DB = [
@@ -241,15 +243,33 @@ const MOCK_REPURCHASE_RATES = { 2: 87, 4: 91, 8: 79, 9: 82, 10: 84, 11: 76, 12: 
 const friendAvatarsFor  = (id) => MOCK_FRIEND_SIGNALS[id] || [];
 const repurchaseRateFor = (id) => MOCK_REPURCHASE_RATES[id] ?? null;
 
+// ─── PRODUCT THUMB ───────────────────────────────────────────────────────────
+// One source of truth for product imagery. Real image → white background
+// (transparent PNGs no longer show the colored placeholder through them).
+// No image, or image fails to load → colored gradient + category emoji.
+function ProductThumb({ product, width = "100%", height = "100%", radius = 0, fontSize = 28, fit = "contain", style = {} }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { setFailed(false); }, [product.image_url]);
+  const showImg = product.image_url && !failed;
+  return (
+    <div style={{ width, height, borderRadius: radius, flexShrink: 0, position: "relative", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center",
+      background: showImg ? "#FFFFFF" : `linear-gradient(145deg, ${product.color}FF, ${product.color}88)`, ...style }}>
+      {showImg
+        ? <img src={product.image_url} alt={product.name} loading="lazy" onError={() => setFailed(true)} style={{ width: "100%", height: "100%", objectFit: fit, position: "absolute", inset: 0 }} />
+        : <>
+            <div style={{ position: "absolute", top: 0, left: "12%", width: "28%", height: "55%", background: "linear-gradient(180deg,rgba(255,255,255,0.45),transparent)", borderRadius: "50%", transform: "skewX(-10deg)", pointerEvents: "none" }} />
+            <span style={{ fontSize, position: "relative", zIndex: 1 }}>{product.emoji}</span>
+          </>}
+    </div>
+  );
+}
+
 // ─── COMPACT PRODUCT CARD ────────────────────────────────────────────────────
 function CompactCard({ product, onClick, isOwn, repurchaseStatus }) {
   return (
     <div onClick={() => onClick(product)} style={{ background: "#FFF", borderRadius: 12, overflow: "hidden", border: "1px solid #EDE9E3", cursor: "pointer", width: "100%" }} className="shelf-item">
-      <div style={{ width: "100%", height: 110, background: `linear-gradient(145deg, ${product.color}FF, ${product.color}88)`, display: "flex", alignItems: "center", justifyContent: "center", position: "relative", overflow: "hidden" }}>
-        <div style={{ position: "absolute", top: 0, left: "12%", width: "28%", height: "55%", background: "linear-gradient(180deg,rgba(255,255,255,0.45),transparent)", borderRadius: "50%", transform: "skewX(-10deg)", pointerEvents: "none" }} />
-        {product.image_url
-          ? <img src={product.image_url} alt={product.name} style={{ width: "100%", height: "100%", objectFit: "cover", position: "absolute", inset: 0 }} onError={e => { e.target.style.display = "none"; }} />
-          : <span style={{ fontSize: 28, position: "relative", zIndex: 1 }}>{product.emoji}</span>}
+      <div style={{ width: "100%", height: 110, position: "relative", overflow: "hidden" }}>
+        <ProductThumb product={product} height={110} fit="cover" />
         {repurchaseStatus === "repurchased" && (
           <div style={{ position: "absolute", top: 6, right: 6, width: 20, height: 20, borderRadius: "50%", background: "rgba(74,124,89,0.18)", border: "1px solid rgba(74,124,89,0.3)", backdropFilter: "blur(6px)", WebkitBackdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "#4A7C59" }}>↻</div>
         )}
@@ -379,14 +399,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             </div>
           )}
 
-          <div style={{ width: "100%", height: "20vh", minHeight: 130, maxHeight: 180, borderRadius: 18, marginBottom: 12, background: product.image_url ? "#FFFFFF" : `linear-gradient(145deg, ${product.color}FF, ${product.color}88)`, display: "flex", alignItems: "center", justifyContent: "center", position: "relative", overflow: "hidden", filter: isArchived ? "saturate(0.4)" : "none" }}>
-            {product.image_url
-              ? <img src={product.image_url} alt={product.name} style={{ width: "100%", height: "100%", objectFit: "contain", position: "absolute", inset: 0 }} onError={e => { e.target.style.display = "none"; }} />
-              : <>
-                  <div style={{ position: "absolute", top: 0, left: "10%", width: "25%", height: "50%", background: "linear-gradient(180deg,rgba(255,255,255,0.4),transparent)", borderRadius: "50%", transform: "skewX(-10deg)" }} />
-                  <span style={{ fontSize: 64, position: "relative", zIndex: 1 }}>{product.emoji}</span>
-                </>}
-          </div>
+          <ProductThumb product={product} height="20vh" radius={18} fontSize={64} style={{ minHeight: 130, maxHeight: 180, marginBottom: 12, filter: isArchived ? "saturate(0.4)" : "none" }} />
 
           <div style={{ marginBottom: 14, borderBottom: "0.5px solid #F0EDE8", paddingBottom: 14 }}>
             <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 3 }}>{product.brand}</div>
@@ -478,12 +491,12 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
 }
 
 // ─── ADD PRODUCT MODAL ───────────────────────────────────────────────────────
-function AddProductModal({ onClose, onAdd }) {
+function AddProductModal({ onClose, onAdd, ownedIds = new Set() }) {
   const [mode, setMode]                   = useState(null);
   const [searchQuery, setSearchQuery]     = useState("");
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [browseProducts, setBrowseProducts] = useState([]);
-  const [adding, setAdding]               = useState(false);
+  const [adding, setAdding]               = useState(null);   // null | "added" | "already"
 
   const { results, searching } = useProductSearch(searchQuery);
 
@@ -502,7 +515,17 @@ function AddProductModal({ onClose, onAdd }) {
       });
   }, [selectedCategory]);
 
-  const handleAdd = (product) => { setAdding(true); setTimeout(() => { onAdd(product); onClose(); }, 1600); };
+  const handleAdd = (product) => {
+    if (adding) return;
+    if (ownedIds.has(product.id)) {
+      // Already in the cabinet: say so, don't fake an add
+      setAdding("already");
+      setTimeout(() => setAdding(null), 1300);
+      return;
+    }
+    setAdding("added");
+    setTimeout(() => { onAdd(product); onClose(); }, 1600);
+  };
   const goBack = () => { setMode(null); setSearchQuery(""); setSelectedCategory(null); };
 
   const ADD_METHODS = [
@@ -514,12 +537,14 @@ function AddProductModal({ onClose, onAdd }) {
 
   const SearchRow = ({ product }) => (
     <div className="search-result" onClick={() => handleAdd(product)} style={{ display: "flex", alignItems: "center", gap: 14, padding: "12px", borderRadius: 12, marginBottom: 6, cursor: "pointer", transition: "background 0.15s", border: "1.5px solid #EDE9E3" }}>
-      <div style={{ width: 48, height: 66, background: `linear-gradient(145deg, ${product.color}FF, ${product.color}88)`, borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 22, flexShrink: 0 }}>{product.emoji}</div>
+      <ProductThumb product={product} width={48} height={66} radius={8} fontSize={22} style={{ border: "1px solid #F0EDE8" }} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 14, fontWeight: 500, color: "#1A1A1A", marginBottom: 2 }}>{product.name}</div>
         <div style={{ fontSize: 12, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>{product.brand} · {product.price}</div>
       </div>
-      {product.retailer && <span style={{ background: retailerBg(product.retailer), color: retailerColor(product.retailer), fontSize: 10, fontWeight: 600, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace", flexShrink: 0 }}>{product.retailer}</span>}
+      {ownedIds.has(product.id)
+        ? <span style={{ fontSize: 10, color: "#7AAF8A", fontFamily: "'DM Mono', monospace", background: "rgba(122,175,138,0.1)", border: "1px solid rgba(122,175,138,0.3)", padding: "3px 8px", borderRadius: 20, flexShrink: 0 }}>✓ In cabinet</span>
+        : product.retailer && <span style={{ background: retailerBg(product.retailer), color: retailerColor(product.retailer), fontSize: 10, fontWeight: 600, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace", flexShrink: 0 }}>{product.retailer}</span>}
     </div>
   );
 
@@ -613,8 +638,8 @@ function AddProductModal({ onClose, onAdd }) {
 
       {adding && (
         <div style={{ position: "absolute", inset: 0, background: "rgba(253,250,247,0.95)", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", borderRadius: "24px 24px 0 0" }}>
-          <div style={{ fontSize: 56, animation: "popIn 0.4s ease" }}>✨</div>
-          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, color: "#1A1A1A", marginTop: 12 }}>Added to your cabinet!</div>
+          <div style={{ fontSize: 56, animation: "popIn 0.4s ease" }}>{adding === "already" ? "✓" : "✨"}</div>
+          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, color: "#1A1A1A", marginTop: 12 }}>{adding === "already" ? "Already in your cabinet" : "Added to your cabinet!"}</div>
         </div>
       )}
     </BottomSheet>
@@ -1531,7 +1556,7 @@ function TrendingRow({ product, rank, index, owned, onAdd, onProductClick, frien
   return (
     <div className="fade-up" onClick={() => onProductClick?.(product)} style={{ display: "flex", alignItems: "center", gap: 12, background: "#FFF", borderRadius: 14, padding: "12px 14px", marginBottom: 8, border: "1.5px solid #EDE9E3", cursor: "pointer", animationDelay: `${index * 0.05}s`, opacity: 0 }}>
       <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 13, color: "#DDD", width: 22, textAlign: "center", flexShrink: 0 }}>{String(rank).padStart(2, "0")}</span>
-      <div style={{ width: 44, height: 60, flexShrink: 0, background: `linear-gradient(145deg, ${product.color}FF, ${product.color}88)`, borderRadius: 9, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, boxShadow: `0 3px 10px ${product.color}44` }}>{product.emoji}</div>
+      <ProductThumb product={product} width={44} height={60} radius={9} fontSize={20} style={{ border: "1px solid #F0EDE8" }} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginBottom: 2 }}>{product.name}</div>
         <div style={{ fontSize: 10, color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 4 }}>{product.brand}</div>
@@ -1546,7 +1571,7 @@ function TrendingRow({ product, rank, index, owned, onAdd, onProductClick, frien
 function ProductCard({ product, index, owned, onAdd, onProductClick, friendAvatars, repurchaseRate }) {
   return (
     <div className="fade-up" onClick={() => onProductClick?.(product)} style={{ display: "flex", alignItems: "center", gap: 12, background: "#FFF", borderRadius: 14, padding: "12px 14px", marginBottom: 8, border: "1.5px solid #EDE9E3", cursor: "pointer", animationDelay: `${index * 0.04}s`, opacity: 0, transition: "background 0.15s" }} onMouseEnter={e => e.currentTarget.style.background = "#FBF9F6"} onMouseLeave={e => e.currentTarget.style.background = "#FFF"}>
-      <div style={{ width: 44, height: 60, flexShrink: 0, background: `linear-gradient(145deg, ${product.color}FF, ${product.color}88)`, borderRadius: 9, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, boxShadow: `0 3px 10px ${product.color}44` }}>{product.emoji}</div>
+      <ProductThumb product={product} width={44} height={60} radius={9} fontSize={20} style={{ border: "1px solid #F0EDE8" }} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 10, fontFamily: "'DM Mono', monospace", color: "#CCC", letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: 2 }}>{product.brand}</div>
         <div style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginBottom: 4 }}>{product.name}</div>
@@ -2248,8 +2273,16 @@ export default function App() {
       .select("id")
       .single();
 
-    if (error) {
+    if (error?.code === "23505") {
+      // Unique index user_products_one_live_per_product: it's already in the cabinet.
+      // Not a failure — link the UI to the existing row instead.
+      const { data: existing } = await supabase.from("user_products")
+        .select("id, status").eq("user_id", authedUser.id).eq("product_id", product.id)
+        .is("deleted_at", null).maybeSingle();
+      if (existing) setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, user_product_id: existing.id, status: existing.status } : p));
+    } else if (error) {
       console.warn("[handleAddProduct] insert error:", error.message);
+      setMyProducts(prev => prev.filter(p => !(p.id === product.id && !p.user_product_id)));  // roll back the optimistic add
     } else if (data?.id) {
       setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, user_product_id: data.id } : p));
     }
@@ -2323,7 +2356,7 @@ export default function App() {
     {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} />}
     {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
     {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
-    {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} />}
+    {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} ownedIds={new Set(myProducts.map(p => p.id))} />}
     <BottomNav active={activeTab} onChange={setActiveTab} onAddPress={() => setShowAddModal(true)} />
   </>);
 }
