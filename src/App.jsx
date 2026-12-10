@@ -41,6 +41,8 @@ const GlobalStyles = () => (
       border-radius: 8px;
     }
     input:focus { outline: none; }
+    /* iOS zooms the page when a field's text is under 16px — keep every field at 16px+ on phones */
+    @media (max-width: 768px) { input, textarea, select { font-size: 16px !important; } }
     input[type="search"]::-webkit-search-cancel-button, input[type="search"]::-webkit-search-decoration { -webkit-appearance: none; display: none; }
     textarea:focus { outline: none; }
     button { font-family: 'Jost', sans-serif; cursor: pointer; }
@@ -214,8 +216,47 @@ function useKeyboardOpen() {
   return open;
 }
 
+// ─── useViewportSync — app-wide keyboard handling (2026-12-10) ────────────────
+// iOS overlays the keyboard on top of the page instead of resizing it, so anything
+// anchored to the bottom (sheets, sticky buttons, auth "Continue") ends up hidden.
+// We track the *visible* viewport and expose it as CSS vars the layout uses:
+//   --vvh   visible height (shrinks when the keyboard opens)
+//   --vvtop how far iOS has panned the page
+// Also: when any field gains focus, scroll it to the middle of its scroll container.
+function useViewportSync() {
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const root = document.documentElement;
+    const apply = () => {
+      const h = vv ? vv.height : window.innerHeight;
+      const top = vv ? vv.offsetTop : 0;
+      root.style.setProperty("--vvh", `${Math.round(h)}px`);
+      root.style.setProperty("--vvtop", `${Math.round(top)}px`);
+    };
+    apply();
+    vv?.addEventListener("resize", apply);
+    vv?.addEventListener("scroll", apply);
+    window.addEventListener("resize", apply);
+
+    const onFocus = (e) => {
+      const el = e.target;
+      if (!el?.matches?.("input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea, select")) return;
+      // Wait for the keyboard animation, then bring the field into view
+      setTimeout(() => { try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch {} }, 320);
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => {
+      vv?.removeEventListener("resize", apply);
+      vv?.removeEventListener("scroll", apply);
+      window.removeEventListener("resize", apply);
+      document.removeEventListener("focusin", onFocus);
+    };
+  }, []);
+}
+
 // ─── MOVE 2: BottomSheet — shared wrapper for all slide-up modals ─────────────
 function BottomSheet({ onClose, children, footer = null, maxHeight = "88dvh", padding = "20px 20px 40px" }) {
+  const keyboardOpen = useKeyboardOpen();
   // Lock the page behind the sheet so drags don't scroll the background or trigger pull-to-refresh
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -225,10 +266,13 @@ function BottomSheet({ onClose, children, footer = null, maxHeight = "88dvh", pa
 
   return (
     <div
-      style={{ position: "fixed", inset: 0, height: "100dvh", zIndex: 10000, background: "rgba(26,20,15,0.6)", backdropFilter: "blur(8px)", display: "flex", alignItems: "flex-end", overscrollBehavior: "contain" }}
+      // Pinned to the VISIBLE viewport, so the sheet sits on top of the keyboard, not behind it
+      style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 10000, background: "rgba(26,20,15,0.6)", backdropFilter: "blur(8px)", display: "flex", alignItems: "flex-end", overscrollBehavior: "contain" }}
       onClick={e => e.target === e.currentTarget && onClose()}
     >
-      <div style={{ width: "100%", maxWidth: 480, margin: "0 auto", background: "#FDFAF7", borderRadius: "24px 24px 0 0", animation: "slideUp 0.38s cubic-bezier(0.25,0.46,0.45,0.94)", maxHeight: "min(88dvh, calc(100dvh - 24px))", display: "flex", flexDirection: "column", overflow: "hidden", position: "relative" }}>
+      <div style={{ width: "100%", maxWidth: 480, margin: "0 auto", background: "#FDFAF7", borderRadius: "24px 24px 0 0", animation: "slideUp 0.38s cubic-bezier(0.25,0.46,0.45,0.94)",
+        maxHeight: keyboardOpen ? "calc(var(--vvh, 100dvh) - 12px)" : "min(88dvh, calc(var(--vvh, 100dvh) - 24px))",
+        display: "flex", flexDirection: "column", overflow: "hidden", position: "relative" }}>
         {/* Fixed header (close button) */}
         <div style={{ flexShrink: 0, background: "rgba(253,250,247,0.97)", backdropFilter: "blur(12px)", padding: "18px 16px 12px", display: "flex", alignItems: "center", justifyContent: "flex-end", borderBottom: "0.5px solid rgba(237,233,227,0.8)" }}>
           <button onClick={onClose} aria-label="Close" style={{ width: 32, height: 32, borderRadius: "50%", background: "#F0EDE8", border: "none", fontSize: 14, color: "#888", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}>✕</button>
@@ -237,8 +281,10 @@ function BottomSheet({ onClose, children, footer = null, maxHeight = "88dvh", pa
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding }}>
           {children}
         </div>
-        {/* Sticky footer (optional) — always visible, never scrolls away */}
-        {footer && (
+        {/* Sticky footer (optional) — always visible, never scrolls away.
+            Hidden while typing: it would steal space above the keyboard, and a
+            destructive button (Remove) shouldn't sit next to where you're typing. */}
+        {footer && !keyboardOpen && (
           <div style={{ flexShrink: 0, borderTop: "0.5px solid #EDE9E3", background: "rgba(253,250,247,0.98)", backdropFilter: "blur(12px)", padding: `12px 20px calc(12px + env(safe-area-inset-bottom))` }}>
             {footer}
           </div>
@@ -1931,7 +1977,7 @@ function SignUpScreen({ onBack, onSuccess }) {
   };
 
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
       <div style={{ padding: "20px 24px 0", display: "flex", alignItems: "center", gap: 12 }}>
         <button onClick={onBack} style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 18, color: "#666" }}>←</button>
         <div>
@@ -2030,7 +2076,7 @@ function SignInScreen({ onBack, onSuccess, onForgot }) {
   };
 
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
       <div style={{ padding: "20px 24px 0", display: "flex", alignItems: "center", gap: 12 }}>
         <button onClick={onBack} style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 18, color: "#666" }}>←</button>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#1A1A1A" }}>Welcome back</div>
@@ -2067,7 +2113,7 @@ function ForgotPasswordScreen({ onBack }) {
   };
 
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
       <div style={{ padding: "20px 24px 0", display: "flex", alignItems: "center", gap: 12 }}>
         <button onClick={onBack} style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 18, color: "#666" }}>←</button>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#1A1A1A" }}>Reset password</div>
@@ -2126,7 +2172,7 @@ function VerifyEmailScreen({ user, onVerified }) {
   };
 
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
       <div style={{ flex: 1, padding: "56px 24px 0", display: "flex", flexDirection: "column" }}>
         <div style={{ fontSize: 48, marginBottom: 20, textAlign: "center" }}>✉️</div>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, color: "#1A1A1A", textAlign: "center", marginBottom: 10 }}>Verify your email</div>
@@ -2230,7 +2276,7 @@ function ResetPasswordScreen({ onDone }) {
   };
 
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease" }}>
       <div style={{ flex: 1, padding: "56px 24px 0", display: "flex", flexDirection: "column" }}>
         {done ? (
           <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", paddingBottom: 80 }}>
@@ -2359,6 +2405,7 @@ export default function App() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [loadingCabinet, setLoadingCabinet] = useState(false);
   const keyboardOpen = useKeyboardOpen();
+  useViewportSync();
 
   const loadCabinet = async (userId) => {
     setLoadingCabinet(true);
@@ -2505,7 +2552,9 @@ export default function App() {
   };
 
   const shell = (children) => (
-    <div style={{ maxWidth: 480, margin: "0 auto", height: "100dvh", display: "flex", flexDirection: "column", background: "#F7F5F2", position: "relative" }}>
+    // Pinned to the visible viewport: when the keyboard opens the shell shrinks, so
+    // bottom-anchored buttons (auth "Continue", onboarding) stay above it
+    <div style={{ maxWidth: 480, margin: "0 auto", position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", display: "flex", flexDirection: "column", background: "#F7F5F2", overflow: "hidden" }}>
       <GlobalStyles />
       {children}
     </div>
