@@ -4,7 +4,7 @@
 //   - Everything else (Supabase, other origins, non-http schemes): never intercept.
 //   - Never cache non-OK responses. Never cache non-GET. Never cache API/auth calls.
 // Bump CACHE on every meaningful change so old clients auto-update.
-const CACHE = "cabinet-v3";
+const CACHE = "cabinet-v4";
 const PRECACHE = ["/", "/index.html"];
 
 // Hosts we must NEVER intercept or cache — always hit the live network.
@@ -93,7 +93,9 @@ self.addEventListener("notificationclick", (e) => {
   const url = new URL(e.notification.data?.url || "/", self.location.origin).href;
   e.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const w of wins) { if ("focus" in w) { await w.navigate?.(url).catch(() => {}); return w.focus(); } }
+    // App already open: hand it the link (iPhone doesn't reliably let us navigate an open app)
+    for (const w of wins) { if ("focus" in w) { w.postMessage({ type: "push-open", url }); return w.focus(); } }
+    // App closed: start it on the link
     return self.clients.openWindow(url);
   })());
 });

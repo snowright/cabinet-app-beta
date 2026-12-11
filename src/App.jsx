@@ -3580,18 +3580,32 @@ export default function App() {
       window.history.replaceState(null, "", window.location.pathname);
     }
   }, []);
-  useEffect(() => {
-    if (!authedUser?.id) return;
-    let pending = null;
-    try { pending = JSON.parse(sessionStorage.getItem("cabinet_pending_open") || "null"); sessionStorage.removeItem("cabinet_pending_open"); } catch {}
+  const handlePushOpen = (pending) => {
     if (!pending) return;
     if (pending.n) {
-      supabase.rpc("mark_push_opened", { p_activity: pending.n }).then(() => {});
+      supabase.rpc("mark_push_opened", { p_activity: pending.n }).then(({ error }) => { if (error) console.warn("[push opened]", error.message); });
       activityStore.markRead([pending.n]);
     }
     const [kind, val] = (pending.open || "").split(":");
     if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val), 300);
     else if (kind === "user" && val) setTimeout(() => openProfile({ username: val }), 300);
+  };
+  // App was closed: the link arrived in the address (saved above), handled once signed in
+  useEffect(() => {
+    if (!authedUser?.id) return;
+    let pending = null;
+    try { pending = JSON.parse(sessionStorage.getItem("cabinet_pending_open") || "null"); sessionStorage.removeItem("cabinet_pending_open"); } catch {}
+    handlePushOpen(pending);
+  }, [authedUser?.id]);
+  // App was already open: the service worker hands the link over directly
+  useEffect(() => {
+    if (!authedUser?.id || !navigator.serviceWorker) return;
+    const onMsg = (e) => {
+      if (e.data?.type !== "push-open") return;
+      try { const q = new URL(e.data.url, window.location.origin).searchParams; handlePushOpen({ open: q.get("open"), n: q.get("n") }); } catch {}
+    };
+    navigator.serviceWorker.addEventListener("message", onMsg);
+    return () => navigator.serviceWorker.removeEventListener("message", onMsg);
   }, [authedUser?.id]);
 
   // Share links (?u=username&p=productId): remember them through sign-in/sign-up, clean the URL
