@@ -638,15 +638,43 @@ const toCardProduct = (p) => {
     price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url || null, emoji: categoryEmoji(cat), color: categoryColor(cat) };
 };
 
-// Ask the server to find the official photo for a just-submitted product (returns url or null)
+// Photos for new products are found in the background (2026-12-11). Nothing waits on them:
+// findImageFor() announces "pending", then the url when it lands, and every screen showing
+// that product (scan review, onboarding row, your cabinet) swaps the photo in on its own.
+// The server saves the photo either way, so a closed app shows it on the next load.
+const imageStore = {
+  pending: new Set(), listeners: new Set(),
+  emit(evt) { this.listeners.forEach(fn => fn(evt)); },
+};
+function useImageUpdates(onFound) {
+  const [, bump] = useState(0);
+  const ref = useRef(onFound); ref.current = onFound;
+  useEffect(() => {
+    const fn = (evt) => { if (evt.url) ref.current?.(evt.productId, evt.url); bump(n => n + 1); };
+    imageStore.listeners.add(fn);
+    return () => imageStore.listeners.delete(fn);
+  }, []);
+  return (productId) => imageStore.pending.has(productId);   // isPending(id)
+}
 async function findImageFor(productId) {
+  if (!productId || imageStore.pending.has(productId)) return null;
+  imageStore.pending.add(productId); imageStore.emit({ productId, pending: true });
+  let url = null;
   try {
     const { data: { session } } = await supabase.auth.getSession();
     const r = await fetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ productId }) });
     const d = await r.json().catch(() => ({}));
-    return d.found ? d.image_url : null;
-  } catch { return null; }
+    url = d.found ? d.image_url : null;
+  } catch {}
+  imageStore.pending.delete(productId); imageStore.emit({ productId, url });
+  return url;
 }
+const withImage = (id, url) => (p) => p?.id === id && !p.image_url ? { ...p, image_url: url } : p;
+
+// Small "photo on the way" shimmer laid over a product thumbnail
+const PhotoPendingOverlay = () => (
+  <span aria-label="Photo on the way" className="skeleton" style={{ position: "absolute", inset: 0, opacity: 0.55, borderRadius: "inherit" }} />
+);
 
 // Shrink the photo on the phone before upload (fast, cheap, under Vercel's body limit)
 async function photoToBase64(file, maxDim = 1600) {
@@ -887,12 +915,9 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
     if (!p) { update(row.key, { busy: false }); return; }
     const card = toCardProduct(p);
     pick(row, card);
-    if (!card.image_url) {
-      update(row.key, { findingPhoto: true });
-      const url = await findImageFor(card.id);
-      setRows(rs => rs.map(r => r.key === row.key ? { ...r, findingPhoto: false, chosen: url ? { ...r.chosen, image_url: url } : r.chosen } : r));
-    }
+    if (!card.image_url) findImageFor(card.id);   // background: the row updates itself when the photo lands
   };
+  const photoPending = useImageUpdates((id, url) => setRows(rs => rs.map(r => r.chosen?.id === id && !r.chosen.image_url ? { ...r, chosen: { ...r.chosen, image_url: url } } : r)));
   const ready = rows.filter(r => r.kind === "ready" && r.checked);
   const counts = { ready: rows.filter(r => r.kind === "ready").length, owned: rows.filter(r => r.kind === "owned").length, look: rows.filter(r => r.kind === "confirm" || r.kind === "new").length };
 
@@ -925,11 +950,14 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
 
       {rows.filter(r => r.kind === "ready" || r.kind === "owned").map(r => (
         <button key={r.key} onClick={() => r.kind === "ready" && update(r.key, { checked: !r.checked })} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "8px 0", border: "none", borderBottom: "0.5px solid #F0EDE8", background: "none", textAlign: "left", opacity: r.kind === "owned" ? 0.55 : 1, cursor: r.kind === "ready" ? "pointer" : "default", fontFamily: "'Jost', sans-serif" }}>
-          <ProductThumb product={r.chosen} width={40} height={52} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3" }} />
+          <span style={{ position: "relative", flexShrink: 0 }}>
+            <ProductThumb product={r.chosen} width={40} height={52} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3" }} />
+            {photoPending(r.chosen.id) && <PhotoPendingOverlay />}
+          </span>
           <span style={{ flex: 1, minWidth: 0 }}>
             <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888" }}>{r.chosen.brand}</span>
             <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}</span>
-            {r.findingPhoto && <span style={{ display: "block", fontSize: 10, color: "#8B6F47", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Finding the photo…</span>}
+            {photoPending(r.chosen.id) && <span style={{ display: "block", fontSize: 10, color: "#8B6F47", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Photo on the way · you can keep going</span>}
           </span>
           {r.kind === "owned"
             ? <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#4A7C59" }}>✓ owned</span>
@@ -2943,6 +2971,7 @@ function OnboardingScreen({ user, onComplete }) {
   const [finishing, setFinishing]   = useState(false);
   const shelfPick = useRef(null), productPick = useRef(null);
   const ownedIds = new Set(added.map(p => p.id));
+  const photoPending = useImageUpdates((id, url) => setAdded(prev => prev.map(withImage(id, url))));
   const first = (user?.name || "").trim().split(" ")[0];
   const remaining = Math.max(0, ONBOARD_GOAL - added.length);
 
@@ -3026,7 +3055,7 @@ function OnboardingScreen({ user, onComplete }) {
         </div>
         <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 2 }}>
           {Array.from({ length: slots }).map((_, i) => added[i]
-            ? <div key={added[i].id} className="pop-in" title={added[i].name}><ProductThumb product={added[i]} width={52} height={52} radius={12} fontSize={20} style={{ border: "1px solid #EDE9E3" }} /></div>
+            ? <div key={added[i].id} className="pop-in" title={added[i].name} style={{ position: "relative", flexShrink: 0, borderRadius: 12 }}><ProductThumb product={added[i]} width={52} height={52} radius={12} fontSize={20} style={{ border: "1px solid #EDE9E3" }} />{photoPending(added[i].id) && <PhotoPendingOverlay />}</div>
             : <div key={"slot" + i} aria-hidden="true" style={{ width: 52, height: 52, borderRadius: 12, border: "1.5px dashed #D8D0C4", boxSizing: "border-box", flexShrink: 0 }} />)}
         </div>
       </div>
@@ -3208,6 +3237,7 @@ export default function App() {
   const [profileView, setProfileView]   = useState(null);   // { user, productId } — someone else's cabinet, openable from anywhere
   const [followVersion, setFollowVersion] = useState(0);    // bump → Discover reloads who you follow
   const [ownProductToOpen, setOwnProductToOpen] = useState(null);
+  useImageUpdates((id, url) => setMyProducts(prev => prev.map(withImage(id, url))));
 
   // Activity: load on sign-in, refresh every 60s and whenever the app comes back to the foreground
   useEffect(() => {
