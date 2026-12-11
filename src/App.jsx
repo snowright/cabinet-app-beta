@@ -3299,15 +3299,34 @@ export default function App() {
     if (pending?.u) setTimeout(() => openProfile({ username: pending.u }, { productId: pending.p }), 300);
   }, [authedUser?.id]);
 
-  const loadCabinet = async (userId) => {
-    setLoadingCabinet(true);
+  // Safety net (2026-12-11): the Cabinet tab reloads from the database when you switch to it
+  // or come back to the app, so changes made elsewhere (a photo found, an admin fix, another
+  // device) show up without a restart. Silent (no loading state), at most once every 10s.
+  const lastCabinetLoad = useRef(0);
+  const refreshCabinet = () => {
+    if (!authedUser?.id || Date.now() - lastCabinetLoad.current < 10000) return;
+    loadCabinet(authedUser.id, { silent: true });
+  };
+  useEffect(() => {
+    if (!authedUser?.id) return;
+    const onVis = () => { if (document.visibilityState === "visible") refreshCabinet(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [authedUser?.id]);
+  useEffect(() => { if (activeTab === "cabinet") refreshCabinet(); }, [activeTab]);
+
+  const loadCabinet = async (userId, { silent = false } = {}) => {
+    lastCabinetLoad.current = Date.now();
+    if (!silent) setLoadingCabinet(true);
     const savedThemeId = localStorage.getItem("cabinet_theme_" + userId);
     if (savedThemeId) { const saved = CABINET_THEMES.find(t => t.id === savedThemeId); if (saved) setCabinetTheme(saved); }
 
-    const { data: userProducts } = await supabase.from("user_products")
+    const { data: userProducts, error: loadErr } = await supabase.from("user_products")
       .select("id, product_id, status, notes, created_at, products ( id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) ) )")
       .eq("user_id", userId).is("deleted_at", null).order("created_at", { ascending: false });
 
+    if (loadErr) console.warn("[loadCabinet]", loadErr.message);
+    else if (!userProducts?.length) setMyProducts([]);   // emptied elsewhere → show it (a failed load keeps what's on screen)
     if (userProducts?.length > 0) {
       const seen = new Set();
       const products = [];
@@ -3320,7 +3339,7 @@ export default function App() {
       }
       setMyProducts(products);
     }
-    setLoadingCabinet(false);
+    if (!silent) setLoadingCabinet(false);
   };
 
   const handleAuthenticated = (user) => { if (user.cabinetTheme) setCabinetTheme(user.cabinetTheme); setAuthedUser(user); if (user.id) loadCabinet(user.id); };
