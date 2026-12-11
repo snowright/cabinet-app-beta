@@ -2970,7 +2970,7 @@ function VerifyEmailScreen({ user, onVerified }) {
 // visible. Reuses the scan flow + add sheet. Cabinet name is set automatically
 // ("Symone's Cabinet", editable in Edit profile). Next: Beauty DNA (step 3) slots in here.
 const ONBOARD_GOAL = 3;
-const ONBOARD_STEPS = ["build", "dna"];   // step 4 (cabinets like yours) gets added here
+const ONBOARD_STEPS = ["build", "dna", "people"];
 
 // App-style frame for every onboarding screen (2026-12-11): fixed header with Back, progress
 // and Skip; a body sized to fit the screen (it only scrolls on very small phones); and a
@@ -2990,7 +2990,7 @@ function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, 
         {onSkip ? <button onClick={onSkip} disabled={busy} style={navBtn}>{skipLabel}</button> : <span style={{ width: 44, flexShrink: 0 }} />}
       </div>
       <div key={step} className="onboard-body" style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "10px 24px 12px", display: "flex", flexDirection: "column", gap: 16, animation: "fadeUp 0.3s ease" }}>
-        <style>{`@media (max-height: 700px) { .onboard-body { gap: 10px !important; padding-top: 4px !important; } .onboard-body h1 { font-size: 26px !important; } }`}</style>
+        <style>{`@media (max-height: 700px) { .onboard-body { gap: 10px !important; padding-top: 4px !important; } .onboard-body h1 { font-size: 26px !important; } .person-row { padding: 7px 0 !important; } }`}</style>
         {children}
       </div>
       <div style={{ flexShrink: 0, padding: "10px 24px calc(12px + env(safe-area-inset-bottom))", borderTop: "0.5px solid #EDE9E3", background: "#FDFAF7" }}>
@@ -3062,7 +3062,8 @@ function OnboardingScreen({ user, onComplete }) {
   const tile = { height: 56, background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 14, fontSize: 14, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif" };
   const slots = Math.max(ONBOARD_GOAL, added.length);
 
-  if (phase === "dna") return <BeautyDNAStep user={user} value={dna} onChange={setDna} onBack={() => setPhase("build")} onDone={() => finish(false)} finishing={finishing} />;
+  if (phase === "dna") return <BeautyDNAStep user={user} value={dna} onChange={setDna} onBack={() => setPhase("build")} onDone={() => setPhase("people")} finishing={false} />;
+  if (phase === "people") return <PeopleStep user={user} onBack={() => setPhase("dna")} onDone={() => finish(false)} finishing={finishing} />;
 
   return (
     <OnboardShell step="build" onSkip={() => setPhase("dna")} skipLabel="Skip"
@@ -3184,6 +3185,78 @@ function BeautyDNAStep({ user, value, onChange, onBack, onDone, finishing }) {
       <div>
         <SectionHead title="HAIR TYPE" hint="pick one" />
         <DNAPills options={HAIR_TYPES} selected={[hairType]} onToggle={o => setHairType(v => v === o ? "" : o)} />
+      </div>
+    </OnboardShell>
+  );
+}
+
+// ─── ONBOARDING STEP 4: CABINETS LIKE YOURS (2026-12-11) ─────────────────────
+// cabinets_like_mine() ranks: inviter first (followed automatically, can unfollow), then
+// featured accounts (the founder is always suggested), then products in common + beauty DNA.
+// The same rows will power Discover's People pill.
+function PersonRow({ person, following, busy, onToggle }) {
+  const name = person.username ? "@" + person.username : person.display_name || "cabinet. user";
+  const initials = (person.display_name || person.username || "C").split(/[\s._-]/).map(n => n[0]).filter(Boolean).join("").slice(0, 2).toUpperCase();
+  return (
+    <div className="person-row" style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderBottom: "1px solid #EDE9E3" }}>
+      <Avatar avatarUrl={person.avatar_url} initials={initials} size={44} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 15, fontWeight: 600, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</div>
+        <div style={{ fontSize: 12, color: "#767676", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{person.reason}</div>
+      </div>
+      <button onClick={onToggle} disabled={busy} aria-pressed={following} style={{ height: 36, minWidth: 92, padding: "0 16px", borderRadius: 18, fontSize: 13, fontWeight: 500, fontFamily: "'Jost', sans-serif", transition: "all 0.15s", flexShrink: 0,
+        border: following ? "1.5px solid #E5E0D8" : "none", background: following ? "#FFF" : "#1A140F", color: following ? "#1A1A1A" : "#FDFAF7", opacity: busy ? 0.6 : 1 }}>{following ? "Following" : "Follow"}</button>
+    </div>
+  );
+}
+const PeopleLabel = ({ children, first }) => <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676", margin: first ? "0 0 2px" : "14px 0 2px" }}>{children}</div>;
+
+function PeopleStep({ user, onBack, onDone, finishing }) {
+  const [people, setPeople]       = useState(null);           // null = loading
+  const [following, setFollowing] = useState(new Set());
+  const [busy, setBusy]           = useState(null);
+
+  const follow = async (id, on) => {
+    setBusy(id);
+    const { error } = on
+      ? await supabase.from("follows").insert({ follower_id: user.id, following_id: id })
+      : await supabase.from("follows").delete().eq("follower_id", user.id).eq("following_id", id);
+    setBusy(null);
+    if (error && error.code !== "23505") { toastError(on ? "Couldn't follow — try again" : "Couldn't unfollow — try again"); return false; }
+    setFollowing(prev => { const s = new Set(prev); on ? s.add(id) : s.delete(id); return s; });
+    return true;
+  };
+
+  useEffect(() => {
+    (async () => {
+      const { data, error } = await supabase.rpc("cabinets_like_mine", { p_limit: 6 });
+      if (error) console.warn("[cabinets_like_mine]", error.message);
+      const list = data || [];
+      setFollowing(new Set(list.filter(p => p.is_following).map(p => p.user_id)));
+      setPeople(list);
+      const inviter = list.find(p => p.is_inviter && !p.is_following);
+      if (inviter) follow(inviter.user_id, true);   // the person who invited you is followed for you
+    })();
+  }, []);
+
+  const inviter = people?.filter(p => p.is_inviter) || [];
+  const rest    = people?.filter(p => !p.is_inviter) || [];
+  const n = following.size;
+
+  return (
+    <OnboardShell step="people" onBack={onBack} onSkip={onDone} busy={finishing}
+      footer={<AuthBtn label={n ? `Continue · ${n} followed` : "Continue"} onClick={onDone} loading={finishing} />}>
+      <div>
+        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Cabinets like yours</h1>
+        <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.45, color: "#666" }}>Follow a few and your feed fills up with what they use, finish and rebuy.</p>
+      </div>
+      <div>
+        {people === null && [1, 2, 3, 4].map(i => <div key={i} className="skeleton" style={{ height: 56, marginBottom: 8, borderRadius: 12 }} />)}
+        {inviter.length > 0 && <PeopleLabel first>INVITED YOU</PeopleLabel>}
+        {inviter.map(p => <PersonRow key={p.user_id} person={p} following={following.has(p.user_id)} busy={busy === p.user_id} onToggle={() => follow(p.user_id, !following.has(p.user_id))} />)}
+        {rest.length > 0 && <PeopleLabel first={!inviter.length}>BASED ON YOUR CABINET</PeopleLabel>}
+        {rest.map(p => <PersonRow key={p.user_id} person={p} following={following.has(p.user_id)} busy={busy === p.user_id} onToggle={() => follow(p.user_id, !following.has(p.user_id))} />)}
+        {people && people.length === 0 && <div style={{ textAlign: "center", padding: "32px 0", color: "#999", fontSize: 13 }}>You're early. As friends join, their cabinets show up here.</div>}
       </div>
     </OnboardShell>
   );
