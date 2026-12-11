@@ -161,7 +161,7 @@
     const { data } = await sb.rpc("admin_push_pool");
     const r = data && data[0]; if (!r) return;
     const el = document.createElement("div"); el.className = "sub";
-    el.textContent = `Notifications: ${r.people} people on (${r.devices} devices) · ${r.asked} asked · ${r.declined} said no or not now`;
+    el.textContent = `Notifications: ${r.people} people on (${r.devices} devices) · ${r.asked} asked · ${r.declined} said no or not now · last 7 days: ${r.sent_7d} sent, ${r.opened_7d} opened`;
     document.getElementById("who").after(el);
   }
 

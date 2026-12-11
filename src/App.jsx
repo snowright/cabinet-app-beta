@@ -2984,8 +2984,9 @@ async function savePushSubscription() {
   const reg = await navigator.serviceWorker.ready;
   const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(VAPID_PUBLIC_KEY) });
   const j = sub.toJSON();
+  let tz = null; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch {}
   const { error } = await supabase.rpc("save_push_subscription", { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth,
-    p_user_agent: navigator.userAgent, p_platform: isStandalone() ? `${browserKind()}-app` : browserKind() });
+    p_user_agent: navigator.userAgent, p_platform: isStandalone() ? `${browserKind()}-app` : browserKind(), p_timezone: tz });
   if (error) throw error;
 }
 async function recordNotifChoice(userId, status) {
@@ -3569,6 +3570,29 @@ export default function App() {
     appActions.openOwnProduct = (productId) => { setProfileView(null); setActiveTab("cabinet"); setOwnProductToOpen(productId); };
     return () => { appActions.openOwnProduct = null; };
   }, []);
+
+  // Opened from a notification (?open=mine:<productId> | user:<username>, &n=<activity id>)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const open = params.get("open"), n = params.get("n");
+    if (open || n) {
+      try { sessionStorage.setItem("cabinet_pending_open", JSON.stringify({ open, n })); } catch {}
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
+  useEffect(() => {
+    if (!authedUser?.id) return;
+    let pending = null;
+    try { pending = JSON.parse(sessionStorage.getItem("cabinet_pending_open") || "null"); sessionStorage.removeItem("cabinet_pending_open"); } catch {}
+    if (!pending) return;
+    if (pending.n) {
+      supabase.rpc("mark_push_opened", { p_activity: pending.n }).then(() => {});
+      activityStore.markRead([pending.n]);
+    }
+    const [kind, val] = (pending.open || "").split(":");
+    if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val), 300);
+    else if (kind === "user" && val) setTimeout(() => openProfile({ username: val }), 300);
+  }, [authedUser?.id]);
 
   // Share links (?u=username&p=productId): remember them through sign-in/sign-up, clean the URL
   useEffect(() => {

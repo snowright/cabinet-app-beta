@@ -1,0 +1,78 @@
+// send-push (2026-12-11) — Notifications part 2: the sender.
+// Called by a database trigger whenever an `activity` row is created (comment, add from
+// your cabinet, new follower). Likes don't push (a digest later). Rules:
+//   • quiet hours 10pm–8am in the recipient's time zone (no send; it's still in the app)
+//   • at most 3 pushes per person per 24h
+//   • dead subscriptions (404/410) are retired automatically
+// Every decision is written to push_log, which also records opens (for "% opened").
+import webpush from "npm:web-push@3.6.7";
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+const DAILY_CAP = 3, QUIET_FROM = 22, QUIET_TO = 8;
+let cfg: { public: string; private: string; subject: string; hook_secret: string } | null = null;
+
+const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status, headers: { "Content-Type": "application/json" } });
+
+Deno.serve(async (req) => {
+  if (req.method !== "POST") return json({ error: "method" }, 405);
+  if (!cfg) {
+    const { data, error } = await sb.rpc("get_push_config");
+    if (error || !data) return json({ error: "config" }, 500);
+    cfg = data;
+    webpush.setVapidDetails(cfg!.subject, cfg!.public, cfg!.private);
+  }
+  if (req.headers.get("x-push-secret") !== cfg!.hook_secret) return json({ error: "unauthorized" }, 401);
+
+  const { activity_id } = await req.json().catch(() => ({}));
+  const { data: a } = await sb.from("activity").select("id, recipient_id, actor_id, kind, product_id, body, read_at").eq("id", activity_id).maybeSingle();
+  if (!a) return json({ skipped: "no activity" });
+  const log = (status: string, devices = 0) => sb.from("push_log").insert({ recipient_id: a.recipient_id, activity_id: a.id, kind: a.kind, status, devices });
+
+  if (!["comment", "add_from", "follow"].includes(a.kind)) { await log("skipped_kind"); return json({ skipped: "kind" }); }
+  if (a.read_at) { await log("skipped_read"); return json({ skipped: "read" }); }
+
+  const { data: me } = await sb.from("profiles").select("timezone, deleted_at").eq("id", a.recipient_id).maybeSingle();
+  if (!me || me.deleted_at) { await log("skipped_user"); return json({ skipped: "user" }); }
+
+  // Quiet hours in the recipient's time zone
+  let hour = 12;
+  try { hour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: me.timezone || "America/Chicago" }).format(new Date())); } catch { /* bad tz → treat as daytime */ }
+  if (hour >= QUIET_FROM || hour < QUIET_TO) { await log("skipped_quiet"); return json({ skipped: "quiet hours" }); }
+
+  // Daily cap
+  const since = new Date(Date.now() - 864e5).toISOString();
+  const { count } = await sb.from("push_log").select("id", { count: "exact", head: true }).eq("recipient_id", a.recipient_id).eq("status", "sent").gte("sent_at", since);
+  if ((count || 0) >= DAILY_CAP) { await log("skipped_cap"); return json({ skipped: "cap" }); }
+
+  const { data: subs } = await sb.from("push_subscriptions").select("id, endpoint, p256dh, auth").eq("user_id", a.recipient_id).is("revoked_at", null);
+  if (!subs?.length) { await log("no_device"); return json({ skipped: "no device" }); }
+
+  // Words
+  const { data: actor } = await sb.from("profiles").select("username, display_name").eq("id", a.actor_id).maybeSingle();
+  const who = actor?.username ? "@" + actor.username : (actor?.display_name || "Someone");
+  let product = "a product";
+  if (a.product_id) {
+    const { data: p } = await sb.from("products").select("name, product_lines ( name )").eq("id", a.product_id).maybeSingle();
+    product = (p as any)?.product_lines?.name || p?.name || product;
+  }
+  const text = a.kind === "comment" ? `commented on your ${product}${a.body ? `: “${String(a.body).slice(0, 90)}”` : ""}`
+    : a.kind === "add_from" ? `added ${product} from your cabinet`
+    : "started following you";
+  const url = a.kind === "follow" && actor?.username ? `/?open=user:${actor.username}&n=${a.id}` : a.product_id ? `/?open=mine:${a.product_id}&n=${a.id}` : `/?n=${a.id}`;
+  const { count: unread } = await sb.from("activity").select("id", { count: "exact", head: true }).eq("recipient_id", a.recipient_id).is("read_at", null);
+  const payload = JSON.stringify({ title: who, body: text, url, badge: unread || 0, tag: `${a.kind}-${a.product_id || a.actor_id}` });
+
+  let sent = 0;
+  for (const s of subs) {
+    try {
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, payload, { TTL: 6 * 3600, urgency: "normal" });
+      sent++;
+    } catch (e: any) {
+      if (e?.statusCode === 404 || e?.statusCode === 410) await sb.from("push_subscriptions").update({ revoked_at: new Date().toISOString() }).eq("id", s.id);
+      else console.warn("[send-push]", e?.statusCode, e?.body || e?.message);
+    }
+  }
+  await log(sent ? "sent" : "failed", sent);
+  return json({ sent, devices: subs.length });
+});
