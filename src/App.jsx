@@ -2818,7 +2818,7 @@ function SignInScreen({ onBack, onSuccess, onForgot }) {
         setLoading(false); return;
       }
       // ✅ Self-profile read — stays on profiles (self-only policy allows this)
-      const { data: profile } = await supabase.from("profiles").select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role, follower_count, following_count")
+      const { data: profile } = await supabase.from("profiles").select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role, follower_count, following_count, onboarding_complete")
         .eq("id", data.user.id)
         .maybeSingle();
       const savedThemeId = localStorage.getItem("cabinet_theme_" + data.user.id);
@@ -2839,6 +2839,7 @@ function SignInScreen({ onBack, onSuccess, onForgot }) {
         followingCount: profile?.following_count || 0,
         cabinetTheme: savedTheme,
         role: profile?.role || "user",
+        onboardingComplete: profile ? profile.onboarding_complete !== false : true,
       });
     } catch (err) {
       setErrors({ password: "Something went wrong. Please try again." });
@@ -3006,6 +3007,15 @@ function OnboardingScreen({ user, onComplete }) {
   const [showSearch, setShowSearch] = useState(false);
   const [finishing, setFinishing]   = useState(false);
   const shelfPick = useRef(null), productPick = useRef(null);
+  useEffect(() => {
+    if (!user?.id) return;
+    supabase.from("user_products").select("products ( id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) ) )")
+      .eq("user_id", user.id).is("deleted_at", null).order("created_at", { ascending: true })
+      .then(({ data }) => {
+        const prior = (data || []).filter(r => r.products).map(r => toCardProduct(r.products));
+        if (prior.length) setAdded(prev => [...prior.filter(p => !prev.some(x => x.id === p.id)), ...prev]);
+      });
+  }, [user?.id]);
   const ownedIds = new Set(added.map(p => p.id));
   const photoPending = useImageUpdates((id, url) => setAdded(prev => prev.map(withImage(id, url))));
   const first = (user?.name || "").trim().split(" ")[0];
@@ -3280,12 +3290,22 @@ function AuthGate({ onAuthenticated }) {
 
         // ✅ Self-profile read — stays on profiles (self-only policy allows this)
         const { data: profile, error } = await supabase.from("profiles")
-          .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role")
+          .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role, onboarding_complete")
           .eq("id", session.user.id)
           .maybeSingle();
 
         if (cancelled) return;
         if (error) console.warn("[AuthGate] profile fetch error:", error.message);
+
+        // Onboarding can't be skipped by closing the app (2026-12-11): the account exists as soon
+        // as the email code is accepted, so a session alone isn't "done". Resume onboarding until
+        // onboarding_complete is set. (If the profile can't be read we let them in, never trap.)
+        if (profile && profile.onboarding_complete === false) {
+          clearTimeout(timeout);
+          setPendingUser({ id: session.user.id, email: session.user.email, name: profile.display_name || "", handle: profile.username ? "@" + profile.username : "" });
+          setScreen("onboarding"); setChecking(false);
+          return;
+        }
 
         const savedThemeId = localStorage.getItem("cabinet_theme_" + session.user.id);
         const savedTheme = savedThemeId ? CABINET_THEMES.find(t => t.id === savedThemeId) || CABINET_THEMES[0] : CABINET_THEMES[0];
@@ -3323,7 +3343,7 @@ function AuthGate({ onAuthenticated }) {
 
   if (screen === "install")      return <InstallScreen kind={browserKind()} onContinue={() => setScreen("splash")} onSignIn={() => setScreen("signin")} />;
   if (screen === "splash")       return <SplashScreen onSignIn={() => setScreen("signin")} onSignUp={() => setScreen("signup")} />;
-  if (screen === "signin")       return <SignInScreen onBack={() => setScreen("splash")} onForgot={() => setScreen("forgot")} onSuccess={user => onAuthenticated(user)} />;
+  if (screen === "signin")       return <SignInScreen onBack={() => setScreen("splash")} onForgot={() => setScreen("forgot")} onSuccess={user => { if (user.onboardingComplete === false) { setPendingUser(user); setScreen("onboarding"); } else onAuthenticated(user); }} />;
   if (screen === "signup")       return <SignUpScreen onBack={() => setScreen("splash")} onSuccess={user => { setPendingUser(user); setScreen("verify"); }} />;
   if (screen === "forgot")       return <ForgotPasswordScreen onBack={() => setScreen("signin")} />;
   if (screen === "verify")       return <VerifyEmailScreen user={pendingUser} onVerified={async () => { await ensureProfileBasics(pendingUser); setScreen("onboarding"); }} />;
