@@ -627,145 +627,312 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
   );
 }
 
-// ─── ADD PRODUCT MODAL ───────────────────────────────────────────────────────
-function AddProductModal({ onClose, onAdd, ownedIds = new Set() }) {
-  const [mode, setMode]                   = useState(null);
-  const [searchQuery, setSearchQuery]     = useState("");
-  const [selectedCategory, setSelectedCategory] = useState(null);
-  const [browseProducts, setBrowseProducts] = useState([]);
+// ─── ADD PRODUCT — search, scan (shelf / product / order), browse, add-it-yourself ─
+// 2026-12-10: replaces the fake email + barcode screens. One pipeline: photo → /api/scan
+// (Claude reads it) → match_catalog (fuzzy) → review → add. Photos are never stored.
 
+const toCardProduct = (p) => {
+  const pl = p.product_lines; const cat = pl?.category || p.category || "other";
+  return { id: p.id, name: pl?.name || p.line_name || p.name, brand: pl?.brands?.name || p.brand || "", category: cat,
+    price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url || null, emoji: categoryEmoji(cat), color: categoryColor(cat) };
+};
+
+// Shrink the photo on the phone before upload (fast, cheap, under Vercel's body limit)
+async function photoToBase64(file, maxDim = 1600) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = url; });
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/jpeg", 0.82).split(",")[1];
+  } finally { URL.revokeObjectURL(url); }
+}
+
+function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
+  const [searchQuery, setSearchQuery]           = useState("");
+  const [selectedCategory, setSelectedCategory] = useState(null);
+  const [browseProducts, setBrowseProducts]     = useState([]);
+  const [scan, setScan]                         = useState(null);   // { mode, file }
+  const [manual, setManual]                     = useState(false);
+  const pickers = { shelf: useRef(null), product: useRef(null), order: useRef(null) };
   const { results, searching } = useProductSearch(searchQuery);
 
   useEffect(() => {
     if (!selectedCategory) { setBrowseProducts([]); return; }
     supabase.from("product_lines")
       .select("id, name, category, brands ( name ), products ( id, name, price_usd, image_url )")
-      .eq("category", selectedCategory).limit(20)
-      .then(({ data }) => {
-        setBrowseProducts((data || []).filter(pl => pl.products?.length > 0).map(pl => ({
-          id: pl.products[0].id, name: pl.name, brand: pl.brands?.name || "",
-          category: pl.category, price: pl.products[0].price_usd ? `$${pl.products[0].price_usd}` : "",
-          image_url: pl.products[0].image_url || null,
-          emoji: categoryEmoji(pl.category), color: categoryColor(pl.category),
-        })));
-      });
+      .eq("category", selectedCategory).is("deleted_at", null).limit(40)
+      .then(({ data }) => setBrowseProducts((data || []).filter(pl => pl.products?.length).map(pl => toCardProduct({ ...pl.products[0], product_lines: { name: pl.name, category: pl.category, brands: pl.brands } }))));
   }, [selectedCategory]);
 
   const handleAdd = (product) => {
     if (ownedIds.has(product.id)) { toast("Already in your cabinet ✓"); return; }
-    onAdd(product);      // App shows the confirmation toast
-    onClose();
+    onAdd(product); onClose();
   };
-  const goBack = () => { setMode(null); setSearchQuery(""); setSelectedCategory(null); };
+  const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
 
-  const ADD_METHODS = [
-    { id: "search",  icon: "🔍", label: "Search by Name",    sub: "Sephora, Ulta, Amazon" },
-    { id: "email",   icon: "📧", label: "Scan Email",         sub: "Find past orders" },
-    { id: "barcode", icon: "📷", label: "Scan Barcode",       sub: "Point at a product" },
-    { id: "browse",  icon: "✦",  label: "Browse Category",    sub: "Explore by type" },
-  ];
+  if (scan) return <ScanFlow mode={scan.mode} file={scan.file} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { onBulkAdd(list); onClose(); }} />;
+  if (manual) return <AddItYourselfSheet initialName={searchQuery} onClose={() => setManual(false)} onAdded={(p) => { handleAdd(p); }} />;
 
   const SearchRow = ({ product }) => (
-    <div className="search-result" onClick={() => handleAdd(product)} style={{ display: "flex", alignItems: "center", gap: 14, padding: "12px", borderRadius: 12, marginBottom: 6, cursor: "pointer", transition: "background 0.15s", border: "1.5px solid #EDE9E3" }}>
-      <ProductThumb product={product} width={48} height={66} radius={8} fontSize={22} style={{ border: "1px solid #F0EDE8" }} />
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 14, fontWeight: 500, color: "#1A1A1A", marginBottom: 2 }}>{product.name}</div>
-        <div style={{ fontSize: 12, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>{product.brand} · {product.price}</div>
-      </div>
-      {ownedIds.has(product.id)
-        ? <span style={{ fontSize: 10, color: "#7AAF8A", fontFamily: "'DM Mono', monospace", background: "rgba(122,175,138,0.1)", border: "1px solid rgba(122,175,138,0.3)", padding: "3px 8px", borderRadius: 20, flexShrink: 0 }}>✓ In cabinet</span>
-        : product.retailer && <span style={{ background: retailerBg(product.retailer), color: retailerColor(product.retailer), fontSize: 10, fontWeight: 600, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace", flexShrink: 0 }}>{product.retailer}</span>}
-    </div>
+    <button className="search-result" onClick={() => handleAdd(product)} style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", padding: "10px 12px", borderRadius: 12, marginBottom: 6, cursor: "pointer", border: "1.5px solid #EDE9E3", background: "#FFF", textAlign: "left", fontFamily: "'Jost', sans-serif" }}>
+      <ProductThumb product={product} width={44} height={60} radius={8} fontSize={20} style={{ border: "1px solid #F0EDE8" }} />
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace" }}>{product.brand}</span>
+        <span style={{ display: "block", fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>{product.name}</span>
+      </span>
+      {ownedIds.has(product.id) && <span style={{ fontSize: 10, color: "#4A7C59", fontFamily: "'DM Mono', monospace", flexShrink: 0 }}>✓ In cabinet</span>}
+    </button>
   );
+  const tile = { background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: "16px 14px", textAlign: "left", display: "flex", flexDirection: "column", gap: 10, cursor: "pointer", fontFamily: "'Jost', sans-serif" };
 
   return (
-    <BottomSheet onClose={onClose} maxHeight="85vh" padding="24px 20px 48px">
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
-        <div>
-          {mode && <button onClick={goBack} style={{ background: "none", border: "none", color: "#AAA", fontSize: 13, padding: 0, marginBottom: 2 }}>← back</button>}
-          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#1A1A1A" }}>
-            {!mode ? "Add to Cabinet" : mode === "search" ? "Search Products" : mode === "email" ? "Scan Email Receipts" : mode === "barcode" ? "Scan Barcode" : "Browse by Category"}
-          </div>
-        </div>
-        <button onClick={onClose} style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 32, height: 32, fontSize: 16, color: "#888" }}>✕</button>
+    <BottomSheet onClose={onClose} maxHeight="88dvh" padding="4px 20px 32px">
+      {/* Hidden pickers: camera for shelf/product, photo library for order screenshots */}
+      <input ref={pickers.shelf}   type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("shelf", e)} />
+      <input ref={pickers.product} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("product", e)} />
+      <input ref={pickers.order}   type="file" accept="image/*" style={{ display: "none" }} onChange={e => startScan("order", e)} />
+
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 14 }}>
+        {selectedCategory ? CATEGORIES.find(c => c.id === selectedCategory)?.label : "Add to cabinet"}
       </div>
 
-      {!mode && (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          {ADD_METHODS.map(m => (
-            <button key={m.id} className="add-method-btn" onClick={() => setMode(m.id)} style={{ background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: "18px 14px", textAlign: "left", display: "flex", flexDirection: "column", gap: 8, transition: "all 0.2s" }}>
-              <span style={{ fontSize: 28 }}>{m.icon}</span>
-              <div>
-                <div style={{ fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>{m.label}</div>
-                <div style={{ fontSize: 11, color: "#AAA", marginTop: 2, fontFamily: "'DM Mono', monospace" }}>{m.sub}</div>
-              </div>
-            </button>
-          ))}
-        </div>
+      {!selectedCategory && (
+        <label style={{ display: "flex", alignItems: "center", gap: 10, background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 12, padding: "0 14px", height: 48, marginBottom: 14 }}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="4.5" stroke="#8B6F47" strokeWidth="1.5"/><path d="M11 11L14 14" stroke="#8B6F47" strokeWidth="1.5" strokeLinecap="round"/></svg>
+          <input value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Search by brand or product…" type="search" enterKeyHint="search" autoCorrect="off" style={{ border: "none", background: "none", fontSize: 16, fontFamily: "'Jost', sans-serif", flex: 1, outline: "none", color: "#1A1A1A" }} />
+        </label>
       )}
 
-      {mode === "search" && (
+      {searchQuery.trim().length > 0 ? (
         <div>
-          <div style={{ position: "relative", marginBottom: 16 }}>
-            <input autoFocus value={searchQuery} onChange={e => setSearchQuery(e.target.value)} placeholder="Search Laneige, Charlotte Tilbury…" style={{ width: "100%", padding: "14px 16px 14px 44px", background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 12, fontSize: 15, color: "#1A1A1A", fontFamily: "'Jost', sans-serif" }} />
-            <span style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", fontSize: 18 }}>🔍</span>
-          </div>
-          <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-            {["Sephora", "Ulta", "Amazon"].map(r => (
-              <span key={r} style={{ background: retailerBg(r), color: retailerColor(r), fontSize: 11, fontWeight: 600, padding: "5px 12px", borderRadius: 20, fontFamily: "'DM Mono', monospace" }}>{r}</span>
-            ))}
-          </div>
-          {results.length === 0 && searchQuery.length > 1 && !searching && <div style={{ textAlign: "center", padding: "30px 0", color: "#CCC", fontSize: 14 }}>No products found</div>}
+          {searching && results.length === 0 && [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />)}
           {results.map(p => <SearchRow key={p.id} product={p} />)}
-        </div>
-      )}
-
-      {mode === "email" && (
-        <div style={{ textAlign: "center", padding: "20px 0" }}>
-          <div style={{ fontSize: 56, marginBottom: 16 }}>📬</div>
-          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, color: "#1A1A1A", marginBottom: 8 }}>Connect Your Email</div>
-          <div style={{ fontSize: 14, color: "#AAA", lineHeight: 1.6, marginBottom: 28 }}>We'll scan for Sephora, Ulta, and Amazon beauty order confirmations and import them automatically.</div>
-          {["Google", "Apple Mail", "Outlook"].map(provider => (
-            <button key={provider} style={{ width: "100%", padding: "14px", marginBottom: 10, background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 12, fontSize: 15, color: "#1A1A1A", fontWeight: 500, display: "flex", alignItems: "center", gap: 12 }}>
-              <span style={{ fontSize: 22 }}>{provider === "Google" ? "🔵" : provider === "Apple Mail" ? "🍎" : "📘"}</span>
-              Connect {provider}
+          {!searching && (
+            <button onClick={() => setManual(true)} style={{ width: "100%", marginTop: 8, padding: 14, background: "none", border: "1.5px dashed #D8D2CA", borderRadius: 12, fontSize: 13, color: "#555", cursor: "pointer" }}>
+              {results.length ? "Not here? " : "No match. "}<b style={{ fontWeight: 600 }}>Add "{searchQuery.trim()}" yourself</b>
             </button>
-          ))}
-        </div>
-      )}
-
-      {mode === "barcode" && (
-        <div style={{ textAlign: "center", padding: "20px 0" }}>
-          <div style={{ width: "100%", aspectRatio: "4/3", background: "#1A1A1A", borderRadius: 16, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", marginBottom: 20, position: "relative", overflow: "hidden" }}>
-            <div style={{ position: "absolute", top: "40%", left: 0, right: 0, height: 2, background: "rgba(255,200,100,0.8)", boxShadow: "0 0 12px rgba(255,200,100,0.6)" }} />
-            <div style={{ position: "absolute", top: "20%", left: "15%", right: "15%", bottom: "20%", border: "2px solid rgba(255,200,100,0.5)", borderRadius: 8 }} />
-            <div style={{ fontSize: 40, position: "relative", zIndex: 1 }}>📷</div>
-            <div style={{ color: "#FFF", fontSize: 13, marginTop: 8, opacity: 0.7 }}>Camera access required</div>
-          </div>
-          <button style={{ width: "100%", padding: "14px", background: "#1A1A1A", border: "none", borderRadius: 12, color: "#FFF", fontSize: 15, fontWeight: 500 }}>Enable Camera</button>
-        </div>
-      )}
-
-      {mode === "browse" && (
-        <div>
-          {!selectedCategory ? (
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-              {CATEGORIES.map(cat => (
-                <button key={cat.id} onClick={() => setSelectedCategory(cat.id)} style={{ background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 14, padding: "16px 8px", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
-                  <div style={{ width: 40, height: 40, background: cat.color + "44", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18, color: "#555" }}>{cat.icon}</div>
-                  <span style={{ fontSize: 11, fontWeight: 500, color: "#555", textAlign: "center" }}>{cat.label}</span>
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div>
-              <button onClick={() => setSelectedCategory(null)} style={{ background: "none", border: "none", color: "#AAA", fontSize: 13, marginBottom: 14, padding: 0 }}>← All Categories</button>
-              {browseProducts.map(p => <SearchRow key={p.id} product={p} />)}
-            </div>
           )}
         </div>
+      ) : selectedCategory ? (
+        <div>
+          <button onClick={() => setSelectedCategory(null)} style={{ background: "none", border: "none", color: "#8B6F47", fontSize: 13, marginBottom: 12, padding: 0, cursor: "pointer" }}>← Back</button>
+          {browseProducts.length === 0 ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />) : browseProducts.map(p => <SearchRow key={p.id} product={p} />)}
+        </div>
+      ) : (
+        <>
+          <button onClick={() => pickers.shelf.current?.click()} style={{ width: "100%", background: "#1A140F", border: "none", borderRadius: 20, padding: 20, textAlign: "left", display: "flex", alignItems: "center", gap: 16, cursor: "pointer", marginBottom: 12 }}>
+            <span aria-hidden="true" style={{ width: 60, height: 60, borderRadius: 14, background: "#2C1810", display: "flex", flexDirection: "column", justifyContent: "space-around", padding: 8, boxSizing: "border-box", flexShrink: 0 }}>
+              {[["#FFB3C8", "#B8D4E8", "#D4A0A0"], ["#B8D4E8", "#D4A0A0", "#FFB3C8"]].map((row, r) => (
+                <span key={r} style={{ display: "flex", gap: 4, alignItems: "flex-end", borderBottom: "3px solid #A67C52", paddingBottom: 1 }}>
+                  {row.map((c, i) => <span key={i} style={{ width: 9, height: [13, 9, 12][(i + r) % 3], borderRadius: 3, background: c }} />)}
+                </span>
+              ))}
+            </span>
+            <span style={{ flex: 1 }}>
+              <span style={{ display: "block", fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#FDFAF7", lineHeight: 1.1 }}>Snap your shelf</span>
+              <span style={{ display: "block", fontSize: 13, color: "#C8B8A2", marginTop: 4, lineHeight: 1.4 }}>One photo, your whole cabinet. We'll find every product.</span>
+            </span>
+          </button>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12, marginBottom: 18 }}>
+            <button onClick={() => pickers.product.current?.click()} style={tile}>
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1A1A1A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="8" y="7" width="8" height="15" rx="2"/><path d="M10 7V4h4v3"/></svg>
+              <span><span style={{ display: "block", fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>One product</span><span style={{ display: "block", fontSize: 11, color: "#888", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Snap the label</span></span>
+            </button>
+            <button onClick={() => pickers.order.current?.click()} style={tile}>
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1A1A1A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
+              <span><span style={{ display: "block", fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>Order screenshot</span><span style={{ display: "block", fontSize: 11, color: "#888", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Sephora, Ulta, Amazon</span></span>
+            </button>
+          </div>
+          <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", marginBottom: 10 }}>Or browse</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 20 }}>
+            {CATEGORIES.map(c => <button key={c.id} onClick={() => setSelectedCategory(c.id)} style={{ border: "1.5px solid #E5E0D8", background: "#FFF", borderRadius: 20, padding: "8px 14px", fontSize: 12, color: "#555", cursor: "pointer" }}>{c.label}</button>)}
+          </div>
+          <div style={{ textAlign: "center", fontSize: 13, color: "#888" }}>Can't find it? <button onClick={() => setManual(true)} style={{ background: "none", border: "none", padding: 0, color: "#8B6F47", fontWeight: 500, fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Add it yourself</button></div>
+        </>
       )}
+    </BottomSheet>
+  );
+}
 
+// Add a product that isn't in the catalog. Checks for a close match first ("Did you mean…?"),
+// then submit_product() creates it — visible to everyone, unverified until approved.
+function AddItYourselfSheet({ initialName = "", onClose, onAdded }) {
+  const [brand, setBrand] = useState("");
+  const [name, setName]   = useState(initialName);
+  const [cat, setCat]     = useState("skincare");
+  const [busy, setBusy]   = useState(false);
+  const [suggest, setSuggest] = useState(null);
+  const field = { width: "100%", padding: "12px 14px", background: "#FFF", border: "1.5px solid #E5E0D8", borderRadius: 12, fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", boxSizing: "border-box" };
+  const label = { display: "block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: "#888", margin: "0 0 6px" };
+
+  const loadProduct = async (id) => {
+    const { data } = await supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").eq("id", id).maybeSingle();
+    return data ? toCardProduct(data) : null;
+  };
+  const create = async () => {
+    setBusy(true);
+    const { data, error } = await supabase.rpc("submit_product", { p_brand: brand, p_name: name, p_category: cat });
+    if (error) { setBusy(false); toastError(error.message.includes("limit") ? "Daily limit reached — try tomorrow" : "Couldn't add — try again"); return; }
+    const p = await loadProduct(data?.[0]?.product_id);
+    setBusy(false);
+    if (p) { onAdded(p); onClose(); }
+  };
+  const submit = async () => {
+    if (brand.trim().length < 2 || name.trim().length < 2) { toastError("Add the brand and product name"); return; }
+    setBusy(true);
+    const { data } = await supabase.rpc("match_catalog", { p_brand: brand, p_name: name, p_limit: 1 });
+    setBusy(false);
+    const top = data?.[0];
+    if (top && top.score >= 0.5) { setSuggest(top); return; }   // likely already exists — ask first
+    create();
+  };
+
+  return (
+    <BottomSheet onClose={onClose} padding="4px 20px 28px" footer={
+      suggest
+        ? <div style={{ display: "flex", gap: 8 }}>
+            <button disabled={busy} onClick={async () => { const p = await loadProduct(suggest.product_id); if (p) { onAdded(p); onClose(); } }} style={{ flex: 1, height: 50, background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>Yes, that's it</button>
+            <button disabled={busy} onClick={create} style={{ flex: 1, height: 50, background: "#F0EDE8", color: "#555", border: "none", borderRadius: 12, fontSize: 14 }}>No, add mine</button>
+          </div>
+        : <button disabled={busy} onClick={submit} style={{ width: "100%", height: 50, background: busy ? "#AAA" : "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 15, fontWeight: 500 }}>{busy ? "Checking…" : "Add to my cabinet"}</button>
+    } keepFooter>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 4 }}>Add it yourself</div>
+      <div style={{ fontSize: 13, color: "#888", marginBottom: 18, lineHeight: 1.5 }}>It goes in your cabinet now and into the catalog for everyone.</div>
+      {suggest ? (
+        <div style={{ background: "#F7F4F0", borderRadius: 14, padding: 14 }}>
+          <div style={{ fontSize: 13, color: "#555", marginBottom: 10 }}>Did you mean…</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <ProductThumb product={{ ...toCardProduct(suggest), name: suggest.line_name }} width={44} height={60} radius={8} fontSize={18} />
+            <div><div style={{ fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888", fontFamily: "'DM Mono', monospace" }}>{suggest.brand}</div><div style={{ fontSize: 15, fontWeight: 500 }}>{suggest.line_name}</div></div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <label style={{ display: "block", marginBottom: 14 }}><span style={label}>Brand</span><input value={brand} onChange={e => setBrand(e.target.value)} placeholder="e.g. Topicals" style={field} /></label>
+          <label style={{ display: "block", marginBottom: 14 }}><span style={label}>Product</span><input value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Slather Body Serum" style={field} /></label>
+          <span style={label}>Category</span>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {CATEGORIES.map(c => <button key={c.id} onClick={() => setCat(c.id)} style={{ border: `1.5px solid ${cat === c.id ? "#1A1A1A" : "#E5E0D8"}`, background: cat === c.id ? "#1A1A1A" : "#FFF", color: cat === c.id ? "#FFF" : "#555", borderRadius: 20, padding: "8px 14px", fontSize: 12, cursor: "pointer" }}>{c.label}</button>)}
+          </div>
+        </>
+      )}
+    </BottomSheet>
+  );
+}
+
+// ─── SCAN FLOW — reading → review → add ──────────────────────────────────────
+function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
+  const [phase, setPhase]   = useState("reading");   // reading | review | error
+  const [error, setError]   = useState("");
+  const [rows, setRows]     = useState([]);
+  const [preview, setPreview] = useState(null);
+  const title = { shelf: "Reading your shelf…", product: "Reading the label…", order: "Reading your order…" }[mode];
+
+  useEffect(() => {
+    const url = URL.createObjectURL(file); setPreview(url);
+    let cancelled = false;
+    (async () => {
+      try {
+        const image = await photoToBase64(file);
+        const { data: { session } } = await supabase.auth.getSession();
+        const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ mode, image }) });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || "Scan failed — try again");
+        if (cancelled) return;
+        const seen = new Set();
+        const built = (data.items || []).map((it, i) => {
+          const top = it.candidates?.[0];
+          const base = { key: i, brand: it.brand, product: it.product, category: it.category };
+          if (top && top.score >= 0.8) {
+            if (seen.has(top.product_id)) return null; seen.add(top.product_id);
+            const owned = ownedIds.has(top.product_id);
+            return { ...base, kind: owned ? "owned" : "ready", checked: !owned, chosen: toCardProduct(top) };
+          }
+          if (top && top.score >= 0.5) return { ...base, kind: "confirm", options: it.candidates.filter(c => c.score >= 0.45).slice(0, 2).map(toCardProduct) };
+          return { ...base, kind: "new" };
+        }).filter(Boolean);
+        setRows(built); setPhase("review");
+      } catch (e) { if (!cancelled) { setError(e.message); setPhase("error"); } }
+    })();
+    return () => { cancelled = true; URL.revokeObjectURL(url); };
+  }, []);
+
+  const update = (key, patch) => setRows(rs => rs.map(r => r.key === key ? { ...r, ...patch } : r));
+  const pick = (row, product) => {
+    const owned = ownedIds.has(product.id);
+    update(row.key, { kind: owned ? "owned" : "ready", checked: !owned, chosen: product });
+  };
+  const addNew = async (row) => {
+    update(row.key, { busy: true });
+    const { data, error } = await supabase.rpc("submit_product", { p_brand: row.brand || "Unknown", p_name: row.product, p_category: CATEGORIES.some(c => c.id === row.category) ? row.category : "other" });
+    if (error) { update(row.key, { busy: false }); toastError("Couldn't add that one"); return; }
+    const { data: p } = await supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").eq("id", data?.[0]?.product_id).maybeSingle();
+    if (p) pick(row, toCardProduct(p)); else update(row.key, { busy: false });
+  };
+  const ready = rows.filter(r => r.kind === "ready" && r.checked);
+  const counts = { ready: rows.filter(r => r.kind === "ready").length, owned: rows.filter(r => r.kind === "owned").length, look: rows.filter(r => r.kind === "confirm" || r.kind === "new").length };
+
+  if (phase !== "review") return createPortal(
+    <div style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 10000, background: "#0F0D0B", color: "#FDFAF7", display: "flex", flexDirection: "column", alignItems: "center", fontFamily: "'Jost', sans-serif" }}>
+      <style>{`@keyframes scanSweep { 0% { top: 0%; } 100% { top: 100%; } }`}</style>
+      <div style={{ width: "100%", maxWidth: 480, display: "flex", justifyContent: "flex-start", padding: "calc(16px + env(safe-area-inset-top)) 20px 0", boxSizing: "border-box" }}>
+        <button onClick={onClose} aria-label="Cancel" style={{ width: 40, height: 40, borderRadius: "50%", background: "rgba(255,255,255,0.12)", border: "none", color: "#FDFAF7", fontSize: 16 }}>✕</button>
+      </div>
+      <div style={{ position: "relative", width: "calc(100% - 40px)", maxWidth: 440, flex: 1, margin: "16px 0", borderRadius: 24, overflow: "hidden", background: "#1A140F" }}>
+        {preview && <img src={preview} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", opacity: phase === "error" ? 0.35 : 0.85 }} />}
+        {phase === "reading" && <div style={{ position: "absolute", left: 0, right: 0, height: 3, background: "linear-gradient(90deg, transparent, #FDFAF7, transparent)", animation: "scanSweep 1.6s ease-in-out infinite alternate" }} />}
+      </div>
+      <div style={{ padding: "0 24px calc(32px + env(safe-area-inset-bottom))", textAlign: "center", maxWidth: 440 }}>
+        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600 }}>{phase === "error" ? "Hmm, that didn't work" : title}</div>
+        <div style={{ fontSize: 13, color: "#C8B8A2", marginTop: 6, lineHeight: 1.5 }}>{phase === "error" ? error : "Matching labels to the cabinet catalog. Your photo isn't saved."}</div>
+        {phase === "error" && <button onClick={onClose} style={{ marginTop: 16, background: "#FDFAF7", color: "#1A1A1A", border: "none", borderRadius: 20, padding: "12px 22px", fontSize: 14, fontWeight: 500 }}>Try again</button>}
+      </div>
+    </div>, document.body);
+
+  return (
+    <BottomSheet onClose={onClose} maxHeight="94dvh" padding="4px 20px 20px" footer={
+      <button disabled={!ready.length} onClick={() => onDone(ready.map(r => r.chosen))} style={{ width: "100%", height: 52, background: ready.length ? "#1A1A1A" : "#D8D2CA", color: "#FFF", border: "none", borderRadius: 14, fontSize: 15, fontWeight: 500 }}>
+        {ready.length ? `Add ${ready.length} to my cabinet` : "Nothing selected"}
+      </button>}>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A" }}>{rows.length ? `We found ${rows.length} ${rows.length === 1 ? "product" : "products"}` : "No products found"}</div>
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#888", margin: "4px 0 12px" }}>
+        {rows.length ? [counts.ready && `${counts.ready} ready`, counts.owned && `${counts.owned} owned`, counts.look && `${counts.look} need a look`].filter(Boolean).join(" · ") : "Try a closer photo with the labels facing you."}
+      </div>
+
+      {rows.filter(r => r.kind === "ready" || r.kind === "owned").map(r => (
+        <button key={r.key} onClick={() => r.kind === "ready" && update(r.key, { checked: !r.checked })} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "8px 0", border: "none", borderBottom: "0.5px solid #F0EDE8", background: "none", textAlign: "left", opacity: r.kind === "owned" ? 0.55 : 1, cursor: r.kind === "ready" ? "pointer" : "default", fontFamily: "'Jost', sans-serif" }}>
+          <ProductThumb product={r.chosen} width={40} height={52} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3" }} />
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888" }}>{r.chosen.brand}</span>
+            <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}</span>
+          </span>
+          {r.kind === "owned"
+            ? <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#4A7C59" }}>✓ owned</span>
+            : <span aria-label={r.checked ? "Selected" : "Not selected"} style={{ width: 24, height: 24, borderRadius: 7, background: r.checked ? "#1A1A1A" : "#FFF", border: r.checked ? "none" : "1.5px solid #D8D2CA", color: "#FFF", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{r.checked ? "✓" : ""}</span>}
+        </button>
+      ))}
+
+      {rows.some(r => r.kind === "confirm" || r.kind === "new") && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", margin: "16px 0 8px" }}>Need a look</div>}
+      {rows.filter(r => r.kind === "confirm").map(r => (
+        <div key={r.key} style={{ background: "#F7F4F0", borderRadius: 14, padding: 12, marginBottom: 8 }}>
+          <div style={{ fontSize: 13, marginBottom: 8, color: "#1A1A1A" }}>Is this {r.brand ? `${r.brand} ` : ""}{r.product}?</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {r.options.map(o => <button key={o.id} onClick={() => pick(r, o)} style={{ background: "#FFF", color: "#1A1A1A", border: "1.5px solid #E5E0D8", borderRadius: 20, padding: "8px 12px", fontSize: 12 }}>{o.name}</button>)}
+            <button onClick={() => update(r.key, { kind: "new" })} style={{ background: "none", color: "#8B6F47", border: "none", padding: "8px 4px", fontSize: 12 }}>None of these</button>
+            <button onClick={() => update(r.key, { kind: "skipped" })} style={{ background: "none", color: "#888", border: "none", padding: "8px 4px", fontSize: 12 }}>Skip</button>
+          </div>
+        </div>
+      ))}
+      {rows.filter(r => r.kind === "new").map(r => (
+        <div key={r.key} style={{ background: "#F7F4F0", borderRadius: 14, padding: 12, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: "#1A1A1A" }}>Not in our catalog yet<span style={{ display: "block", fontSize: 12, color: "#888" }}>Looks like: {r.brand} {r.product}</span></div>
+          <button disabled={r.busy} onClick={() => addNew(r)} style={{ background: "#FFF", border: "1.5px solid #1A1A1A", color: "#1A1A1A", borderRadius: 20, padding: "8px 14px", fontSize: 12, fontWeight: 500, flexShrink: 0 }}>{r.busy ? "…" : "Add it"}</button>
+          <button onClick={() => update(r.key, { kind: "skipped" })} aria-label="Skip" style={{ background: "none", border: "none", color: "#AAA", fontSize: 14, padding: 4 }}>✕</button>
+        </div>
+      ))}
     </BottomSheet>
   );
 }
@@ -2911,6 +3078,20 @@ export default function App() {
   const handleAuthenticated = (user) => { if (user.cabinetTheme) setCabinetTheme(user.cabinetTheme); setAuthedUser(user); if (user.id) loadCabinet(user.id); };
   const handleSignOut       = () => { setAuthedUser(null); setActiveTab("feed"); setCabinetTheme(CABINET_THEMES[0]); setMyProducts([]); };
 
+  // Scan results: add several at once, one confirmation
+  const handleBulkAdd = async (list) => {
+    if (!authedUser?.id || !list?.length) return;
+    let added = 0;
+    for (const p of list) {
+      if (myProducts.some(m => m.id === p.id)) continue;
+      const { error } = await supabase.from("user_products").insert({ user_id: authedUser.id, product_id: p.id, status: "using" });
+      if (!error || error.code === "23505") added++;
+    }
+    await loadCabinet(authedUser.id);
+    if (added) toast(`Added ${added} to your cabinet ✓`, { action: { label: "View", onClick: () => setActiveTab("cabinet") } });
+    else toastError("Nothing was added — try again");
+  };
+
   const handleAddProduct = async (product) => {
     if (myProducts.some(p => p.id === product.id)) { toast("Already in your cabinet ✓"); return; }
     setMyProducts(prev => prev.find(p => p.id === product.id) ? prev : [...prev, { ...product, status: "using", addedAt: new Date().toISOString() }]);
@@ -3070,7 +3251,7 @@ export default function App() {
         ownedIds={new Set(myProducts.map(p => p.id))}
         onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
     )}
-    {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} ownedIds={new Set(myProducts.map(p => p.id))} />}
+    {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={new Set(myProducts.map(p => p.id))} />}
     <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);
 }
