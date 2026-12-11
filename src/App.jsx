@@ -2531,7 +2531,7 @@ function InstallScreen({ kind, onContinue, onSignIn }) {
   const first = (inviter?.display_name || inviter?.username || "").split(" ")[0];
   const STEPS = {
     "ios-safari": [<>Tap <b>Share</b> in Safari's toolbar <span style={{ color: "#888" }}>(on newer iPhones, tap <b>•••</b> first)</span></>, <>Scroll down and tap <b>Add to Home Screen</b></>, <>Tap <b>Add</b>, then open cabinet. from your Home Screen</>],
-    "ios-other":  [<>Tap <b>Share</b> <span style={{ color: "#888" }}>(the square with an arrow, next to the address bar)</span></>, <>Scroll down and tap <b>Add to Home Screen</b></>, <>Tap <b>Add</b>, then open cabinet. from your Home Screen</>],
+    "ios-other":  [<>Tap <b>Share</b> <span style={{ color: "#888" }}>(the square with an arrow, left of the address bar)</span></>, <>Scroll to the bottom and tap <b>Add to Home Screen</b> <span style={{ color: "#888" }}>(tap <b>View More</b> if you don't see it)</span></>, <>Tap <b>Add</b>, then open cabinet. from your Home Screen</>],
     "android":    [<>Tap <b>⋮</b> in the top corner</>, <>Tap <b>Add to Home screen</b> (or <b>Install app</b>)</>, <>Open cabinet. from your Home Screen</>],
     "inapp":      [<>Tap <b>•••</b> in the top corner</>, <>Tap <b>Open in browser</b> (or <b>Open in Safari</b>)</>, <>Add cabinet. to your Home Screen from there</>],
   };
@@ -2540,7 +2540,7 @@ function InstallScreen({ kind, onContinue, onSignIn }) {
   return (
     <div style={{ position: "relative", flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#FDFAF7", padding: "calc(28px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom))", gap: 20, animation: "fadeUp 0.4s ease" }}>
       <style>{`@keyframes nudgeDown { 0%,100% { transform: translateY(0); } 50% { transform: translateY(6px); } } @keyframes nudgeUp { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }`}</style>
-      {kind === "ios-other" && <span aria-hidden="true" style={{ position: "absolute", top: "calc(6px + env(safe-area-inset-top))", right: 22, fontSize: 22, color: "#8B6F47", animation: "nudgeUp 1.4s ease-in-out infinite" }}>↑</span>}
+      {kind === "ios-other" && <span aria-hidden="true" style={{ position: "absolute", top: "calc(6px + env(safe-area-inset-top))", left: 20, fontSize: 22, color: "#8B6F47", animation: "nudgeUp 1.4s ease-in-out infinite" }}>↑</span>}
       <div style={{ display: "flex", justifyContent: "center", marginTop: 8 }}>
         <div className="pop-in" style={{ width: 76, height: 76, borderRadius: 18, background: "#1A140F", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 24px rgba(26,20,15,0.25)" }}>
           <span style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#FDFAF7" }}>c<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></span>
