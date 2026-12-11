@@ -294,7 +294,7 @@ function useViewportSync() {
 }
 
 // ─── MOVE 2: BottomSheet — shared wrapper for all slide-up modals ─────────────
-function BottomSheet({ onClose, children, footer = null, maxHeight = "88dvh", padding = "20px 20px 40px" }) {
+function BottomSheet({ onClose, children, footer = null, keepFooter = false, maxHeight = "88dvh", padding = "20px 20px 40px" }) {
   const keyboardOpen = useKeyboardOpen();
   // Lock the page behind the sheet so drags don't scroll the background or trigger pull-to-refresh
   useEffect(() => {
@@ -326,7 +326,7 @@ function BottomSheet({ onClose, children, footer = null, maxHeight = "88dvh", pa
         {/* Sticky footer (optional) — always visible, never scrolls away.
             Hidden while typing: it would steal space above the keyboard, and a
             destructive button (Remove) shouldn't sit next to where you're typing. */}
-        {footer && !keyboardOpen && (
+        {footer && (!keyboardOpen || keepFooter) && (
           <div style={{ flexShrink: 0, borderTop: "0.5px solid #EDE9E3", background: "rgba(253,250,247,0.98)", backdropFilter: "blur(12px)", padding: `12px 20px calc(12px + env(safe-area-inset-bottom))` }}>
             {footer}
           </div>
@@ -443,7 +443,7 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
 // ─── PRODUCT DETAIL MODAL ────────────────────────────────────────────────────
 const NOTE_MAX = 280;
 
-function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, owned = false, ownerName = "" }) {
+function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving]           = useState(false);
   const [note, setNote]                   = useState(product?.note || "");
@@ -522,6 +522,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 3 }}>{product.brand}</div>
             <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: isArchived ? "#888" : "#1A1A1A", lineHeight: 1.2, marginBottom: 4, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{product.name}</div>
             <div style={{ fontSize: 12, color: "#AAA" }}>{categoryLabel}{product.price ? ` · ${product.price}` : ""}</div>
+            {ownerId && <div style={{ marginTop: 12 }}><SocialBar ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} productName={product.name} /></div>}
           </div>
 
           {isOwn && (
@@ -785,20 +786,21 @@ function ThemePicker({ current, onSelect, onClose }) {
 
 // ─── FEED POST CARD ──────────────────────────────────────────────────────────
 function FeedPostCard({ post, index }) {
-  const [liked, setLiked] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const goProfile = () => post.ownerId && openProfile(post.ownerId);
+  const goProduct = () => post.ownerId && openProfile(post.ownerId, { productId: post.product.id });
   const showImg = post.product.image_url && !imgFailed;
   return (
     <div className="fade-up" style={{ background: "#FFF", borderRadius: 20, border: "1.5px solid #EDE9E3", padding: "18px", marginBottom: 12, animationDelay: `${index * 0.07}s`, opacity: 0 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
-        <Avatar avatarUrl={post.avatarUrl} initials={post.initials || post.avatar} size={40} />
+        <div onClick={goProfile} style={{ cursor: "pointer" }}><Avatar avatarUrl={post.avatarUrl} initials={post.initials || post.avatar} size={40} /></div>
         <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 600, fontSize: 14, color: "#1A1A1A" }}>{post.user}</div>
+          <div onClick={goProfile} style={{ fontWeight: 600, fontSize: 14, color: "#1A1A1A", cursor: "pointer", display: "inline-block" }}>{post.user}</div>
           <div style={{ fontSize: 11, color: "#BBB", fontFamily: "'DM Mono', monospace" }}>{post.handle} · {post.time}</div>
         </div>
       </div>
       <div style={{ fontSize: 13, color: "#888", marginBottom: 12, fontStyle: "italic" }}>{post.kind === "note" ? "left a note on" : "added to their cabinet"}</div>
-      <div style={{ display: "flex", alignItems: "center", gap: 14, background: "#F7F4F0", borderRadius: 14, padding: "14px", marginBottom: 14 }}>
+      <div onClick={goProduct} style={{ display: "flex", alignItems: "center", gap: 14, background: "#F7F4F0", borderRadius: 14, padding: "14px", marginBottom: 14, cursor: "pointer" }}>
         <div style={{ width: 54, height: 76, background: showImg ? "#FFFFFF" : `linear-gradient(145deg, ${post.product.color}FF, ${post.product.color}88)`, borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, flexShrink: 0, position: "relative", overflow: "hidden", boxShadow: showImg ? "0 2px 8px rgba(0,0,0,0.06)" : `0 4px 12px ${post.product.color}44` }}>
           {showImg
             ? <img src={post.product.image_url} alt={post.product.name} loading="lazy" onError={() => setImgFailed(true)} style={{ width: "100%", height: "100%", objectFit: "contain", position: "absolute", inset: 0 }} />
@@ -816,14 +818,7 @@ function FeedPostCard({ post, index }) {
       {post.note && (
         <div style={{ fontSize: 13, color: "#555", lineHeight: 1.6, fontStyle: "italic", borderLeft: "2px solid #E8D5BC", padding: "2px 0 2px 12px", margin: "-2px 0 14px" }}>"{post.note}"</div>
       )}
-      <div style={{ display: "flex", gap: 16, alignItems: "center" }}>
-        <button onClick={() => setLiked(l => !l)} style={{ background: "none", border: "none", padding: 0, display: "flex", alignItems: "center", gap: 5, color: liked ? "#D4006A" : "#CCC", fontSize: 14, fontWeight: 500, transition: "all 0.2s" }}>
-          <span style={{ fontSize: 18, transform: liked ? "scale(1.2)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>{liked ? "♥" : "♡"}</span>
-          {post.likes + (liked ? 1 : 0)}
-        </button>
-        <button style={{ background: "none", border: "none", padding: 0, color: "#CCC", fontSize: 14, display: "flex", alignItems: "center", gap: 5 }}><span style={{ fontSize: 16 }}>💬</span> Comment</button>
-        <button style={{ background: "none", border: "none", padding: 0, color: "#CCC", fontSize: 14, marginLeft: "auto", display: "flex", alignItems: "center", gap: 5 }}><span style={{ fontSize: 16 }}>↗</span> Share</button>
-      </div>
+      <SocialBar ownerId={post.ownerId} productId={post.product.id} ownerHandle={post.handle} productName={post.product.name} initial={post.social} />
     </div>
   );
 }
@@ -1095,6 +1090,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
             <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#AAA", marginTop: 1 }}>{handle}</div>
           </div>
           <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+            <button onClick={() => shareLink({ handle, title: cabinetName, text: `See what's in my cabinet — ${cabinetName}` })} aria-label="Share my cabinet" style={{ background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 8, padding: "5px 10px", fontSize: 11, color: "#888", fontFamily: "'Jost', sans-serif" }}>↗ Share</button>
             <button onClick={() => setShowEditProfile(true)} style={{ background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 8, padding: "5px 10px", fontSize: 11, color: "#888", fontFamily: "'Jost', sans-serif" }}>Edit</button>
             <button onClick={() => setShowSettings(s => !s)} style={{ background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 8, width: 32, height: 30, fontSize: 15, color: "#888", display: "flex", alignItems: "center", justifyContent: "center" }}>⚙</button>
           </div>
@@ -1146,7 +1142,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
 
       {showEditProfile  && <EditProfileModal user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
-      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} isOwn={true} />}
+      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} isOwn={true} ownerId={user?.id} ownerHandle={handle} />}
     </div>
   );
 }
@@ -1261,6 +1257,7 @@ async function loadFeed(userId, categoryFilter = "all") {
         color:    categoryColor(cat),
       },
       note:      row.notes || "",
+      ownerId:   row.profiles_public.id,
       kind:      "added",
       key:       `${row.profiles_public.id}-${row.products.id}`,
       createdAt: row.created_at,
@@ -1292,7 +1289,7 @@ async function loadFeed(userId, categoryFilter = "all") {
         if (categoryFilter !== "all" && cat !== categoryFilter) continue;
         const name = who.display_name || who.username || "cabinet. user";
         posts.push({
-          id: "note-" + n.id, kind: "note", note: n.note, createdAt: n.created_at, key: `${n.user_id}-${n.product_id}`,
+          id: "note-" + n.id, kind: "note", note: n.note, createdAt: n.created_at, key: `${n.user_id}-${n.product_id}`, ownerId: n.user_id,
           user: name, handle: who.username ? "@" + who.username : "@user",
           initials: name.split(/[\s._-]/).map(x => x[0]).filter(Boolean).join("").slice(0,2).toUpperCase() || "CB",
           avatarUrl: who.avatar_url || null, avatarColor: stringToColor(who.id), time: timeAgo(n.created_at),
@@ -1309,7 +1306,14 @@ async function loadFeed(userId, categoryFilter = "all") {
   const noteKeys = new Set(posts.filter(p => p.kind === "note").map(p => p.key));
   const merged = posts.filter(p => p.kind === "note" || !noteKeys.has(p.key));
   merged.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  return merged.slice(0, 30);
+  const out = merged.slice(0, 30);
+  // Real likes/comments counts for every card in one call
+  try {
+    const { data: social } = await supabase.rpc("item_social", { p_owner_ids: out.map(p => p.ownerId), p_product_ids: out.map(p => p.product.id) });
+    const by = Object.fromEntries((social || []).map(r => [`${r.owner_id}-${r.product_id}`, { likes: Number(r.likes), liked_by_me: !!r.liked_by_me, comments: Number(r.comments) }]));
+    out.forEach(p => { p.social = by[`${p.ownerId}-${p.product.id}`] || { likes: 0, liked_by_me: false, comments: 0 }; });
+  } catch (e) { console.warn("[loadFeed] social", e); }
+  return out;
 }
 
 function stringToColor(str = "") {
@@ -1341,8 +1345,250 @@ function FeedEmptyState() {
   );
 }
 
+
+// ─── APP ACTIONS — open a profile / share from anywhere (2026-12-10) ─────────
+// App registers these on mount; any component can call them without prop-drilling.
+const appActions = { openProfile: null };
+const openProfile = (userOrId, opts = {}) => appActions.openProfile?.(userOrId, opts);
+
+// profiles_public row → the user object UserProfileView expects
+function toUserCard(p) {
+  const name = p.display_name || p.username || "cabinet. user";
+  return {
+    id: p.id, name, handle: p.username ? "@" + p.username : "@user",
+    avatar: name.split(/[\s._-]/).map(n => n[0]).filter(Boolean).join("").slice(0, 2).toUpperCase() || "CB",
+    avatarUrl: p.avatar_url || null, avatarColor: stringToColor(p.id), bio: p.bio || "",
+    followers: p.follower_count || 0, following: p.following_count || 0, posts: [],
+  };
+}
+
+// Native share sheet on phones; copy link on desktop
+async function shareLink({ handle, productId, title, text }) {
+  const username = (handle || "").replace(/^@/, "");
+  if (!username || username === "user") { toastError("This cabinet can't be shared yet"); return; }
+  const url = `${window.location.origin}/?u=${encodeURIComponent(username)}${productId ? `&p=${productId}` : ""}`;
+  try {
+    if (navigator.share) { await navigator.share({ title, text, url }); return; }
+    await navigator.clipboard.writeText(url);
+    toast("Link copied ✓");
+  } catch (e) {
+    if (e?.name === "AbortError") return;           // user closed the share sheet
+    try { await navigator.clipboard.writeText(url); toast("Link copied ✓"); } catch { toastError("Couldn't share — try again"); }
+  }
+}
+
+// ─── SOCIAL BAR — like · comment · share for a product in someone's cabinet ──
+// One thread per (owner, product): the feed card and the cabinet product sheet share it.
+function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false }) {
+  const [likes, setLikes]       = useState(initial?.likes ?? 0);
+  const [liked, setLiked]       = useState(initial?.liked_by_me ?? false);
+  const [comments, setComments] = useState(initial?.comments ?? 0);
+  const [showComments, setShowComments] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (initial || !ownerId || !productId) return;
+    supabase.rpc("item_social", { p_owner_ids: [ownerId], p_product_ids: [productId] }).then(({ data }) => {
+      const r = data?.[0]; if (!r) return;
+      setLikes(Number(r.likes)); setLiked(!!r.liked_by_me); setComments(Number(r.comments));
+    });
+  }, [ownerId, productId]);
+
+  const toggleLike = async () => {
+    if (busy || !ownerId || !productId) return;
+    setBusy(true);
+    const next = !liked;
+    setLiked(next); setLikes(n => Math.max(0, n + (next ? 1 : -1)));          // optimistic
+    const { data: { user } } = await supabase.auth.getUser();
+    const { error } = next
+      ? await supabase.from("cabinet_likes").insert({ owner_id: ownerId, product_id: productId })
+      : await supabase.from("cabinet_likes").delete().eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", user?.id);
+    if (error && error.code !== "23505") {
+      setLiked(!next); setLikes(n => Math.max(0, n + (next ? -1 : 1)));       // roll back
+      toastError();
+    }
+    setBusy(false);
+  };
+
+  const btn = { background: "none", border: "none", padding: 0, display: "flex", alignItems: "center", gap: 5, fontSize: 14, fontWeight: 500, cursor: "pointer" };
+  return (
+    <>
+      <div style={{ display: "flex", gap: compact ? 14 : 16, alignItems: "center" }}>
+        <button onClick={toggleLike} aria-label={liked ? "Unlike" : "Like"} style={{ ...btn, color: liked ? "#D4006A" : "#BBB" }}>
+          <span style={{ fontSize: 18, transform: liked ? "scale(1.15)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>{liked ? "♥" : "♡"}</span>
+          {likes > 0 && likes}
+        </button>
+        <button onClick={() => setShowComments(true)} aria-label="Comments" style={{ ...btn, color: "#999" }}>
+          <span style={{ fontSize: 15 }}>💬</span>{comments > 0 ? comments : (compact ? "" : "Comment")}
+        </button>
+        <button onClick={() => shareLink({ handle: ownerHandle, productId, title: productName, text: `${productName} on cabinet.` })} aria-label="Share" style={{ ...btn, color: "#999", marginLeft: "auto" }}>
+          <span style={{ fontSize: 15 }}>↗</span>{!compact && "Share"}
+        </button>
+      </div>
+      {showComments && <CommentsSheet ownerId={ownerId} productId={productId} productName={productName} onClose={() => setShowComments(false)} onCountChange={setComments} />}
+    </>
+  );
+}
+
+// ─── COMMENTS SHEET ──────────────────────────────────────────────────────────
+function CommentsSheet({ ownerId, productId, productName, onClose, onCountChange }) {
+  const [items, setItems]   = useState(null);
+  const [people, setPeople] = useState({});
+  const [me, setMe]         = useState(null);
+  const [text, setText]     = useState("");
+  const [posting, setPosting] = useState(false);
+  const listEnd = useRef(null);
+  const MAX = 500;
+
+  const load = async () => {
+    const { data, error } = await supabase.from("cabinet_comments")
+      .select("id, author_id, body, created_at").eq("owner_id", ownerId).eq("product_id", productId)
+      .order("created_at", { ascending: true }).limit(200);
+    if (error) { toastError("Couldn't load comments"); setItems([]); return; }
+    const ids = [...new Set((data || []).map(c => c.author_id))];
+    if (ids.length) {
+      const { data: ppl } = await supabase.from("profiles_public").select("id, username, display_name, avatar_url").in("id", ids);
+      setPeople(Object.fromEntries((ppl || []).map(x => [x.id, x])));
+    }
+    setItems(data || []);
+    onCountChange?.((data || []).length);
+  };
+  useEffect(() => { supabase.auth.getUser().then(({ data }) => setMe(data.user?.id || null)); load(); }, []);
+  useEffect(() => { listEnd.current?.scrollIntoView({ block: "end" }); }, [items?.length]);
+
+  const post = async () => {
+    const body = text.trim().slice(0, MAX);
+    if (!body || posting) return;
+    setPosting(true);
+    const { error } = await supabase.from("cabinet_comments").insert({ owner_id: ownerId, product_id: productId, body });
+    setPosting(false);
+    if (error) { toastError("Couldn't post — try again"); return; }
+    setText("");
+    toast("Comment posted ✓");
+    load();
+  };
+
+  const remove = async (id) => {
+    const { error } = await supabase.from("cabinet_comments").delete().eq("id", id);
+    if (error) { toastError("Couldn't delete — try again"); return; }
+    toast("Comment deleted");
+    load();
+  };
+
+  const composer = (
+    <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+      <textarea value={text} onChange={e => setText(e.target.value.slice(0, MAX))} placeholder="Add a comment…" rows={1}
+        style={{ flex: 1, resize: "none", border: "1.5px solid #E5E0D8", borderRadius: 12, padding: "10px 12px", fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", background: "#FFF", maxHeight: 110, lineHeight: 1.4 }} />
+      <button onMouseDown={e => e.preventDefault()} onClick={post} disabled={!text.trim() || posting}
+        style={{ background: text.trim() ? "#1A1A1A" : "#D8D2CA", color: "#FFF", border: "none", borderRadius: 12, padding: "11px 16px", fontSize: 14, fontWeight: 500 }}>{posting ? "…" : "Post"}</button>
+    </div>
+  );
+
+  return (
+    <BottomSheet onClose={onClose} footer={composer} keepFooter padding="4px 20px 16px">
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, color: "#1A1A1A", marginBottom: 2 }}>Comments</div>
+      <div style={{ fontSize: 11, color: "#AAA", fontFamily: "'DM Mono', monospace", marginBottom: 16, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{productName}</div>
+      {items === null
+        ? [1, 2].map(i => <div key={i} className="skeleton" style={{ height: 44, marginBottom: 10 }} />)
+        : items.length === 0
+          ? <div style={{ textAlign: "center", padding: "24px 0", color: "#BBB", fontSize: 13 }}>No comments yet. Start the conversation.</div>
+          : items.map(c => {
+              const a = people[c.author_id] || {};
+              const name = a.display_name || a.username || "cabinet. user";
+              const canDelete = me && (c.author_id === me || ownerId === me);
+              return (
+                <div key={c.id} style={{ display: "flex", gap: 10, marginBottom: 14 }}>
+                  <div onClick={() => { onClose(); openProfile(c.author_id); }} style={{ cursor: "pointer" }}>
+                    <Avatar avatarUrl={a.avatar_url} initials={name.slice(0, 2).toUpperCase()} size={32} />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 12 }}>
+                      <span onClick={() => { onClose(); openProfile(c.author_id); }} style={{ fontWeight: 600, color: "#1A1A1A", cursor: "pointer" }}>{name}</span>
+                      <span style={{ color: "#BBB", fontFamily: "'DM Mono', monospace", fontSize: 10, marginLeft: 6 }}>{timeAgo(c.created_at)}</span>
+                    </div>
+                    <div style={{ fontSize: 14, color: "#333", lineHeight: 1.5, marginTop: 2, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{c.body}</div>
+                    {canDelete && <button onClick={() => remove(c.id)} style={{ background: "none", border: "none", padding: 0, marginTop: 4, fontSize: 10, color: "#C8A0A0", fontFamily: "'DM Mono', monospace", cursor: "pointer" }}>Delete</button>}
+                  </div>
+                </div>
+              );
+            })}
+      <div ref={listEnd} />
+    </BottomSheet>
+  );
+}
+
+// ─── PEOPLE — browse everyone on cabinet without typing ──────────────────────
+function usePeople(currentUserId) {
+  const [people, setPeople] = useState(null);
+  useEffect(() => {
+    if (!currentUserId) return;
+    let cancelled = false;
+    (async () => {
+      const { data: ppl } = await supabase.from("profiles_public")
+        .select("id, username, display_name, avatar_url, bio, follower_count, following_count")
+        .neq("id", currentUserId).limit(100);
+      if (!ppl?.length) { if (!cancelled) setPeople([]); return; }
+      const { data: rows } = await supabase.from("user_products")
+        .select("user_id, status, products ( image_url )")
+        .in("user_id", ppl.map(p => p.id)).is("deleted_at", null)
+        .order("created_at", { ascending: false }).limit(1000);
+      const byUser = {};
+      for (const r of rows || []) {
+        if (r.status === "discontinued") continue;
+        const b = (byUser[r.user_id] ||= { count: 0, thumbs: [] });
+        b.count++;
+        if (r.products?.image_url && b.thumbs.length < 3) b.thumbs.push(r.products.image_url);
+      }
+      const list = ppl.map(p => ({ ...toUserCard(p), productCount: byUser[p.id]?.count || 0, thumbs: byUser[p.id]?.thumbs || [] }))
+        .sort((a, b) => b.productCount - a.productCount);
+      if (!cancelled) setPeople(list);
+    })();
+    return () => { cancelled = true; };
+  }, [currentUserId]);
+  return people;
+}
+
+function PersonCard({ person, isFollowing, onFollowToggle }) {
+  return (
+    <div onClick={() => openProfile(person)} style={{ width: 150, flexShrink: 0, background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: 12, cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
+      <Avatar avatarUrl={person.avatarUrl} initials={person.avatar} size={52} />
+      <div style={{ textAlign: "center", minWidth: 0, width: "100%" }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{person.name}</div>
+        <div style={{ fontSize: 10, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>{person.productCount} {person.productCount === 1 ? "product" : "products"}</div>
+      </div>
+      <div style={{ display: "flex", gap: 4, height: 34 }}>
+        {[0, 1, 2].map(i => (
+          <div key={i} style={{ width: 34, height: 34, borderRadius: 8, background: "#F7F4F0", border: "1px solid #F0EDE8", overflow: "hidden" }}>
+            {person.thumbs[i] && <img src={person.thumbs[i]} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "contain", background: "#FFF" }} />}
+          </div>
+        ))}
+      </div>
+      <button onClick={(e) => onFollowToggle(e, person.id, person.name)} style={{ width: "100%", background: isFollowing ? "#F0EDE8" : "#1A1A1A", color: isFollowing ? "#666" : "#FFF", border: "none", borderRadius: 20, padding: "6px 0", fontSize: 12, fontWeight: 500 }}>{isFollowing ? "Following" : "+ Follow"}</button>
+    </div>
+  );
+}
+
+function PeopleSection({ people, followedIds, onFollowToggle, full = false, onSeeAll }) {
+  if (people && people.length === 0) return full ? <div style={{ textAlign: "center", padding: "40px 0", color: "#BBB", fontSize: 13 }}>No one else here yet — invite a friend.</div> : null;
+  return (
+    <div style={{ paddingTop: 20 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <SectionLabel>People on cabinet.</SectionLabel>
+        {!full && onSeeAll && people?.length > 2 && <button onClick={onSeeAll} style={{ background: "none", border: "none", color: "#C8B8A2", fontSize: 11, fontFamily: "'DM Mono', monospace", letterSpacing: "0.05em", marginBottom: 12, cursor: "pointer" }}>SEE ALL →</button>}
+      </div>
+      {people === null
+        ? <div style={{ display: "flex", gap: 10 }}>{[1, 2].map(i => <div key={i} className="skeleton" style={{ width: 150, height: 190, borderRadius: 16 }} />)}</div>
+        : full
+          ? people.map((u, i) => <UserRow key={u.id} user={{ ...u, bio: u.bio || `${u.productCount} products` }} index={i} onTap={() => openProfile(u)} isFollowing={followedIds.has(u.id)} onFollowToggle={(e) => onFollowToggle(e, u.id, u.name)} />)
+          : <div style={{ display: "flex", gap: 10, overflowX: "auto", margin: "0 -16px", padding: "0 16px 4px" }}>
+              {people.map(u => <PersonCard key={u.id} person={u} isFollowing={followedIds.has(u.id)} onFollowToggle={onFollowToggle} />)}
+            </div>}
+    </div>
+  );
+}
+
 // ─── USER PROFILE VIEW ───────────────────────────────────────────────────────
-function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddProduct, ownedIds = new Set() }) {
+function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddProduct, ownedIds = new Set(), initialProductId = null }) {
   const [tab, setTab]                         = useState("cabinet");
   const [following, setFollowing]             = useState(false);
   const [followerCount, setFollowerCount]     = useState(user.followers || 0);
@@ -1402,6 +1648,11 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
       });
       setProducts(mapped);
       setLoadingProducts(false);
+      if (initialProductId) {
+        const hit = mapped.find(p => p.id === initialProductId);
+        if (hit) setSelectedProduct(hit);
+        else toast("That product isn't in their cabinet anymore");
+      }
     }
     fetchProducts();
   }, [user.id]);
@@ -1437,6 +1688,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.1 }}>{user.name}</div>
           <div style={{ fontSize: 11, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>{user.handle}</div>
         </div>
+        <button onClick={() => shareLink({ handle: user.handle, title: user.name, text: `${user.name}'s cabinet on cabinet.` })} aria-label="Share this cabinet" style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 15, color: "#666", flexShrink: 0 }}>↗</button>
         <button onClick={handleFollowToggle} disabled={loadingFollow} style={{ background: following ? "#F0EDE8" : "#1A1A1A", border: "none", borderRadius: 20, padding: "8px 18px", fontSize: 13, fontWeight: 500, color: following ? "#666" : "#FFF", transition: "all 0.2s", flexShrink: 0, opacity: loadingFollow ? 0.6 : 1 }}>
           {loadingFollow ? "..." : following ? "Following" : "Follow"}
         </button>
@@ -1485,16 +1737,15 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           </div>
         )}
       </div>
-      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.(p)} ownerName={user.name} />}
+      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.(p)} ownerName={user.name} ownerId={user.id} ownerHandle={user.handle} />}
     </div>
   );
 }
 
 // ─── DISCOVER TAB ─────────────────────────────────────────────────────────────
-function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowChange }) {
+function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowChange, followVersion = 0 }) {
   const [query, setQuery]                 = useState("");
   const [activeFilter, setActiveFilter]   = useState("all");
-  const [selectedUser, setSelectedUser]   = useState(null);
   const [activeCategory, setActiveCategory] = useState(null);
   const [categoryResults, setCategoryResults] = useState([]);
   const [addedIds, setAddedIds]           = useState(new Set(myProducts.map(p => p.id)));
@@ -1511,13 +1762,14 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
       .then(({ data }) => {
         if (data) setFollowedIds(new Set(data.map(r => r.following_id)));
       });
-  }, [currentUserId]);
+  }, [currentUserId, followVersion]);
+  const people = usePeople(currentUserId);
 
-  const handleFollowFromRow = async (e, userId) => {
+  const handleFollowFromRow = async (e, userId, personName = "") => {
     e.stopPropagation();
     if (!currentUserId) return;
     const isFollowing = followedIds.has(userId);
-    const first = (userResults.find(u => u.id === userId)?.name || "").split(" ")[0] || "them";
+    const first = (personName || userResults.find(u => u.id === userId)?.name || "").split(" ")[0] || "them";
     if (isFollowing) {
       const { error } = await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", userId);
       if (error) { toastError("Couldn't unfollow — try again"); return; }
@@ -1552,7 +1804,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
 
   const handleTopicTap = (cat) => { setQuery(""); setActiveCategory(cat.id); };
   const handleUserTap = async (user) => {
-    setSelectedUser(user);
+    openProfile(user);
   };
   const clearCategory  = () => { setActiveCategory(null); setCategoryResults([]); };
   const handleAdd      = (product) => { setAddedIds(prev => new Set([...prev, product.id])); onAddProduct?.(product); };
@@ -1593,7 +1845,6 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
   const showProducts = activeFilter === "all" || activeFilter === "products";
   const showTopics   = activeFilter === "all" || activeFilter === "topics";
 
-  if (selectedUser) return <UserProfileView user={selectedUser} onBack={() => setSelectedUser(null)} currentUserId={currentUserId} onAddProduct={handleAdd} ownedIds={addedIds} onFollowChange={(userId, isNowFollowing) => { setFollowedIds(prev => { const s = new Set(prev); isNowFollowing ? s.add(userId) : s.delete(userId); return s; }); onFollowChange?.(isNowFollowing ? 1 : -1); }} />;
 
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
@@ -1615,7 +1866,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
             <button onClick={() => { setQuery(""); setActiveCategory(null); setCategoryResults([]); }} style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", background: "#E5E0D8", border: "none", borderRadius: "50%", width: 22, height: 22, fontSize: 12, color: "#888", display: "flex", alignItems: "center", justifyContent: "center" }}>✕</button>
           )}
         </div>
-        {query.length > 0 && (
+        {(
           <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 8 }}>
             {[{ id: "all", label: "All" }, { id: "products", label: "Products" }, { id: "people", label: "People" }, { id: "topics", label: "Categories" }].map(f => (
               <button key={f.id} onMouseDown={e => e.preventDefault()} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : "#DDD"}`, borderRadius: 20, padding: "4px 12px", fontSize: 12, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : "#888", whiteSpace: "nowrap", flexShrink: 0, transition: "all 0.2s" }}>{f.label}</button>
@@ -1626,9 +1877,13 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
 
       {/* Dragging the results dismisses the keyboard (standard iOS search behavior) */}
       <div onTouchMove={dismissKeyboard} style={{ flex: 1, overflowY: "auto", padding: `0 16px ${searchFocused ? 24 : 120}px`, WebkitOverflowScrolling: "touch" }}>
-        {query.length === 0 && (
+        {query.length === 0 && activeFilter === "people" && (
+          <PeopleSection people={people} followedIds={followedIds} onFollowToggle={handleFollowFromRow} full />
+        )}
+        {query.length === 0 && activeFilter !== "people" && (
           <div>
-            <TrendingSection addedIds={addedIds} onAdd={handleAdd} onProductClick={setSelectedProduct} />
+            {activeFilter !== "topics" && <TrendingSection addedIds={addedIds} onAdd={handleAdd} onProductClick={setSelectedProduct} />}
+            {activeFilter === "all" && <PeopleSection people={people} followedIds={followedIds} onFollowToggle={handleFollowFromRow} onSeeAll={() => setActiveFilter("people")} />}
             <div style={{ marginTop: 24 }}>
               <SectionLabel>Browse by category</SectionLabel>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 8 }}>
@@ -1687,7 +1942,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
               {showPeople && userResults.length > 0 && (
                 <div style={{ paddingTop: 20 }}>
                   <SectionLabel>People</SectionLabel>
-{userResults.map((user, i) => <UserRow key={user.id} user={user} index={i} onTap={() => handleUserTap(user)} isFollowing={followedIds.has(user.id)} onFollowToggle={(e) => handleFollowFromRow(e, user.id)} />)}
+{userResults.map((user, i) => <UserRow key={user.id} user={user} index={i} onTap={() => handleUserTap(user)} isFollowing={followedIds.has(user.id)} onFollowToggle={(e) => handleFollowFromRow(e, user.id, user.name)} />)}
                 </div>
               )}
             </div>
@@ -2421,6 +2676,53 @@ export default function App() {
   const [loadingCabinet, setLoadingCabinet] = useState(false);
   const keyboardOpen = useKeyboardOpen();
   useViewportSync();
+  const [profileView, setProfileView]   = useState(null);   // { user, productId } — someone else's cabinet, openable from anywhere
+  const [followVersion, setFollowVersion] = useState(0);    // bump → Discover reloads who you follow
+
+  // Share links (?u=username&p=productId): remember them through sign-in/sign-up, clean the URL
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const u = params.get("u");
+    if (u) {
+      try { sessionStorage.setItem("cabinet_pending_link", JSON.stringify({ u, p: params.get("p") })); } catch {}
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
+
+  // openProfile(userObj | userId | {username}, { productId }) — used by feed, comments, Discover, share links
+  useEffect(() => {
+    appActions.openProfile = async (target, opts = {}) => {
+      let user = typeof target === "object" && target?.name ? target : null;
+      if (!user) {
+        const q = supabase.from("profiles_public").select("id, username, display_name, avatar_url, bio, follower_count, following_count");
+        const { data } = typeof target === "string"
+          ? await q.eq("id", target).maybeSingle()
+          : await q.eq("username", target?.username || "").maybeSingle();
+        if (!data) { toastError("That cabinet isn't available"); return; }
+        user = toUserCard(data);
+      }
+      if (user.id === authedUser?.id) { setProfileView(null); setActiveTab("cabinet"); return; }
+      // Push a history entry so iOS back-swipe / browser back closes the profile instead of leaving the app
+      window.history.pushState({ cabinetProfile: user.id }, "");
+      setProfileView({ user, productId: opts.productId || null });
+    };
+    return () => { appActions.openProfile = null; };
+  }, [authedUser?.id]);
+
+  useEffect(() => {
+    const onPop = () => setProfileView(null);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const closeProfile = () => { if (window.history.state?.cabinetProfile) window.history.back(); else setProfileView(null); };
+
+  // After sign-in, follow a pending share link
+  useEffect(() => {
+    if (!authedUser?.id) return;
+    let pending = null;
+    try { pending = JSON.parse(sessionStorage.getItem("cabinet_pending_link") || "null"); sessionStorage.removeItem("cabinet_pending_link"); } catch {}
+    if (pending?.u) setTimeout(() => openProfile({ username: pending.u }, { productId: pending.p }), 300);
+  }, [authedUser?.id]);
 
   const loadCabinet = async (userId) => {
     setLoadingCabinet(true);
@@ -2600,9 +2902,15 @@ export default function App() {
 
   return shell(<>
     {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} />}
-    {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
+    {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
     {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
+    {profileView && (
+      <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId}
+        onBack={closeProfile} currentUserId={authedUser?.id} onAddProduct={handleAddProduct}
+        ownedIds={new Set(myProducts.map(p => p.id))}
+        onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
+    )}
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} ownedIds={new Set(myProducts.map(p => p.id))} />}
-    <BottomNav active={activeTab} onChange={setActiveTab} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
+    <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);
 }
