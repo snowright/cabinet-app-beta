@@ -24,16 +24,18 @@ const CLD_SECRET = process.env.CLOUDINARY_API_SECRET;
 const ALLOWED_ORIGINS = ["https://cabinetappbeta.vercel.app", "https://my-cabinet.app", "https://www.my-cabinet.app"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Retailers that block server fetches or that we shouldn't copy from
-const BLOCKED_HOSTS = ["sephora.com", "ulta.com", "amazon.com", "walmart.com", "target.com", "pinterest.com", "instagram.com", "tiktok.com", "facebook.com"];
+const BLOCKED_HOSTS = ["sephora.com", "amazon.com", "walmart.com", "target.com", "pinterest.com", "instagram.com", "tiktok.com", "facebook.com",
+  "ebay.com", "poshmark.com", "mercari.com", "etsy.com", "depop.com", "influenster.com", "reddit.com"];   // + resale/UGC sites (user photos)
 
 export const config = { maxDuration: 60 };
 
 // ── PHOTO RULES (the house format) ──
-// Pass only when ALL are true: one product · front-facing · name readable · pure white or transparent
-// background · no person, hands, props or scenery · no badge/sticker/text overlapping the product.
+// Pass only when ALL are true: one product · front-facing · name readable · plain background ·
+// no person, hands, props or scenery · no badge/sticker/text overlapping the product.
 // Badges or award seals NEXT TO the product are fine: the crop removes them.
+// Grey, cream or any solid-color background is fine too: it gets turned white (houseFormat).
 const PASSES = (j) => j && j.single_product && j.view === "front" && j.name_readable &&
-  ["pure_white", "transparent"].includes(j.background) && !j.person_or_hands && !j.props_or_scene &&
+  ["pure_white", "transparent", "off_white", "solid_color"].includes(j.background) && !j.person_or_hands && !j.props_or_scene &&
   !j.overlay_on_product && Array.isArray(j.product_box) && j.product_box.length === 4;
 const MAX_CANDIDATES = 8;
 const IMG_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -71,7 +73,7 @@ async function findProductPage(brand, name, pass = 1) {
         ? `Find the official product page for the beauty product "${brand} ${name}". Prefer the brand's own website. `
         : `Find web pages that show a clean front-facing packshot of the beauty product "${brand} ${name}" on a plain white background: ` +
           `the brand's other regional websites, the brand's press or media page, or authorized online beauty retailers. `) +
-        `Do not use Sephora, Ulta, Amazon, Walmart or Target. Reply with ONLY JSON: {"urls":["best page url","backup url","third url"]}. If not found: {"urls":[]}` }],
+        `Ulta is fine as a backup. Do not use Sephora, Amazon, Walmart or Target. Reply with ONLY JSON: {"urls":["best page url","backup url","third url"]}. If not found: {"urls":[]}` }],
     }),
   });
   if (!r.ok) throw new Error("search failed");
@@ -136,7 +138,8 @@ async function judge(brand, name, imgs) {
     `{"i":index,"is_this_product":bool,"single_product":bool (exactly one item, not a set, not box+product),` +
     `"view":"front"|"angled"|"side"|"back"|"top"|"texture"|"other" (back = ingredient/label side),` +
     `"name_readable":bool (brand or product name legible on the front),` +
-    `"background":"pure_white"|"transparent"|"off_white"|"colored"|"scene" (off_white = visibly grey, cream or tinted),` +
+    `"background":"pure_white"|"transparent"|"off_white"|"solid_color"|"scene" (off_white = visibly grey, cream or tinted; solid_color = one plain color; scene = gradients, surfaces, settings),` +
+    `"bg_hex":"#rrggbb" the background color at the image corners,` +
     `"person_or_hands":bool,"props_or_scene":bool (flowers, water, podiums, shadows of props, swatches),` +
     `"overlay":bool (award seal, badge, sticker, "new", price, text banner or watermark anywhere),` +
     `"overlay_on_product":bool (any overlay touching the product itself),` +
@@ -155,18 +158,23 @@ async function judge(brand, name, imgs) {
 }
 
 // Best passing photo from a list of pages, or null
-async function bestFrom(pages, brand, name, trail = []) {
+async function bestFrom(pages, brand, name, trail = [], seen = new Set()) {
   for (const page of pages) {
+    if (seen.has(page)) continue; seen.add(page);
     const urls = await candidatesFromPage(page).catch(() => []);
     const imgs = (await Promise.all(urls.map(u => loadImage(u).catch(() => null)))).filter(Boolean);
     const step = { page: hostOf(page), candidates: urls.length, readable: imgs.length };
     trail.push(step);
     if (!imgs.length) continue;
-    const verdicts = await judge(brand, name, imgs).catch(() => []);
+    // judge 3 at a time (big batches time out), in parallel; indexes mapped back to imgs
+    const chunks = []; for (let k = 0; k < imgs.length; k += 3) chunks.push(k);
+    const verdicts = (await Promise.all(chunks.map(k => judge(brand, name, imgs.slice(k, k + 3)).catch(() => [])
+      .then(vs => vs.filter(v => v && Number.isInteger(v.i)).map(v => ({ ...v, i: v.i + k })))))).flat();
     step.verdicts = verdicts.map(v => v && `${v.i}: ${v.view}/${v.background}${v.single_product ? "" : "/multi"}${v.name_readable ? "" : "/no-name"}${v.person_or_hands ? "/person" : ""}${v.props_or_scene ? "/props" : ""}${v.overlay_on_product ? "/badge-on-product" : ""}${PASSES(v) ? " PASS" : ""}`);
     const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i])
-      .sort((a, b) => (b.score || 0) - (a.score || 0))[0];
-    if (winner) return { url: imgs[winner.i].url, box: winner.product_box, page };
+      .sort((a, b) => ((b.score || 0) + (["pure_white", "transparent"].includes(b.background) ? 2 : 0)) - ((a.score || 0) + (["pure_white", "transparent"].includes(a.background) ? 2 : 0)))[0];
+    if (winner) return { url: imgs[winner.i].url, box: winner.overlay ? winner.product_box : null, page,
+      bg: ["off_white", "solid_color"].includes(winner.background) && /^#?[0-9a-f]{6}$/i.test(winner.bg_hex || "") ? winner.bg_hex.replace("#", "") : null };
   }
   return null;
 }
@@ -174,24 +182,25 @@ async function bestFrom(pages, brand, name, trail = []) {
 // Copy the image into our Cloudinary (signed upload)
 // Stored already in the house format: cropped to the product (drops badges beside it), trimmed,
 // centered on pure white with even margins, 800×800 JPG.
-function houseFormat(box) {
+function houseFormat(box, bg) {
+  // grey/cream/colored background → make that color transparent; b_white then fills it with pure white
+  const whiten = bg ? [`co_rgb:${bg},e_make_transparent:12`] : [];
+  const tail = [...whiten, "e_trim:10", "b_white,c_pad,w_740,h_740", "b_white,c_lpad,w_800,h_800", "f_jpg,q_auto"];
+  if (!box) return tail.join("/");            // no badge: just trim the white and re-center (never cuts the product)
   const clamp = (v) => Math.min(1, Math.max(0, Number(v) || 0));
   let [x0, y0, x1, y1] = box.map(clamp);
-  const padX = (x1 - x0) * 0.08, padY = (y1 - y0) * 0.08;                 // generous margin; e_trim removes the extra white
+  const padX = (x1 - x0) * 0.12, padY = (y1 - y0) * 0.12;                 // generous margin; e_trim removes the extra white
   x0 = clamp(x0 - padX); y0 = clamp(y0 - padY); x1 = clamp(x1 + padX); y1 = clamp(y1 + padY);
   const f = (v) => Math.max(0.01, v).toFixed(3);
   return [
     `c_crop,x_${f(x0)},y_${f(y0)},w_${f(x1 - x0)},h_${f(y1 - y0)}`,
-    "e_trim:10",
-    "b_white,c_pad,w_740,h_740",     // product fits a 740 box…
-    "b_white,c_lpad,w_800,h_800",    // …centered on 800×800 white (lpad = pad without scaling back up)
-    "f_jpg,q_auto",
+    ...tail,                          // product fits a 740 box, centered on 800×800 white (lpad = no re-upscaling)
   ].join("/");
 }
 
-async function toCloudinary(imageUrl, productId, box) {
+async function toCloudinary(imageUrl, productId, box, bg) {
   const timestamp = Math.floor(Date.now() / 1000);
-  const params = { folder: "cabinet-products", format: "jpg", invalidate: "true", overwrite: "true", public_id: `auto-${productId}`, timestamp: String(timestamp), transformation: houseFormat(box) };
+  const params = { folder: "cabinet-products", format: "jpg", invalidate: "true", overwrite: "true", public_id: `auto-${productId}`, timestamp: String(timestamp), transformation: houseFormat(box, bg) };
   const toSign = Object.keys(params).sort().map(k => `${k}=${params[k]}`).join("&");
   const signature = crypto.createHash("sha1").update(toSign + CLD_SECRET).digest("hex");
   const body = new URLSearchParams({ ...params, file: imageUrl, api_key: CLD_KEY, signature });
@@ -229,13 +238,14 @@ export default async function handler(req, res) {
   const name = product.product_lines?.name || "";
   try {
     const trail = [];
-    let best = await bestFrom(await findProductPage(brand, name, 1), brand, name, trail);
-    if (!best) best = await bestFrom(await findProductPage(brand, name, 2), brand, name, trail);   // alternative search
-    const stored = best ? await toCloudinary(best.url, productId, best.box).catch(() => null) : null;
+    const seen = new Set();
+    let best = await bestFrom(await findProductPage(brand, name, 1), brand, name, trail, seen);
+    if (!best) best = await bestFrom(await findProductPage(brand, name, 2), brand, name, trail, seen);   // alternative search
+    const stored = best ? await toCloudinary(best.url, productId, best.box, best.bg).catch(() => null) : null;
     if (stored) {
       await sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
         image_url: stored, updated_at: new Date().toISOString(),
-        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_needs_review: true, image_status: "clean" },
+        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_needs_review: true, image_status: best.bg ? "whitened" : "clean" },
       }) });
       return res.status(200).json({ image_url: stored, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail } : {}) });
     }
