@@ -2930,59 +2930,114 @@ function VerifyEmailScreen({ user, onVerified }) {
   );
 }
 
-function OnboardingScreen({ user, onComplete }) {
-  const [selectedTheme, setSelectedTheme] = useState(CABINET_THEMES[0].id);
-  const [cabinetName, setCabinetName]     = useState(user?.name ? `${user.name.split(" ")[0]}'s Cabinet` : "My Cabinet");
-  const [loading, setLoading]             = useState(false);
+// ─── ONBOARDING STEP 2: BUILD YOUR CABINET (2026-12-11) ──────────────────────
+// Replaces "Make it yours" (cabinet name + theme). 3 products to continue; Skip always
+// visible. Reuses the scan flow + add sheet. Cabinet name is set automatically
+// ("Symone's Cabinet", editable in Edit profile). Next: Beauty DNA (step 3) slots in here.
+const ONBOARD_GOAL = 3;
 
-  const finish = async () => {
-    setLoading(true);
-    const theme     = CABINET_THEMES.find(t => t.id === selectedTheme);
-    const finalName = cabinetName.trim() || (user?.name ? `${user.name.split(" ")[0]}'s Cabinet` : "My Cabinet");
-    if (user?.id) {
-      // ✅ Self-profile write — stays on profiles (self-only policy allows this)
-      await supabase.from("profiles").update({ onboarding_complete: true, cabinet_name: finalName }).eq("id", user.id);
-      localStorage.setItem("cabinet_theme_" + user.id, selectedTheme);
+function OnboardingScreen({ user, onComplete }) {
+  const [added, setAdded]       = useState([]);        // products added during onboarding
+  const [scan, setScan]         = useState(null);      // { mode, file }
+  const [showSearch, setShowSearch] = useState(false);
+  const [finishing, setFinishing]   = useState(false);
+  const shelfPick = useRef(null), productPick = useRef(null);
+  const ownedIds = new Set(added.map(p => p.id));
+  const first = (user?.name || "").trim().split(" ")[0];
+  const remaining = Math.max(0, ONBOARD_GOAL - added.length);
+
+  const insertOne = async (p) => {
+    if (!p?.id || !user?.id) return "failed";
+    const { error } = await supabase.from("user_products").insert({ user_id: user.id, product_id: p.id, status: "using" });
+    if (!error) return "added";
+    if (error.code === "23505") return "already";
+    console.warn("[onboarding add]", error.message); return "failed";
+  };
+  const addOne = async (p) => {
+    if (ownedIds.has(p.id)) { toast("Already in your cabinet ✓"); return; }
+    const r = await insertOne(p);
+    if (r === "failed") { toastError("Couldn't add — try again"); return; }
+    setAdded(prev => prev.some(x => x.id === p.id) ? prev : [...prev, p]);
+    toast("Added to your cabinet ✓");
+  };
+  const addMany = async (list) => {
+    let n = 0, failed = 0;
+    const fresh = [];
+    for (const p of list || []) {
+      if (ownedIds.has(p.id)) continue;
+      const r = await insertOne(p);
+      if (r === "failed") failed++; else { n++; fresh.push(p); }
     }
-    setLoading(false);
-    onComplete(theme, finalName);
+    setAdded(prev => [...prev, ...fresh.filter(p => !prev.some(x => x.id === p.id))]);
+    if (n) toast(`Added ${n} to your cabinet ✓${failed ? ` · ${failed} couldn't be added` : ""}`);
+    else if (failed) toastError("Couldn't add those — try again");
+  };
+  const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
+
+  const finish = async (skipped) => {
+    setFinishing(true);
+    const cabinetName = first ? `${first}'s Cabinet` : "My Cabinet";
+    if (user?.id) {
+      const { error } = await supabase.from("profiles").update({ onboarding_complete: true, cabinet_name: cabinetName }).eq("id", user.id);
+      if (error) console.warn("[onboarding finish]", error.message);
+    }
+    setFinishing(false);
+    onComplete(CABINET_THEMES[0], cabinetName, { skipped, added: added.length });
   };
 
+  const tile = { height: 56, background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 14, fontSize: 14, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif" };
+  const slots = Math.max(ONBOARD_GOAL, added.length);
+
   return (
-    <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#F7F5F2", animation: "fadeUp 0.4s ease", overflowY: "auto", paddingBottom: "calc(100px + env(safe-area-inset-bottom))" }}>
-      <div style={{ padding: "48px 24px 0", flex: 1 }}>
-        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#C8B8A2", letterSpacing: "0.15em", marginBottom: 10 }}>ALMOST THERE</div>
-        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.15, marginBottom: 8 }}>Make it yours{user?.name ? `, ${user.name.split(" ")[0]}` : ""}</div>
-        <div style={{ fontSize: 14, color: "#AAA", lineHeight: 1.6, marginBottom: 28 }}>Name your cabinet, then pick your style.</div>
-        <div style={{ marginBottom: 32 }}>
-          <div style={{ fontSize: 11, fontFamily: "'DM Mono', monospace", color: "#AAA", letterSpacing: "0.08em", marginBottom: 8 }}>CABINET NAME</div>
-          <input value={cabinetName} onChange={e => setCabinetName(e.target.value)} maxLength={40} style={{ width: "100%", padding: "14px 16px", background: "#FFF", border: "1.5px solid #E5E0D8", borderRadius: 12, fontSize: 15, color: "#1A1A1A", fontFamily: "'Cormorant Garamond', serif" }} onFocus={e => e.target.style.borderColor = "#C8B8A2"} onBlur={e => e.target.style.borderColor = "#E5E0D8"} />
-          <div style={{ fontSize: 11, color: "#CCC", fontFamily: "'DM Mono', monospace", marginTop: 6 }}>This appears on your profile. You can change it anytime.</div>
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 36 }}>
-          {CABINET_THEMES.map(theme => (
-            <button key={theme.id} onClick={() => setSelectedTheme(theme.id)} style={{ background: theme.cabinetBg, border: selectedTheme === theme.id ? "3px solid #1A1A1A" : "2px solid transparent", borderRadius: 18, padding: "16px 14px 14px", cursor: "pointer", position: "relative", overflow: "hidden", transition: "transform 0.2s, border 0.2s", transform: selectedTheme === theme.id ? "scale(1.02)" : "scale(1)", display: "flex", flexDirection: "column", gap: 10 }}>
-              {selectedTheme === theme.id && <div style={{ position: "absolute", top: 10, right: 10, width: 22, height: 22, background: "#FFF", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 12, color: "#1A1A1A", fontWeight: 700 }}>✓</div>}
-              <div style={{ borderRadius: 10, overflow: "hidden", border: `3px solid ${theme.cabinetBorder}` }}>
-                <div style={{ height: 6, background: theme.edgeBg }} />
-                {[0,1].map(row => (
-                  <div key={row}>
-                    <div style={{ height: 40, background: theme.mirrorBg, display: "flex", alignItems: "flex-end", justifyContent: "space-around", padding: "6px 10px 0" }}>
-                      {["💊","💄","🧴"].map((e,i) => <div key={i} style={{ width: 18, height: 26, background: ["#FFB3C8","#D4A0A0","#B8D4E8"][i], borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10 }}>{e}</div>)}
-                    </div>
-                    <div style={{ height: 8, background: theme.shelfBg }} />
-                  </div>
-                ))}
-                <div style={{ height: 6, background: theme.edgeBg }} />
-              </div>
-              <div style={{ fontSize: 13, fontWeight: 600, color: "rgba(255,255,255,0.9)", textAlign: "left" }}>{theme.label}</div>
-            </button>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#FDFAF7", padding: "calc(24px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom))", gap: 18, animation: "fadeUp 0.4s ease" }}>
+      <input ref={shelfPick}   type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("shelf", e)} />
+      <input ref={productPick} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("product", e)} />
+
+      <div>
+        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Let's fill your cabinet</h1>
+        <p style={{ margin: "8px 0 0", fontSize: 15, lineHeight: 1.5, color: "#666" }}>Add {ONBOARD_GOAL} things you actually use. Most people do it in one photo.</p>
+      </div>
+
+      <button onClick={() => shelfPick.current?.click()} style={{ background: "#1A140F", border: "none", borderRadius: 20, padding: "22px 20px", textAlign: "left", display: "flex", alignItems: "center", gap: 16, cursor: "pointer" }}>
+        <span aria-hidden="true" style={{ width: 64, height: 64, borderRadius: 14, background: "#2C1810", display: "flex", flexDirection: "column", justifyContent: "space-around", padding: 8, boxSizing: "border-box", flexShrink: 0 }}>
+          {[["#FFB3C8", "#B8D4E8", "#D4A0A0"], ["#B8D4E8", "#D4A0A0", "#FFB3C8"]].map((row, r) => (
+            <span key={r} style={{ display: "flex", gap: 4, alignItems: "flex-end", borderBottom: "3px solid #A67C52", paddingBottom: 1 }}>
+              {row.map((c, i) => <span key={i} style={{ width: 10, height: [14, 10, 13][(i + r) % 3], borderRadius: 3, background: c }} />)}
+            </span>
           ))}
+        </span>
+        <span style={{ flex: 1 }}>
+          <span style={{ display: "block", fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#FDFAF7" }}>Snap your shelf</span>
+          <span style={{ display: "block", fontSize: 13, color: "#C8B8A2", marginTop: 4, lineHeight: 1.4 }}>Point at your bathroom shelf. We'll find every product.</span>
+        </span>
+      </button>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
+        <button onClick={() => setShowSearch(true)} style={tile}>Search by name</button>
+        <button onClick={() => productPick.current?.click()} style={tile}>Snap one product</button>
+      </div>
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 6 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+          <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676" }}>YOUR CABINET</span>
+          <span aria-live="polite" style={{ fontSize: 13, fontWeight: 600, color: added.length >= ONBOARD_GOAL ? "#4A7C59" : "#1A1A1A" }}>
+            {added.length >= ONBOARD_GOAL ? `✓ ${added.length} added` : `${added.length} of ${ONBOARD_GOAL}`}
+          </span>
+        </div>
+        <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 2 }}>
+          {Array.from({ length: slots }).map((_, i) => added[i]
+            ? <div key={added[i].id} className="pop-in" title={added[i].name}><ProductThumb product={added[i]} width={52} height={52} radius={12} fontSize={20} style={{ border: "1px solid #EDE9E3" }} /></div>
+            : <div key={"slot" + i} aria-hidden="true" style={{ width: 52, height: 52, borderRadius: 12, border: "1.5px dashed #D8D0C4", boxSizing: "border-box", flexShrink: 0 }} />)}
         </div>
       </div>
-      <div style={{ padding: "0 24px 48px" }}>
-        <AuthBtn label="Open my cabinet ✦" onClick={finish} loading={loading} />
+
+      <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
+        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => finish(false)} loading={finishing && !!added.length} disabled={remaining > 0} />
+        <button onClick={() => finish(true)} disabled={finishing} style={{ height: 44, border: "none", background: "none", color: "#767676", fontSize: 14, width: "100%" }}>Skip for now</button>
       </div>
+
+      {scan && <ScanFlow mode={scan.mode} file={scan.file} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { setScan(null); addMany(list); }} />}
+      {showSearch && <AddProductModal onClose={() => setShowSearch(false)} onAdd={addOne} onBulkAdd={addMany} ownedIds={ownedIds} />}
     </div>
   );
 }
