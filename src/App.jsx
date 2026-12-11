@@ -1078,7 +1078,7 @@ const DNA_PILL_STYLES = {
   skinConcern:  { bg: "#FDF2F0", border: "#F5C6C0", color: "#C0392B" },
 };
 
-function BeautyDNA({ skinType, skinConcerns = [], hairType }) {
+function BeautyDNA({ skinType, skinConcerns = [], hairType, concernsPrivate = false }) {
   const hasDNA = skinType || hairType || skinConcerns.length > 0;
   if (!hasDNA) return null;
   const s = DNA_PILL_STYLES;
@@ -1088,7 +1088,7 @@ function BeautyDNA({ skinType, skinConcerns = [], hairType }) {
       <PillScrollRow fadeColor="#F5F1EC">
         {skinType && <span style={{ ...dnaPill(s.skinType) }}>✦ {skinType}</span>}
         {hairType && <span style={{ ...dnaPill(s.hairType) }}>◉ {hairType}</span>}
-        {skinConcerns.map((c, i) => <span key={i} style={{ ...dnaPill(s.skinConcern) }}>◈ {c}</span>)}
+        {skinConcerns.map((c, i) => <span key={i} title={concernsPrivate ? "Only you see this" : undefined} style={{ ...dnaPill(s.skinConcern), opacity: concernsPrivate ? 0.7 : 1 }}>{concernsPrivate ? "🔒" : "◈"} {c}</span>)}
       </PillScrollRow>
     </div>
   );
@@ -1111,6 +1111,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
   const [skinType,      setSkinType]      = useState(user?.skinType || "");
   const [hairType,      setHairType]      = useState(user?.hairType || "");
   const [skinConcerns,  setSkinConcerns]  = useState(user?.skinConcerns || []);
+  const [concernsPublic, setConcernsPublic] = useState(!!user?.concernsPublic);
   const [avatarUrl,     setAvatarUrl]     = useState(user?.avatarUrl || null);
   const [uploading,     setUploading]     = useState(false);
   const [saving,        setSaving]        = useState(false);
@@ -1156,6 +1157,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
         cabinet_name:  finalCabinetName,
         skin_type:     skinType || null,
         skin_concerns: skinConcerns,
+        concerns_public: concernsPublic,
         hair_type:     hairType || null,
         avatar_url:    avatarUrl,
       }).eq("id", user.id);
@@ -1169,7 +1171,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
 
       // ✅ Self-profile read — stays on profiles (self-only policy allows this)
       const { data: fresh } = await supabase.from("profiles")
-        .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, hair_type, cabinet_name, role")
+        .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role")
         .eq("id", user.id)
         .maybeSingle();
 
@@ -1182,6 +1184,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
         bio:          fresh?.bio           || null,
         skinType:     fresh?.skin_type     || null,
         skinConcerns: fresh?.skin_concerns || [],
+        concernsPublic: !!fresh?.concerns_public,
         hairType:     fresh?.hair_type     || null,
         avatarUrl:    fresh?.avatar_url    || avatarUrl,
       });
@@ -1248,6 +1251,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
               return <button key={c} onClick={() => toggleConcern(c)} style={{ padding: "5px 12px", borderRadius: 20, fontSize: 10, fontFamily: "'DM Mono', monospace", border: "1.5px solid", background: active ? "#1A1A1A" : "transparent", color: active ? "#FFF" : "#888", borderColor: active ? "#1A1A1A" : "#E5E0D8", cursor: "pointer", transition: "all 0.15s" }}>{c}</button>;
             })}
           </div>
+          <div style={{ marginTop: 6 }}><PrivacySwitch checked={concernsPublic} onChange={setConcernsPublic} label={concernsPublic ? "Concerns shown on your profile" : "Concerns private: only you see them"} /></div>
         </div>
         <div>
           {fieldLabel("Hair type")}
@@ -1338,7 +1342,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
           <div><div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{user.followingCount || 0}</div><div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>following</div></div>
         </div>
 
-        <BeautyDNA skinType={user?.skinType} skinConcerns={user?.skinConcerns} hairType={user?.hairType} />
+        <BeautyDNA skinType={user?.skinType} skinConcerns={user?.skinConcerns} hairType={user?.hairType} concernsPrivate={!user?.concernsPublic} />
 
         {isBeta && (
           <div style={{ marginBottom: 12 }}>
@@ -2814,7 +2818,7 @@ function SignInScreen({ onBack, onSuccess, onForgot }) {
         setLoading(false); return;
       }
       // ✅ Self-profile read — stays on profiles (self-only policy allows this)
-      const { data: profile } = await supabase.from("profiles").select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, hair_type, cabinet_name, role, follower_count, following_count")
+      const { data: profile } = await supabase.from("profiles").select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role, follower_count, following_count")
         .eq("id", data.user.id)
         .maybeSingle();
       const savedThemeId = localStorage.getItem("cabinet_theme_" + data.user.id);
@@ -2828,6 +2832,7 @@ function SignInScreen({ onBack, onSuccess, onForgot }) {
         bio: profile?.bio || null,
         skinType: profile?.skin_type || null,
         skinConcerns: profile?.skin_concerns || [],
+        concernsPublic: !!profile?.concerns_public,
         hairType: profile?.hair_type || null,
         cabinetName: profile?.cabinet_name || null,
         followerCount: profile?.follower_count || 0,
@@ -2965,6 +2970,7 @@ function VerifyEmailScreen({ user, onVerified }) {
 const ONBOARD_GOAL = 3;
 
 function OnboardingScreen({ user, onComplete }) {
+  const [phase, setPhase]       = useState("build");   // build → dna (step 3) → done
   const [added, setAdded]       = useState([]);        // products added during onboarding
   const [scan, setScan]         = useState(null);      // { mode, file }
   const [showSearch, setShowSearch] = useState(false);
@@ -3017,6 +3023,8 @@ function OnboardingScreen({ user, onComplete }) {
   const tile = { height: 56, background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 14, fontSize: 14, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif" };
   const slots = Math.max(ONBOARD_GOAL, added.length);
 
+  if (phase === "dna") return <BeautyDNAStep user={user} onDone={() => finish(false)} finishing={finishing} />;
+
   return (
     <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#FDFAF7", padding: "calc(24px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom))", gap: 18, animation: "fadeUp 0.4s ease" }}>
       <input ref={shelfPick}   type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("shelf", e)} />
@@ -3061,12 +3069,91 @@ function OnboardingScreen({ user, onComplete }) {
       </div>
 
       <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
-        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => finish(false)} loading={finishing && !!added.length} disabled={remaining > 0} />
-        <button onClick={() => finish(true)} disabled={finishing} style={{ height: 44, border: "none", background: "none", color: "#767676", fontSize: 14, width: "100%" }}>Skip for now</button>
+        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => setPhase("dna")} disabled={remaining > 0} />
+        <button onClick={() => setPhase("dna")} style={{ height: 44, border: "none", background: "none", color: "#767676", fontSize: 14, width: "100%" }}>Skip for now</button>
       </div>
 
       {scan && <ScanFlow mode={scan.mode} file={scan.file} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { setScan(null); addMany(list); }} />}
       {showSearch && <AddProductModal onClose={() => setShowSearch(false)} onAdd={addOne} onBulkAdd={addMany} ownedIds={ownedIds} />}
+    </div>
+  );
+}
+
+// ─── ONBOARDING STEP 3: BEAUTY DNA (2026-12-11) ───────────────────────────────
+// Taps only. Skin type + hair type show on the profile; concerns are PRIVATE by default
+// (profiles.concerns_public = false → profiles_public hides them from everyone else).
+function DNAPills({ options, selected, onToggle }) {
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+      {options.map(o => {
+        const on = selected.includes(o);
+        return <button key={o} onClick={() => onToggle(o)} aria-pressed={on} style={{ minHeight: 40, padding: "0 14px", borderRadius: 20, fontSize: 13, fontFamily: "'Jost', sans-serif", background: on ? "#1A140F" : "#FFF", color: on ? "#FDFAF7" : "#444", border: `1.5px solid ${on ? "#1A140F" : "#E5E0D8"}`, transition: "all 0.15s", cursor: "pointer" }}>{o}</button>;
+      })}
+    </div>
+  );
+}
+function PrivacySwitch({ checked, onChange, label }) {
+  return (
+    <label style={{ display: "flex", alignItems: "center", gap: 12, cursor: "pointer", minHeight: 44 }}>
+      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} style={{ position: "absolute", opacity: 0, width: 1, height: 1 }} />
+      <span aria-hidden="true" style={{ width: 42, height: 26, borderRadius: 13, background: checked ? "#4A7C59" : "#D8D2CA", position: "relative", flexShrink: 0, transition: "background 0.2s" }}>
+        <span style={{ position: "absolute", top: 3, left: checked ? 19 : 3, width: 20, height: 20, borderRadius: "50%", background: "#FFF", boxShadow: "0 1px 3px rgba(0,0,0,0.2)", transition: "left 0.2s" }} />
+      </span>
+      <span style={{ fontSize: 13, color: "#555", lineHeight: 1.4 }}>{label}</span>
+    </label>
+  );
+}
+const SectionHead = ({ title, hint }) => (
+  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
+    <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676" }}>{title}</span>
+    <span style={{ fontSize: 11, color: "#8B6F47" }}>{hint}</span>
+  </div>
+);
+
+function BeautyDNAStep({ user, onDone, finishing }) {
+  const [skinType, setSkinType] = useState("");
+  const [concerns, setConcerns] = useState([]);
+  const [hairType, setHairType] = useState("");
+  const [showConcerns, setShowConcerns] = useState(false);
+  const [saving, setSaving]     = useState(false);
+  const picked = skinType || hairType || concerns.length;
+
+  const toggleConcern = (c) => setConcerns(prev => prev.includes(c) ? prev.filter(x => x !== c) : prev.length < 3 ? [...prev, c] : prev);
+  const save = async () => {
+    if (!picked) { onDone(); return; }
+    setSaving(true);
+    const { error } = await supabase.from("profiles").update({ skin_type: skinType || null, skin_concerns: concerns, hair_type: hairType || null, concerns_public: showConcerns }).eq("id", user?.id);
+    setSaving(false);
+    if (error) { console.warn("[beauty dna]", error.message); toastError("Couldn't save — try again"); return; }
+    onDone();
+  };
+
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#FDFAF7", padding: "calc(24px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom))", gap: 22, animation: "fadeUp 0.4s ease" }}>
+      <div>
+        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Your beauty DNA</h1>
+        <p style={{ margin: "8px 0 0", fontSize: 15, lineHeight: 1.5, color: "#666" }}>So we can show you cabinets from people with skin and hair like yours.</p>
+      </div>
+      <div>
+        <SectionHead title="SKIN TYPE" hint="pick one" />
+        <DNAPills options={SKIN_TYPES} selected={[skinType]} onToggle={o => setSkinType(v => v === o ? "" : o)} />
+      </div>
+      <div>
+        <SectionHead title="SKIN CONCERNS" hint={`up to 3${concerns.length ? ` · ${concerns.length} picked` : ""}`} />
+        <DNAPills options={SKIN_CONCERN_OPTIONS} selected={concerns} onToggle={toggleConcern} />
+        <div style={{ marginTop: 10, background: "#F7F4F0", borderRadius: 14, padding: "6px 14px" }}>
+          <PrivacySwitch checked={showConcerns} onChange={setShowConcerns} label={showConcerns ? "Shown on your profile" : "Private: only used to find cabinets like yours"} />
+        </div>
+      </div>
+      <div>
+        <SectionHead title="HAIR TYPE" hint="pick one" />
+        <DNAPills options={HAIR_TYPES} selected={[hairType]} onToggle={o => setHairType(v => v === o ? "" : o)} />
+      </div>
+      <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
+        <div style={{ fontSize: 12, color: "#767676", textAlign: "center", marginBottom: 6 }}>Skin and hair type show on your profile. Change anything in Edit profile.</div>
+        <AuthBtn label="Continue" onClick={save} loading={saving || finishing} />
+        <button onClick={onDone} disabled={saving || finishing} style={{ height: 44, border: "none", background: "none", color: "#767676", fontSize: 14, width: "100%" }}>Skip</button>
+      </div>
     </div>
   );
 }
@@ -3173,7 +3260,7 @@ function AuthGate({ onAuthenticated }) {
 
         // ✅ Self-profile read — stays on profiles (self-only policy allows this)
         const { data: profile, error } = await supabase.from("profiles")
-          .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, hair_type, cabinet_name, role")
+          .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role")
           .eq("id", session.user.id)
           .maybeSingle();
 
@@ -3193,6 +3280,7 @@ function AuthGate({ onAuthenticated }) {
           bio:          profile?.bio || null,
           skinType:     profile?.skin_type || null,
           skinConcerns: profile?.skin_concerns || [],
+          concernsPublic: !!profile?.concerns_public,
           hairType:     profile?.hair_type || null,
           cabinetName:  profile?.cabinet_name || null,
           cabinetTheme: savedTheme,
