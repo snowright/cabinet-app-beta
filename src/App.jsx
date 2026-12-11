@@ -2477,6 +2477,129 @@ function CabinetIcon({ active }) {
   return <svg width="20" height="20" viewBox="0 0 20 20" fill="none"><rect x="3" y="2.5" width="14" height="15" rx="2" stroke={active ? "#1A1A1A" : "#C8C0B8"} strokeWidth="1.6"/><path d="M3 7h14M3 12h14" stroke={active ? "#1A1A1A" : "#C8C0B8"} strokeWidth="1.6"/><circle cx="10" cy="9.5" r="1" fill={active ? "#1A1A1A" : "#C8C0B8"} /></svg>;
 }
 
+// ─── ONBOARDING STEP 1: ADD TO HOME SCREEN, BEFORE SIGNUP (2026-12-11) ──────
+// The Home Screen app keeps its own storage on iPhone, so we ask BEFORE signup:
+// people add the app, open it, and sign up inside it. No second sign-in, and the
+// notification ask (later step) always lands inside the app.
+const isStandalone = () => { try { return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true; } catch { return false; } };
+function browserKind() {
+  const ua = navigator.userAgent || "";
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  if (/Instagram|FBAN|FBAV|TikTok|musical_ly|Bytedance|Snapchat|LinkedInApp/i.test(ua)) return "inapp";   // can't add to Home Screen → open in a browser first
+  if (ios) return /CriOS|FxiOS|EdgiOS|OPiOS|GSA\//.test(ua) ? "ios-other" : "ios-safari";              // Chrome/Firefox/Edge on iPhone can add it too (iOS 16.4+)
+  if (/Android/.test(ua)) return "android";
+  return "desktop";
+}
+// Android/Chrome: hold the browser's install prompt so our own button can open it
+let deferredInstall = null;
+if (typeof window !== "undefined") window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); deferredInstall = e; });
+
+// Invite = the ?u=handle on a share link. Saved in this browser, and carried into the
+// Home Screen app by the manifest (index.html links /api/manifest?u=…, whose start_url keeps it).
+const INVITE_KEY = "cabinet_invite";
+function readInvite() {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const u = (q.get("u") || "").toLowerCase().replace(/[^a-z0-9_]/g, "");
+    if (u) return { u, p: q.get("p") || null };
+    return JSON.parse(localStorage.getItem(INVITE_KEY) || "null");
+  } catch { return null; }
+}
+
+function InstallScreen({ kind, onContinue, onSignIn }) {
+  const invite = readInvite();
+  const [inviter, setInviter]     = useState(null);
+  const [canPrompt, setCanPrompt] = useState(!!deferredInstall);
+
+  useEffect(() => {
+    if (invite?.u) supabase.from("profiles_public").select("display_name, username, avatar_url").eq("username", invite.u).maybeSingle()
+      .then(({ data }) => { if (data) setInviter(data); });
+    const onPrompt = () => setCanPrompt(true);
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    return () => window.removeEventListener("beforeinstallprompt", onPrompt);
+  }, []);
+
+  const install = async () => {
+    if (!deferredInstall) return;
+    deferredInstall.prompt();
+    const { outcome } = await deferredInstall.userChoice.catch(() => ({ outcome: "dismissed" }));
+    deferredInstall = null; setCanPrompt(false);
+    if (outcome === "accepted") { toast("cabinet. is on your Home Screen ✓"); onContinue(); }
+  };
+  const notNow = () => { try { sessionStorage.setItem("cabinet_install_skip", "1"); } catch {} onContinue(); };
+
+  const first = (inviter?.display_name || inviter?.username || "").split(" ")[0];
+  const STEPS = {
+    "ios-safari": [<>Tap <b>Share</b> in Safari's toolbar <span style={{ color: "#888" }}>(on newer iPhones, tap <b>•••</b> first)</span></>, <>Scroll down and tap <b>Add to Home Screen</b></>, <>Tap <b>Add</b>, then open cabinet. from your Home Screen</>],
+    "ios-other":  [<>Tap <b>Share</b> <span style={{ color: "#888" }}>(the square with an arrow, next to the address bar)</span></>, <>Scroll down and tap <b>Add to Home Screen</b></>, <>Tap <b>Add</b>, then open cabinet. from your Home Screen</>],
+    "android":    [<>Tap <b>⋮</b> in the top corner</>, <>Tap <b>Add to Home screen</b> (or <b>Install app</b>)</>, <>Open cabinet. from your Home Screen</>],
+    "inapp":      [<>Tap <b>•••</b> in the top corner</>, <>Tap <b>Open in browser</b> (or <b>Open in Safari</b>)</>, <>Add cabinet. to your Home Screen from there</>],
+  };
+  const steps = STEPS[kind] || STEPS["ios-safari"];
+
+  return (
+    <div style={{ position: "relative", flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#FDFAF7", padding: "calc(28px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom))", gap: 20, animation: "fadeUp 0.4s ease" }}>
+      <style>{`@keyframes nudgeDown { 0%,100% { transform: translateY(0); } 50% { transform: translateY(6px); } } @keyframes nudgeUp { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }`}</style>
+      {kind === "ios-other" && <span aria-hidden="true" style={{ position: "absolute", top: "calc(6px + env(safe-area-inset-top))", right: 22, fontSize: 22, color: "#8B6F47", animation: "nudgeUp 1.4s ease-in-out infinite" }}>↑</span>}
+      <div style={{ display: "flex", justifyContent: "center", marginTop: 8 }}>
+        <div className="pop-in" style={{ width: 76, height: 76, borderRadius: 18, background: "#1A140F", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 8px 24px rgba(26,20,15,0.25)" }}>
+          <span style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#FDFAF7" }}>c<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></span>
+        </div>
+      </div>
+      <div>
+        {inviter && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, justifyContent: "center", marginBottom: 14 }}>
+            <Avatar avatarUrl={inviter.avatar_url} initials={(first || "C").slice(0, 2).toUpperCase()} size={28} />
+            <span style={{ fontSize: 13, color: "#555" }}><b style={{ fontWeight: 600, color: "#1A1A1A" }}>{first}</b> invited you to cabinet.</span>
+          </div>
+        )}
+        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A", textAlign: "center" }}>{kind === "inapp" ? "Open cabinet. in your browser" : "Put cabinet. on your Home Screen"}</h1>
+        <p style={{ margin: "10px 0 0", fontSize: 15, lineHeight: 1.5, color: "#666", textAlign: "center" }}>{kind === "inapp"
+          ? "This in-app browser can't add cabinet. to your Home Screen. Open it in your phone's browser first."
+          : "It opens like an app. You'll set up your cabinet there, and it's how you'll hear when friends react to it."}</p>
+      </div>
+
+      {kind === "android" && canPrompt ? (
+        <button onClick={install} style={{ height: 54, background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 14, fontSize: 15, fontWeight: 600 }}>Add to Home Screen</button>
+      ) : (
+        <ol style={{ listStyle: "none", margin: 0, padding: 18, display: "flex", flexDirection: "column", gap: 14, background: "#F7F4F0", borderRadius: 18 }}>
+          {steps.map((t, i) => (
+            <li key={i} style={{ display: "flex", gap: 14, alignItems: "center" }}>
+              <span aria-hidden="true" style={{ width: 30, height: 30, borderRadius: "50%", background: "#1A140F", color: "#FDFAF7", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{i + 1}</span>
+              <span style={{ fontSize: 15, lineHeight: 1.4, color: "#1A1A1A" }}>{t}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+
+      <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", alignItems: "center", gap: 4 }}>
+        <button onClick={notNow} style={{ height: 44, width: "100%", background: "none", border: "none", color: "#767676", fontSize: 14 }}>Not now, continue in the browser</button>
+        <button onClick={onSignIn} style={{ height: 44, background: "none", border: "none", color: "#8B6F47", fontSize: 13 }}>Already have an account? Sign in</button>
+        {kind === "ios-safari" && <span aria-hidden="true" style={{ fontSize: 22, color: "#8B6F47", animation: "nudgeDown 1.4s ease-in-out infinite", marginTop: 4 }}>↓</span>}
+      </div>
+    </div>
+  );
+}
+
+// After the email code: the session exists now, so make sure the handle and name
+// landed (the trigger saves them at signup; this covers a taken handle or an old link).
+async function ensureProfileBasics(pending) {
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    const { data: prof } = await supabase.from("profiles").select("username, display_name").eq("id", user.id).maybeSingle();
+    const patch = {};
+    const handle = (pending?.handle || "").replace(/^@/, "");
+    if (!prof?.username && handle) patch.username = handle;
+    if (!prof?.display_name && pending?.name) patch.display_name = pending.name;
+    if (Object.keys(patch).length) {
+      const { error } = await supabase.from("profiles").update(patch).eq("id", user.id);
+      if (error) toastError(error.code === "23505" ? `@${handle} was just taken. Pick a new handle in Edit profile.` : "Couldn't save your handle. Set it in Edit profile.");
+    }
+    localStorage.removeItem(INVITE_KEY);   // saved on the profile as invited_by now
+  } catch (e) { console.warn("[ensureProfileBasics]", e); }
+}
+
 // ─── AUTH COMPONENTS ─────────────────────────────────────────────────────────
 function AuthInput({ label, type = "text", value, onChange, placeholder, error, autoFocus }) {
   const [focused, setFocused] = useState(false);
@@ -2558,19 +2681,10 @@ function SignUpScreen({ onBack, onSuccess }) {
       if (Object.keys(e).length) { setErrors(e); return; }
       setLoading(true);
       try {
-        const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name, display_name: name } } });
+        // Handle + inviter travel in the signup metadata; the handle_new_user DB trigger saves
+        // them. (A direct profiles update here always failed: no session until the email code.)
+        const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name, display_name: name, username: handle, invited_by: readInvite()?.u || null } } });
         if (error) { setErrors({ name: error.message.includes("already registered") ? "This email is already registered. Try signing in." : error.message }); setLoading(false); return; }
-        if (data.user) {
-          const userId = data.user.id;
-          let attempts = 0;
-          while (attempts < 10) {
-            const { data: existing } = await supabase.from("profiles").select("id").eq("id", userId).single();
-            if (existing) break;
-            await new Promise(r => setTimeout(r, 300));
-            attempts++;
-          }
-          await supabase.from("profiles").update({ display_name: name, username: handle }).eq("id", userId);
-        }
         setLoading(false);
         onSuccess({ email, name, handle: "@" + handle, id: data.user?.id });
       } catch (err) {
@@ -2915,7 +3029,12 @@ function ResetPasswordScreen({ onDone }) {
 }
 
 function AuthGate({ onAuthenticated }) {
-  const [screen, setScreen]         = useState("splash");
+  const [screen, setScreen]         = useState(() => {
+    if (isStandalone()) return "splash";
+    let skipped = false; try { skipped = sessionStorage.getItem("cabinet_install_skip") === "1"; } catch {}
+    const kind = browserKind();
+    return !skipped && kind !== "desktop" ? "install" : "splash";
+  });
   const [pendingUser, setPendingUser] = useState(null);
   const [checking, setChecking]     = useState(true);
 
@@ -2990,11 +3109,12 @@ function AuthGate({ onAuthenticated }) {
     </div>
   );
 
+  if (screen === "install")      return <InstallScreen kind={browserKind()} onContinue={() => setScreen("splash")} onSignIn={() => setScreen("signin")} />;
   if (screen === "splash")       return <SplashScreen onSignIn={() => setScreen("signin")} onSignUp={() => setScreen("signup")} />;
   if (screen === "signin")       return <SignInScreen onBack={() => setScreen("splash")} onForgot={() => setScreen("forgot")} onSuccess={user => onAuthenticated(user)} />;
   if (screen === "signup")       return <SignUpScreen onBack={() => setScreen("splash")} onSuccess={user => { setPendingUser(user); setScreen("verify"); }} />;
   if (screen === "forgot")       return <ForgotPasswordScreen onBack={() => setScreen("signin")} />;
-  if (screen === "verify")       return <VerifyEmailScreen user={pendingUser} onVerified={() => setScreen("onboarding")} />;
+  if (screen === "verify")       return <VerifyEmailScreen user={pendingUser} onVerified={async () => { await ensureProfileBasics(pendingUser); setScreen("onboarding"); }} />;
   if (screen === "resetPassword") return <ResetPasswordScreen onDone={() => setScreen("signin")} />;
   if (screen === "onboarding") return <OnboardingScreen user={pendingUser} onComplete={(theme, cabinetName) => onAuthenticated({ ...pendingUser, cabinetTheme: theme, cabinetName })} />;
   return null;
@@ -3034,6 +3154,7 @@ export default function App() {
     const u = params.get("u");
     if (u) {
       try { sessionStorage.setItem("cabinet_pending_link", JSON.stringify({ u, p: params.get("p") })); } catch {}
+      try { localStorage.setItem(INVITE_KEY, JSON.stringify({ u: u.toLowerCase().replace(/[^a-z0-9_]/g, ""), p: params.get("p") || null })); } catch {}
       window.history.replaceState(null, "", window.location.pathname);
     }
   }, []);
