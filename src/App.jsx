@@ -241,7 +241,7 @@ function ToastHost() {
   if (!t) return null;
   // Sits just above the bottom nav (or just above the keyboard while typing); above sheets too
   return createPortal(
-    <div key={t.id} role="status" aria-live="polite" style={{ position: "fixed", left: "50%", transform: "translateX(-50%)", zIndex: 10001,
+    <div key={t.id} role="status" aria-live="polite" style={{ position: "fixed", left: "50%", transform: "translateX(-50%)", zIndex: 10001, pointerEvents: "none",
       top: `calc(var(--vvtop, 0px) + var(--vvh, 100dvh) - ${keyboardOpen ? 64 : 136}px - ${keyboardOpen ? "0px" : "env(safe-area-inset-bottom)"})`,
       maxWidth: 440, width: "calc(100% - 32px)", background: t.error ? "#8B2E2E" : "#1A140F", borderRadius: 14, padding: "12px 16px",
       display: "flex", alignItems: "center", gap: 10, animation: "fadeUp 0.22s ease", boxShadow: "0 8px 24px rgba(0,0,0,0.25)" }}>
@@ -249,7 +249,7 @@ function ToastHost() {
         ? <span style={{ color: "#FFB4A8", fontSize: 14 }}>!</span>
         : <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="7" stroke="#7EC8A0" strokeWidth="1.2"/><path d="M5 8L7 10L11 6" stroke="#7EC8A0" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
       <span style={{ flex: 1, fontSize: 13, color: "#FDFAF7", lineHeight: 1.4 }}>{t.message}</span>
-      {t.action && <button onClick={() => { t.action.onClick?.(); setT(null); }} style={{ background: "none", border: "none", color: "#C8B8A2", fontSize: 12, fontFamily: "'DM Mono', monospace", cursor: "pointer", padding: "2px 4px", flexShrink: 0 }}>{t.action.label}</button>}
+      {t.action && <button onClick={() => { t.action.onClick?.(); setT(null); }} style={{ pointerEvents: "auto", background: "none", border: "none", color: "#C8B8A2", fontSize: 12, fontFamily: "'DM Mono', monospace", cursor: "pointer", padding: "2px 4px", flexShrink: 0 }}>{t.action.label}</button>}
     </div>,
     document.body
   );
@@ -2968,9 +2968,39 @@ function VerifyEmailScreen({ user, onVerified }) {
 // visible. Reuses the scan flow + add sheet. Cabinet name is set automatically
 // ("Symone's Cabinet", editable in Edit profile). Next: Beauty DNA (step 3) slots in here.
 const ONBOARD_GOAL = 3;
+const ONBOARD_STEPS = ["build", "dna"];   // step 4 (cabinets like yours) gets added here
+
+// App-style frame for every onboarding screen (2026-12-11): fixed header with Back, progress
+// and Skip; a body sized to fit the screen (it only scrolls on very small phones); and a
+// sticky footer, so Continue is always in the same place and never scrolls away.
+function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, footer, children }) {
+  const idx = ONBOARD_STEPS.indexOf(step), total = ONBOARD_STEPS.length;
+  const navBtn = { minWidth: 44, height: 44, border: "none", background: "none", fontSize: 14, color: "#767676", fontFamily: "'Jost', sans-serif", padding: "0 4px", cursor: "pointer" };
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#FDFAF7" }}>
+      <div style={{ flexShrink: 0, padding: "calc(8px + env(safe-area-inset-top)) 12px 4px", display: "flex", alignItems: "center", gap: 10 }}>
+        {onBack
+          ? <button onClick={onBack} disabled={busy} aria-label="Back" style={{ ...navBtn, width: 44, borderRadius: "50%", background: "#F0EDE8", color: "#555", fontSize: 18, padding: 0 }}>←</button>
+          : <span style={{ width: 44, flexShrink: 0 }} />}
+        <div role="progressbar" aria-label={`Step ${idx + 1} of ${total}`} aria-valuenow={idx + 1} aria-valuemin={1} aria-valuemax={total} style={{ flex: 1, display: "flex", gap: 4 }}>
+          {ONBOARD_STEPS.map((_, i) => <span key={i} style={{ flex: 1, height: 3, borderRadius: 2, background: i <= idx ? "#1A1A1A" : "#E5E0D8", transition: "background 0.3s" }} />)}
+        </div>
+        {onSkip ? <button onClick={onSkip} disabled={busy} style={navBtn}>{skipLabel}</button> : <span style={{ width: 44, flexShrink: 0 }} />}
+      </div>
+      <div key={step} className="onboard-body" style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "10px 24px 12px", display: "flex", flexDirection: "column", gap: 16, animation: "fadeUp 0.3s ease" }}>
+        <style>{`@media (max-height: 700px) { .onboard-body { gap: 10px !important; padding-top: 4px !important; } .onboard-body h1 { font-size: 26px !important; } }`}</style>
+        {children}
+      </div>
+      <div style={{ flexShrink: 0, padding: "10px 24px calc(12px + env(safe-area-inset-bottom))", borderTop: "0.5px solid #EDE9E3", background: "#FDFAF7" }}>
+        {footer}
+      </div>
+    </div>
+  );
+}
 
 function OnboardingScreen({ user, onComplete }) {
   const [phase, setPhase]       = useState("build");   // build → dna (step 3) → done
+  const [dna, setDna]           = useState({ skinType: "", concerns: [], hairType: "", showConcerns: false });
   const [added, setAdded]       = useState([]);        // products added during onboarding
   const [scan, setScan]         = useState(null);      // { mode, file }
   const [showSearch, setShowSearch] = useState(false);
@@ -2992,8 +3022,7 @@ function OnboardingScreen({ user, onComplete }) {
     if (ownedIds.has(p.id)) { toast("Already in your cabinet ✓"); return; }
     const r = await insertOne(p);
     if (r === "failed") { toastError("Couldn't add — try again"); return; }
-    setAdded(prev => prev.some(x => x.id === p.id) ? prev : [...prev, p]);
-    toast("Added to your cabinet ✓");
+    setAdded(prev => prev.some(x => x.id === p.id) ? prev : [...prev, p]);   // the row popping in is the confirmation (no toast covering Continue)
   };
   const addMany = async (list) => {
     let n = 0, failed = 0;
@@ -3004,8 +3033,7 @@ function OnboardingScreen({ user, onComplete }) {
       if (r === "failed") failed++; else { n++; fresh.push(p); }
     }
     setAdded(prev => [...prev, ...fresh.filter(p => !prev.some(x => x.id === p.id))]);
-    if (n) toast(`Added ${n} to your cabinet ✓${failed ? ` · ${failed} couldn't be added` : ""}`);
-    else if (failed) toastError("Couldn't add those — try again");
+    if (failed) toastError(n ? `${failed} couldn't be added — try again` : "Couldn't add those — try again");
   };
   const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
 
@@ -3023,19 +3051,20 @@ function OnboardingScreen({ user, onComplete }) {
   const tile = { height: 56, background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 14, fontSize: 14, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif" };
   const slots = Math.max(ONBOARD_GOAL, added.length);
 
-  if (phase === "dna") return <BeautyDNAStep user={user} onDone={() => finish(false)} finishing={finishing} />;
+  if (phase === "dna") return <BeautyDNAStep user={user} value={dna} onChange={setDna} onBack={() => setPhase("build")} onDone={() => finish(false)} finishing={finishing} />;
 
   return (
-    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#FDFAF7", padding: "calc(24px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom))", gap: 18, animation: "fadeUp 0.4s ease" }}>
+    <OnboardShell step="build" onSkip={() => setPhase("dna")} skipLabel="Skip"
+      footer={<AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => setPhase("dna")} disabled={remaining > 0} />}>
       <input ref={shelfPick}   type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("shelf", e)} />
       <input ref={productPick} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("product", e)} />
 
       <div>
-        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Let's fill your cabinet</h1>
-        <p style={{ margin: "8px 0 0", fontSize: 15, lineHeight: 1.5, color: "#666" }}>Add {ONBOARD_GOAL} things you actually use. Most people do it in one photo.</p>
+        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Let's fill your cabinet</h1>
+        <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.45, color: "#666" }}>Add {ONBOARD_GOAL} things you actually use. Most people do it in one photo.</p>
       </div>
 
-      <button onClick={() => shelfPick.current?.click()} style={{ background: "#1A140F", border: "none", borderRadius: 20, padding: "22px 20px", textAlign: "left", display: "flex", alignItems: "center", gap: 16, cursor: "pointer" }}>
+      <button onClick={() => shelfPick.current?.click()} style={{ background: "#1A140F", border: "none", borderRadius: 20, padding: "18px 18px", textAlign: "left", display: "flex", alignItems: "center", gap: 16, cursor: "pointer", flexShrink: 0 }}>
         <span aria-hidden="true" style={{ width: 64, height: 64, borderRadius: 14, background: "#2C1810", display: "flex", flexDirection: "column", justifyContent: "space-around", padding: 8, boxSizing: "border-box", flexShrink: 0 }}>
           {[["#FFB3C8", "#B8D4E8", "#D4A0A0"], ["#B8D4E8", "#D4A0A0", "#FFB3C8"]].map((row, r) => (
             <span key={r} style={{ display: "flex", gap: 4, alignItems: "flex-end", borderBottom: "3px solid #A67C52", paddingBottom: 1 }}>
@@ -3068,14 +3097,9 @@ function OnboardingScreen({ user, onComplete }) {
         </div>
       </div>
 
-      <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
-        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => setPhase("dna")} disabled={remaining > 0} />
-        <button onClick={() => setPhase("dna")} style={{ height: 44, border: "none", background: "none", color: "#767676", fontSize: 14, width: "100%" }}>Skip for now</button>
-      </div>
-
       {scan && <ScanFlow mode={scan.mode} file={scan.file} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { setScan(null); addMany(list); }} />}
       {showSearch && <AddProductModal onClose={() => setShowSearch(false)} onAdd={addOne} onBulkAdd={addMany} ownedIds={ownedIds} />}
-    </div>
+    </OnboardShell>
   );
 }
 
@@ -3084,10 +3108,10 @@ function OnboardingScreen({ user, onComplete }) {
 // (profiles.concerns_public = false → profiles_public hides them from everyone else).
 function DNAPills({ options, selected, onToggle }) {
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
       {options.map(o => {
         const on = selected.includes(o);
-        return <button key={o} onClick={() => onToggle(o)} aria-pressed={on} style={{ minHeight: 40, padding: "0 14px", borderRadius: 20, fontSize: 13, fontFamily: "'Jost', sans-serif", background: on ? "#1A140F" : "#FFF", color: on ? "#FDFAF7" : "#444", border: `1.5px solid ${on ? "#1A140F" : "#E5E0D8"}`, transition: "all 0.15s", cursor: "pointer" }}>{o}</button>;
+        return <button key={o} onClick={() => onToggle(o)} aria-pressed={on} style={{ minHeight: 34, padding: "0 12px", borderRadius: 17, fontSize: 13, fontFamily: "'Jost', sans-serif", background: on ? "#1A140F" : "#FFF", color: on ? "#FDFAF7" : "#444", border: `1.5px solid ${on ? "#1A140F" : "#E5E0D8"}`, transition: "all 0.15s", cursor: "pointer" }}>{o}</button>;
       })}
     </div>
   );
@@ -3104,21 +3128,21 @@ function PrivacySwitch({ checked, onChange, label }) {
   );
 }
 const SectionHead = ({ title, hint }) => (
-  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
+  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
     <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676" }}>{title}</span>
     <span style={{ fontSize: 11, color: "#8B6F47" }}>{hint}</span>
   </div>
 );
 
-function BeautyDNAStep({ user, onDone, finishing }) {
-  const [skinType, setSkinType] = useState("");
-  const [concerns, setConcerns] = useState([]);
-  const [hairType, setHairType] = useState("");
-  const [showConcerns, setShowConcerns] = useState(false);
+function BeautyDNAStep({ user, value, onChange, onBack, onDone, finishing }) {
+  const { skinType, concerns, hairType, showConcerns } = value;
+  const set = (patch) => onChange(v => ({ ...v, ...patch }));
+  const setSkinType = (f) => set({ skinType: f(skinType) }), setHairType = (f) => set({ hairType: f(hairType) });
+  const setShowConcerns = (b) => set({ showConcerns: b });
   const [saving, setSaving]     = useState(false);
   const picked = skinType || hairType || concerns.length;
 
-  const toggleConcern = (c) => setConcerns(prev => prev.includes(c) ? prev.filter(x => x !== c) : prev.length < 3 ? [...prev, c] : prev);
+  const toggleConcern = (c) => set({ concerns: concerns.includes(c) ? concerns.filter(x => x !== c) : concerns.length < 3 ? [...concerns, c] : concerns });
   const save = async () => {
     if (!picked) { onDone(); return; }
     setSaving(true);
@@ -3129,10 +3153,11 @@ function BeautyDNAStep({ user, onDone, finishing }) {
   };
 
   return (
-    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#FDFAF7", padding: "calc(24px + env(safe-area-inset-top)) 24px calc(20px + env(safe-area-inset-bottom))", gap: 22, animation: "fadeUp 0.4s ease" }}>
+    <OnboardShell step="dna" onBack={onBack} onSkip={onDone} busy={saving || finishing}
+      footer={<AuthBtn label="Continue" onClick={save} loading={saving || finishing} />}>
       <div>
-        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Your beauty DNA</h1>
-        <p style={{ margin: "8px 0 0", fontSize: 15, lineHeight: 1.5, color: "#666" }}>So we can show you cabinets from people with skin and hair like yours.</p>
+        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Your beauty DNA</h1>
+        <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.45, color: "#666" }}>So we can match you with cabinets like yours.</p>
       </div>
       <div>
         <SectionHead title="SKIN TYPE" hint="pick one" />
@@ -3141,7 +3166,7 @@ function BeautyDNAStep({ user, onDone, finishing }) {
       <div>
         <SectionHead title="SKIN CONCERNS" hint={`up to 3${concerns.length ? ` · ${concerns.length} picked` : ""}`} />
         <DNAPills options={SKIN_CONCERN_OPTIONS} selected={concerns} onToggle={toggleConcern} />
-        <div style={{ marginTop: 10, background: "#F7F4F0", borderRadius: 14, padding: "6px 14px" }}>
+        <div style={{ marginTop: 8, background: "#F7F4F0", borderRadius: 14, padding: "0 12px" }}>
           <PrivacySwitch checked={showConcerns} onChange={setShowConcerns} label={showConcerns ? "Shown on your profile" : "Private: only used to find cabinets like yours"} />
         </div>
       </div>
@@ -3149,12 +3174,7 @@ function BeautyDNAStep({ user, onDone, finishing }) {
         <SectionHead title="HAIR TYPE" hint="pick one" />
         <DNAPills options={HAIR_TYPES} selected={[hairType]} onToggle={o => setHairType(v => v === o ? "" : o)} />
       </div>
-      <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
-        <div style={{ fontSize: 12, color: "#767676", textAlign: "center", marginBottom: 6 }}>Skin and hair type show on your profile. Change anything in Edit profile.</div>
-        <AuthBtn label="Continue" onClick={save} loading={saving || finishing} />
-        <button onClick={onDone} disabled={saving || finishing} style={{ height: 44, border: "none", background: "none", color: "#767676", fontSize: 14, width: "100%" }}>Skip</button>
-      </div>
-    </div>
+    </OnboardShell>
   );
 }
 
