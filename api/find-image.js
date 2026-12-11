@@ -1,9 +1,12 @@
 // api/find-image.js — find the official photo for a user-submitted product and store it in Cloudinary.
 //
 // 1. Claude (web search) finds the product's official page, brand site preferred.
-// 2. We read that page's main product image (og:image / JSON-LD / twitter:image).
-// 3. Cloudinary copies it into cabinet-products (signed upload; we never hotlink retailers).
-// 4. products.image_url is set and marked image_source = "auto" for admin review.
+// 2. We collect EVERY product image on that page (og/twitter/JSON-LD, Shopify product gallery).
+// 3. Claude looks at the candidates and applies the cabinet. photo rules (PHOTO RULES below).
+//    Nothing passes? A second search looks for a clean packshot elsewhere. Still nothing → no photo.
+// 4. The winner is cropped to the product (scrubs badges/award seals beside it), trimmed, and
+//    centered on pure white, 800×800 — the same format as the catalog — and stored that way in Cloudinary.
+// 5. products.image_url is set and marked image_source = "auto" for admin review.
 //
 // Who can call it: an admin (any product), or the person who submitted the product (their own, while unverified).
 // Env (Vercel → Production): ANTHROPIC_API_KEY, SUPABASE_SERVICE_KEY, CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET.
@@ -22,6 +25,18 @@ const ALLOWED_ORIGINS = ["https://cabinetappbeta.vercel.app", "https://my-cabine
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Retailers that block server fetches or that we shouldn't copy from
 const BLOCKED_HOSTS = ["sephora.com", "ulta.com", "amazon.com", "walmart.com", "target.com", "pinterest.com", "instagram.com", "tiktok.com", "facebook.com"];
+
+export const config = { maxDuration: 60 };
+
+// ── PHOTO RULES (the house format) ──
+// Pass only when ALL are true: one product · front-facing · name readable · pure white or transparent
+// background · no person, hands, props or scenery · no badge/sticker/text overlapping the product.
+// Badges or award seals NEXT TO the product are fine: the crop removes them.
+const PASSES = (j) => j && j.single_product && j.view === "front" && j.name_readable &&
+  ["pure_white", "transparent"].includes(j.background) && !j.person_or_hands && !j.props_or_scene &&
+  !j.overlay_on_product && Array.isArray(j.product_box) && j.product_box.length === 4;
+const MAX_CANDIDATES = 8;
+const IMG_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 const sb = (path, init = {}) =>
   fetch(`${SUPABASE_URL}${path}`, { ...init, headers: { apikey: SUPABASE_KEY, Authorization: `Bearer ${SUPABASE_KEY}`, "Content-Type": "application/json", ...(init.headers || {}) } });
@@ -44,7 +59,7 @@ const isBlocked = (u) => BLOCKED_HOSTS.some(h => hostOf(u) === h || hostOf(u).en
 const withTimeout = (ms) => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
 
 // Ask Claude to find the official product page
-async function findProductPage(brand, name) {
+async function findProductPage(brand, name, pass = 1) {
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     signal: withTimeout(25000),
@@ -52,9 +67,11 @@ async function findProductPage(brand, name) {
     body: JSON.stringify({
       model: MODEL, max_tokens: 600,
       tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }],
-      messages: [{ role: "user", content:
-        `Find the official product page for the beauty product "${brand} ${name}". Prefer the brand's own website. ` +
-        `Do not use Sephora, Ulta, Amazon, Walmart or Target. Reply with ONLY JSON: {"urls":["best page url","backup url"]}. If not found: {"urls":[]}` }],
+      messages: [{ role: "user", content: (pass === 1
+        ? `Find the official product page for the beauty product "${brand} ${name}". Prefer the brand's own website. `
+        : `Find web pages that show a clean front-facing packshot of the beauty product "${brand} ${name}" on a plain white background: ` +
+          `the brand's other regional websites, the brand's press or media page, or authorized online beauty retailers. `) +
+        `Do not use Sephora, Ulta, Amazon, Walmart or Target. Reply with ONLY JSON: {"urls":["best page url","backup url","third url"]}. If not found: {"urls":[]}` }],
     }),
   });
   if (!r.ok) throw new Error("search failed");
@@ -67,39 +84,118 @@ async function findProductPage(brand, name) {
   return urls.filter(u => typeof u === "string" && u.startsWith("https://") && !isBlocked(u)).slice(0, 3);
 }
 
-// Read the main product image from a page
-async function imageFromPage(url) {
+// Collect every likely product image on a page (not just the first one)
+async function candidatesFromPage(url) {
   const r = await fetch(url, { signal: withTimeout(8000), redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 (compatible; cabinetbot/1.0; +https://my-cabinet.app)", Accept: "text/html" } });
-  if (!r.ok) return null;
-  const html = (await r.text()).slice(0, 600000);
-  const meta = (prop) => {
-    const m = html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*>`, "i"));
-    const c = m && m[0].match(/content=["']([^"']+)["']/i);
-    return c ? c[1] : null;
-  };
-  let img = meta("og:image:secure_url") || meta("og:image") || meta("twitter:image");
-  if (!img) {
-    const ld = html.match(/"image"\s*:\s*(?:\[\s*)?"(https?:[^"]+)"/i);
-    if (ld) img = ld[1];
+  if (!r.ok) return [];
+  const html = (await r.text()).slice(0, 800000);
+  const found = [];
+  for (const m of html.matchAll(/<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image)["'][^>]*>/gi)) {
+    const c = m[0].match(/content=["']([^"']+)["']/i); if (c) found.push(c[1]);
   }
-  if (!img) return null;
-  img = img.replace(/&amp;/g, "&");
-  if (img.startsWith("//")) img = "https:" + img;
-  try { img = new URL(img, url).href; } catch { return null; }
-  return img.startsWith("https://") && !isBlocked(img) ? img : null;
+  for (const m of html.matchAll(/"image"\s*:\s*(\[[^\]]*\]|"[^"]+")/gi)) {
+    for (const u of m[1].matchAll(/"(https?:[^"]+|\/\/[^"]+)"/g)) found.push(u[1]);
+  }
+  // Shopify stores (many indie brands) expose the full product gallery as JSON
+  const path = (() => { try { return new URL(url).pathname; } catch { return ""; } })();
+  if (/cdn\.shopify\.com|Shopify\.theme/i.test(html) && /\/products\/[^/?#]+/.test(path)) {
+    const handle = path.match(/\/products\/([^/?#]+)/)[1];
+    const j = await fetch(new URL(`/products/${handle}.json`, url).href, { signal: withTimeout(6000) }).then(x => x.ok ? x.json() : null).catch(() => null);
+    // gallery first (usually the packshot), resized so judging stays fast
+    found.unshift(...(j?.product?.images || []).filter(im => im?.src).map(im => im.src + (im.src.includes("?") ? "&" : "?") + "width=1000"));
+  }
+  const out = [];
+  for (let img of found) {
+    img = img.replace(/&amp;/g, "&").replace(/\\\//g, "/");
+    if (img.startsWith("//")) img = "https:" + img;
+    try { img = new URL(img, url).href; } catch { continue; }
+    if (!img.startsWith("https://") || isBlocked(img)) continue;
+    if (/\.(gif|svg|mp4|webm|mov)(\?|$)/i.test(img)) continue;           // no animations or videos
+    if (/logo|icon|favicon|badge|banner|sprite/i.test(img)) continue;
+    if (!out.includes(img)) out.push(img);
+  }
+  return out.slice(0, MAX_CANDIDATES);
+}
+
+// Download a candidate for Claude to look at (still images only, ≤ 4 MB)
+async function loadImage(url) {
+  const r = await fetch(url, { signal: withTimeout(8000) });
+  const type = (r.headers.get("content-type") || "").split(";")[0].trim();
+  if (!r.ok || !IMG_TYPES.includes(type)) return null;
+  const buf = Buffer.from(await r.arrayBuffer());
+  if (buf.length > 4_000_000 || buf.length < 5_000) return null;
+  return { url, type, data: buf.toString("base64") };
+}
+
+// Claude judges every candidate against the house format in ONE call
+async function judge(brand, name, imgs) {
+  const content = [];
+  imgs.forEach((im, i) => { content.push({ type: "text", text: `Image ${i}:` }, { type: "image", source: { type: "base64", media_type: im.type, data: im.data } }); });
+  content.push({ type: "text", text:
+    `These are candidate catalog photos for the beauty product "${brand} ${name}". For EACH image reply with one JSON object:\n` +
+    `{"i":index,"is_this_product":bool,"single_product":bool (exactly one item, not a set, not box+product),` +
+    `"view":"front"|"angled"|"side"|"back"|"top"|"texture"|"other" (back = ingredient/label side),` +
+    `"name_readable":bool (brand or product name legible on the front),` +
+    `"background":"pure_white"|"transparent"|"off_white"|"colored"|"scene" (off_white = visibly grey, cream or tinted),` +
+    `"person_or_hands":bool,"props_or_scene":bool (flowers, water, podiums, shadows of props, swatches),` +
+    `"overlay":bool (award seal, badge, sticker, "new", price, text banner or watermark anywhere),` +
+    `"overlay_on_product":bool (any overlay touching the product itself),` +
+    `"product_box":[x0,y0,x1,y1] tight box around the product only, as fractions 0-1 of width/height,` +
+    `"score":0-10 (how close to a clean e-commerce packshot)}\n` +
+    `Reply with ONLY a JSON array.` });
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST", signal: withTimeout(25000),
+    headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model: MODEL, max_tokens: 1500, messages: [{ role: "user", content }] }),
+  });
+  if (!r.ok) return [];
+  const out = await r.json();
+  const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+  try { return JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)); } catch { return []; }
+}
+
+// Best passing photo from a list of pages, or null
+async function bestFrom(pages, brand, name) {
+  for (const page of pages) {
+    const urls = await candidatesFromPage(page).catch(() => []);
+    const imgs = (await Promise.all(urls.map(u => loadImage(u).catch(() => null)))).filter(Boolean);
+    if (!imgs.length) continue;
+    const verdicts = await judge(brand, name, imgs).catch(() => []);
+    const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i])
+      .sort((a, b) => (b.score || 0) - (a.score || 0))[0];
+    if (winner) return { url: imgs[winner.i].url, box: winner.product_box, page };
+  }
+  return null;
 }
 
 // Copy the image into our Cloudinary (signed upload)
-async function toCloudinary(imageUrl, productId) {
+// Stored already in the house format: cropped to the product (drops badges beside it), trimmed,
+// centered on pure white with even margins, 800×800 JPG.
+function houseFormat(box) {
+  const clamp = (v) => Math.min(1, Math.max(0, Number(v) || 0));
+  let [x0, y0, x1, y1] = box.map(clamp);
+  const padX = (x1 - x0) * 0.04, padY = (y1 - y0) * 0.04;                 // small safety margin
+  x0 = clamp(x0 - padX); y0 = clamp(y0 - padY); x1 = clamp(x1 + padX); y1 = clamp(y1 + padY);
+  const f = (v) => Math.max(0.01, v).toFixed(3);
+  return [
+    `c_crop,x_${f(x0)},y_${f(y0)},w_${f(x1 - x0)},h_${f(y1 - y0)}`,
+    "e_trim:10",
+    "b_white,c_pad,w_700,h_700",
+    "b_white,c_pad,w_800,h_800",
+    "f_jpg,q_auto",
+  ].join("/");
+}
+
+async function toCloudinary(imageUrl, productId, box) {
   const timestamp = Math.floor(Date.now() / 1000);
-  const params = { folder: "cabinet-products", public_id: `auto-${productId}`, overwrite: "true", timestamp: String(timestamp) };
+  const params = { folder: "cabinet-products", format: "jpg", invalidate: "true", overwrite: "true", public_id: `auto-${productId}`, timestamp: String(timestamp), transformation: houseFormat(box) };
   const toSign = Object.keys(params).sort().map(k => `${k}=${params[k]}`).join("&");
   const signature = crypto.createHash("sha1").update(toSign + CLD_SECRET).digest("hex");
   const body = new URLSearchParams({ ...params, file: imageUrl, api_key: CLD_KEY, signature });
   const r = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD}/image/upload`, { method: "POST", body, signal: withTimeout(15000) });
   if (!r.ok) return null;
   const j = await r.json();
-  if (!j.secure_url || (j.width && j.width < 200)) return null;   // skip logos / tiny icons
+  if (!j.secure_url) return null;
   return j.secure_url;
 }
 
@@ -129,19 +225,23 @@ export default async function handler(req, res) {
   const brand = product.product_lines?.brands?.name || "";
   const name = product.product_lines?.name || "";
   try {
-    const pages = await findProductPage(brand, name);
-    for (const page of pages) {
-      const img = await imageFromPage(page).catch(() => null);
-      if (!img) continue;
-      const stored = await toCloudinary(img, productId).catch(() => null);
-      if (!stored) continue;
+    let best = await bestFrom(await findProductPage(brand, name, 1), brand, name);
+    if (!best) best = await bestFrom(await findProductPage(brand, name, 2), brand, name);   // alternative search
+    const stored = best ? await toCloudinary(best.url, productId, best.box).catch(() => null) : null;
+    if (stored) {
       await sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
         image_url: stored, updated_at: new Date().toISOString(),
-        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(page), image_needs_review: true },
+        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_needs_review: true, image_status: "clean" },
       }) });
-      return res.status(200).json({ image_url: stored, found: true, source: hostOf(page) });
+      return res.status(200).json({ image_url: stored, found: true, source: hostOf(best.page) });
     }
-    return res.status(200).json({ found: false });
+    // No photo meets the rules: show none rather than an off-format one (an old auto photo is removed too)
+    const wasAuto = product.metadata?.image_source === "auto";
+    await sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
+      ...(wasAuto ? { image_url: null } : {}), updated_at: new Date().toISOString(),
+      metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "no_clean_photo" },
+    }) });
+    return res.status(200).json({ found: false, error: "No photo matched the house format — upload one" });
   } catch (e) {
     console.error("[find-image]", e?.message);
     return res.status(200).json({ found: false });
