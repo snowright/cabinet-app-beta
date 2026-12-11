@@ -123,7 +123,7 @@ async function loadImage(url) {
   const type = (r.headers.get("content-type") || "").split(";")[0].trim();
   if (!r.ok || !IMG_TYPES.includes(type)) return null;
   const buf = Buffer.from(await r.arrayBuffer());
-  if (buf.length > 4_000_000 || buf.length < 5_000) return null;
+  if (buf.length > 5_000_000 || buf.length < 5_000) return null;
   return { url, type, data: buf.toString("base64") };
 }
 
@@ -155,12 +155,15 @@ async function judge(brand, name, imgs) {
 }
 
 // Best passing photo from a list of pages, or null
-async function bestFrom(pages, brand, name) {
+async function bestFrom(pages, brand, name, trail = []) {
   for (const page of pages) {
     const urls = await candidatesFromPage(page).catch(() => []);
     const imgs = (await Promise.all(urls.map(u => loadImage(u).catch(() => null)))).filter(Boolean);
+    const step = { page: hostOf(page), candidates: urls.length, readable: imgs.length };
+    trail.push(step);
     if (!imgs.length) continue;
     const verdicts = await judge(brand, name, imgs).catch(() => []);
+    step.verdicts = verdicts.map(v => v && `${v.i}: ${v.view}/${v.background}${v.single_product ? "" : "/multi"}${v.name_readable ? "" : "/no-name"}${v.person_or_hands ? "/person" : ""}${v.props_or_scene ? "/props" : ""}${v.overlay_on_product ? "/badge-on-product" : ""}${PASSES(v) ? " PASS" : ""}`);
     const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i])
       .sort((a, b) => (b.score || 0) - (a.score || 0))[0];
     if (winner) return { url: imgs[winner.i].url, box: winner.product_box, page };
@@ -174,14 +177,14 @@ async function bestFrom(pages, brand, name) {
 function houseFormat(box) {
   const clamp = (v) => Math.min(1, Math.max(0, Number(v) || 0));
   let [x0, y0, x1, y1] = box.map(clamp);
-  const padX = (x1 - x0) * 0.04, padY = (y1 - y0) * 0.04;                 // small safety margin
+  const padX = (x1 - x0) * 0.08, padY = (y1 - y0) * 0.08;                 // generous margin; e_trim removes the extra white
   x0 = clamp(x0 - padX); y0 = clamp(y0 - padY); x1 = clamp(x1 + padX); y1 = clamp(y1 + padY);
   const f = (v) => Math.max(0.01, v).toFixed(3);
   return [
     `c_crop,x_${f(x0)},y_${f(y0)},w_${f(x1 - x0)},h_${f(y1 - y0)}`,
     "e_trim:10",
-    "b_white,c_pad,w_700,h_700",
-    "b_white,c_pad,w_800,h_800",
+    "b_white,c_pad,w_740,h_740",     // product fits a 740 box…
+    "b_white,c_lpad,w_800,h_800",    // …centered on 800×800 white (lpad = pad without scaling back up)
     "f_jpg,q_auto",
   ].join("/");
 }
@@ -225,15 +228,16 @@ export default async function handler(req, res) {
   const brand = product.product_lines?.brands?.name || "";
   const name = product.product_lines?.name || "";
   try {
-    let best = await bestFrom(await findProductPage(brand, name, 1), brand, name);
-    if (!best) best = await bestFrom(await findProductPage(brand, name, 2), brand, name);   // alternative search
+    const trail = [];
+    let best = await bestFrom(await findProductPage(brand, name, 1), brand, name, trail);
+    if (!best) best = await bestFrom(await findProductPage(brand, name, 2), brand, name, trail);   // alternative search
     const stored = best ? await toCloudinary(best.url, productId, best.box).catch(() => null) : null;
     if (stored) {
       await sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
         image_url: stored, updated_at: new Date().toISOString(),
         metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_needs_review: true, image_status: "clean" },
       }) });
-      return res.status(200).json({ image_url: stored, found: true, source: hostOf(best.page) });
+      return res.status(200).json({ image_url: stored, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail } : {}) });
     }
     // No photo meets the rules: show none rather than an off-format one (an old auto photo is removed too)
     const wasAuto = product.metadata?.image_source === "auto";
@@ -241,7 +245,7 @@ export default async function handler(req, res) {
       ...(wasAuto ? { image_url: null } : {}), updated_at: new Date().toISOString(),
       metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "no_clean_photo" },
     }) });
-    return res.status(200).json({ found: false, error: "No photo matched the house format — upload one" });
+    return res.status(200).json({ found: false, error: "No photo matched the house format — upload one", ...(caller.isAdmin ? { trail } : {}) });
   } catch (e) {
     console.error("[find-image]", e?.message);
     return res.status(200).json({ found: false });
