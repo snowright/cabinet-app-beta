@@ -1888,34 +1888,63 @@ function CommentsSheet({ ownerId, productId, productName, onClose, onCountChange
 }
 
 // ─── PEOPLE — browse everyone on cabinet without typing ──────────────────────
+// Discover People (2026-12-11): ranked by cabinets_like_mine() — the same matching as onboarding's
+// "Cabinets like yours" (featured founder, products in common, beauty DNA). Concerns never leave the DB.
+const HAIR_SHORT = { "Fine / Straight": "fine, straight hair", "Wavy": "wavy hair", "Curly (3a–3c)": "curly hair", "Coily (4a–4c)": "coily hair", "Color-treated": "color-treated hair", "Natural / Protective styles": "natural hair" };
+function likeYouLine(skin, hair) {
+  const parts = [skin && `${skin} skin`, hair && (HAIR_SHORT[hair] || `${hair.toLowerCase()} hair`)].filter(Boolean);
+  if (!parts.length) return "";
+  const line = `${parts.join(" + ")} like you`;
+  return line[0].toUpperCase() + line.slice(1);
+}
 function usePeople(currentUserId) {
   const [people, setPeople] = useState(null);
   useEffect(() => {
     if (!currentUserId) return;
     let cancelled = false;
     (async () => {
-      const { data: ppl } = await supabase.from("profiles_public")
-        .select("id, username, display_name, avatar_url, bio, follower_count, following_count")
-        .neq("id", currentUserId).limit(100);
-      if (!ppl?.length) { if (!cancelled) setPeople([]); return; }
-      const { data: rows } = await supabase.from("user_products")
-        .select("user_id, status, products ( image_url )")
-        .in("user_id", ppl.map(p => p.id)).is("deleted_at", null)
-        .order("created_at", { ascending: false }).limit(1000);
-      const byUser = {};
-      for (const r of rows || []) {
-        if (r.status === "discontinued") continue;
-        const b = (byUser[r.user_id] ||= { count: 0, thumbs: [] });
-        b.count++;
-        if (r.products?.image_url && b.thumbs.length < 3) b.thumbs.push(r.products.image_url);
-      }
-      const list = ppl.map(p => ({ ...toUserCard(p), productCount: byUser[p.id]?.count || 0, thumbs: byUser[p.id]?.thumbs || [] }))
-        .sort((a, b) => b.productCount - a.productCount);
+      const { data, error } = await supabase.rpc("cabinets_like_mine", { p_limit: 20 });
+      if (error) console.warn("[people]", error.message);
+      const list = (data || []).map(p => ({
+        ...toUserCard({ id: p.user_id, username: p.username, display_name: p.display_name, avatar_url: p.avatar_url }),
+        productCount: p.product_count, inCommon: p.in_common, thumbs: p.thumbs || [], isFollowingInitially: p.is_following,
+        likeYou: likeYouLine(p.shared_skin, p.shared_hair),
+        detail: p.in_common > 0 ? `${p.in_common} ${p.in_common === 1 ? "product" : "products"} in common` : (p.is_featured && p.featured_note) || `${p.product_count} ${p.product_count === 1 ? "product" : "products"} in their cabinet`,
+      }));
       if (!cancelled) setPeople(list);
     })();
     return () => { cancelled = true; };
   }, [currentUserId]);
   return people;
+}
+
+// People pill card: who, why they're like you, and a peek at their shelf
+function PersonShelfCard({ person, isFollowing, onFollowToggle, index = 0 }) {
+  return (
+    <article className="fade-up" onClick={() => openProfile(person)} style={{ background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: 12, display: "flex", flexDirection: "column", gap: 10, marginBottom: 10, cursor: "pointer", animationDelay: `${index * 0.04}s`, opacity: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <Avatar avatarUrl={person.avatarUrl} initials={person.avatar} size={38} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 14, fontWeight: 600, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{person.handle}</div>
+          {person.likeYou && <div style={{ fontSize: 11, color: "#8B6F47" }}>{person.likeYou}</div>}
+          <div style={{ fontSize: 11, color: "#767676" }}>{person.detail}</div>
+        </div>
+        <button onClick={(e) => onFollowToggle(e, person.id, person.name)} aria-pressed={isFollowing} style={{ height: 34, minWidth: 86, padding: "0 14px", borderRadius: 17, fontSize: 13, fontWeight: 500, flexShrink: 0,
+          border: isFollowing ? "1.5px solid #E5E0D8" : "none", background: isFollowing ? "#FFF" : "#1A140F", color: isFollowing ? "#1A1A1A" : "#FDFAF7" }}>{isFollowing ? "Following" : "Follow"}</button>
+      </div>
+      {person.thumbs.length > 0 && (
+        <div aria-hidden="true" style={{ background: "#2C1810", borderRadius: 10, padding: "8px 8px 0" }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "flex-end", borderBottom: "3px solid #A67C52", padding: "0 4px 2px" }}>
+            {person.thumbs.slice(0, 6).map((u, i) => (
+              <span key={i} style={{ width: 34, height: 40, borderRadius: 6, background: "#FFF", overflow: "hidden", flexShrink: 0 }}>
+                <img src={u} alt="" loading="lazy" style={{ width: "100%", height: "100%", objectFit: "contain" }} />
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </article>
+  );
 }
 
 function PersonCard({ person, isFollowing, onFollowToggle }) {
@@ -1943,13 +1972,14 @@ function PeopleSection({ people, followedIds, onFollowToggle, full = false, onSe
   return (
     <div style={{ paddingTop: 20 }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <SectionLabel>People on cabinet.</SectionLabel>
+        <SectionLabel>{full ? "Cabinets like yours" : "People on cabinet."}</SectionLabel>
         {!full && onSeeAll && people?.length > 2 && <button onClick={onSeeAll} style={{ background: "none", border: "none", color: "#C8B8A2", fontSize: 11, fontFamily: "'DM Mono', monospace", letterSpacing: "0.05em", marginBottom: 12, cursor: "pointer" }}>SEE ALL →</button>}
       </div>
       {people === null
-        ? <div style={{ display: "flex", gap: 10 }}>{[1, 2].map(i => <div key={i} className="skeleton" style={{ width: 150, height: 190, borderRadius: 16 }} />)}</div>
+        ? (full ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 120, borderRadius: 16, marginBottom: 10 }} />)
+                : <div style={{ display: "flex", gap: 10 }}>{[1, 2].map(i => <div key={i} className="skeleton" style={{ width: 150, height: 190, borderRadius: 16 }} />)}</div>)
         : full
-          ? people.map((u, i) => <UserRow key={u.id} user={{ ...u, bio: u.bio || `${u.productCount} products` }} index={i} onTap={() => openProfile(u)} isFollowing={followedIds.has(u.id)} onFollowToggle={(e) => onFollowToggle(e, u.id, u.name)} />)
+          ? people.map((u, i) => <PersonShelfCard key={u.id} person={u} index={i} isFollowing={followedIds.has(u.id)} onFollowToggle={onFollowToggle} />)
           : <div style={{ display: "flex", gap: 10, overflowX: "auto", margin: "0 -16px", padding: "0 16px 4px" }}>
               {people.map(u => <PersonCard key={u.id} person={u} isFollowing={followedIds.has(u.id)} onFollowToggle={onFollowToggle} />)}
             </div>}
