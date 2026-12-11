@@ -4,7 +4,7 @@
 //   - Everything else (Supabase, other origins, non-http schemes): never intercept.
 //   - Never cache non-OK responses. Never cache non-GET. Never cache API/auth calls.
 // Bump CACHE on every meaningful change so old clients auto-update.
-const CACHE = "cabinet-v2";
+const CACHE = "cabinet-v3";
 const PRECACHE = ["/", "/index.html"];
 
 // Hosts we must NEVER intercept or cache — always hit the live network.
@@ -73,4 +73,27 @@ self.addEventListener("fetch", (e) => {
         return Response.error();
       })
   );
+});
+
+
+// ── Push (2026-12-11): shows a notification for each message the sender delivers,
+// updates the Home Screen badge, and opens the right screen when tapped.
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data ? e.data.text() : "" }; }
+  e.waitUntil((async () => {
+    if (typeof d.badge === "number" && self.navigator.setAppBadge) { try { await self.navigator.setAppBadge(d.badge); } catch {} }
+    await self.registration.showNotification(d.title || "cabinet.", {
+      body: d.body || "", icon: "/icon-192.png", badge: "/icon-192.png", tag: d.tag || undefined, data: { url: d.url || "/" },
+    });
+  })());
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const url = new URL(e.notification.data?.url || "/", self.location.origin).href;
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const w of wins) { if ("focus" in w) { await w.navigate?.(url).catch(() => {}); return w.focus(); } }
+    return self.clients.openWindow(url);
+  })());
 });

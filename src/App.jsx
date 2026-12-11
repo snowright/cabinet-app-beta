@@ -1592,7 +1592,10 @@ function FeedEmptyState() {
 // keeps one copy for the whole app; polled every 60s and when the app regains focus.
 const activityStore = {
   items: [], loaded: false, listeners: new Set(),
-  emit() { this.listeners.forEach(fn => fn({ items: this.items, loaded: this.loaded })); },
+  emit() {
+    this.listeners.forEach(fn => fn({ items: this.items, loaded: this.loaded }));
+    try { const n = this.items.filter(a => !a.read_at).length; n ? navigator.setAppBadge?.(n) : navigator.clearAppBadge?.(); } catch {}
+  },
   async load() {
     const { data, error } = await supabase.from("activity")
       .select("id, actor_id, kind, product_id, body, created_at, read_at")
@@ -2965,18 +2968,110 @@ function VerifyEmailScreen({ user, onVerified }) {
   );
 }
 
+// ─── NOTIFICATIONS PART 1: OPT-IN + SUBSCRIPTION POOL (2026-12-11) ──────────
+// We collect permission + a push subscription now; the sender comes later. The public key
+// is safe to ship (its private half lives only in the server's secrets).
+const VAPID_PUBLIC_KEY = "BNt5EiMawkVVm-CRRstgaqOmFtKhBX8IRz5WUwGbuarL_MfzLJRCmWVPfpbtKlSEo0Q4dNN2c3dASMeKXh59XtE";
+const pushSupported = () => { try { return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window; } catch { return false; } };
+const notifPermission = () => { try { return Notification.permission; } catch { return "unsupported"; } };
+function b64ToBytes(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}
+// Subscribe this device and save it. Safe to call repeatedly (refreshes the saved copy).
+async function savePushSubscription() {
+  const reg = await navigator.serviceWorker.ready;
+  const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(VAPID_PUBLIC_KEY) });
+  const j = sub.toJSON();
+  const { error } = await supabase.rpc("save_push_subscription", { p_endpoint: j.endpoint, p_p256dh: j.keys?.p256dh, p_auth: j.keys?.auth,
+    p_user_agent: navigator.userAgent, p_platform: isStandalone() ? `${browserKind()}-app` : browserKind() });
+  if (error) throw error;
+}
+async function recordNotifChoice(userId, status) {
+  if (!userId) return;
+  await supabase.from("profiles").update({ notif_status: status, notif_asked_at: new Date().toISOString() }).eq("id", userId);
+}
+// The tap on "Turn on" must call this directly: iPhone only shows the prompt from a tap.
+async function enableNotifications(userId) {
+  if (!pushSupported()) { await recordNotifChoice(userId, "unsupported"); return "unsupported"; }
+  let perm = notifPermission();
+  if (perm === "default") perm = await Notification.requestPermission();
+  if (perm !== "granted") { await recordNotifChoice(userId, "denied"); return "denied"; }
+  try { await savePushSubscription(); return "granted"; }
+  catch (e) { console.warn("[push subscribe]", e); toastError("Couldn't turn on notifications — try again later"); return "error"; }
+}
+// Ask only where it can work: a push-capable app that hasn't been asked yet.
+const shouldAskNotifications = () => pushSupported() && notifPermission() === "default";
+
+function NotifyPreview() {
+  const card = (text, when) => (
+    <div style={{ background: "rgba(255,255,255,0.93)", borderRadius: 16, padding: "11px 13px", display: "flex", gap: 10, alignItems: "flex-start", boxShadow: "0 6px 18px rgba(0,0,0,0.12)" }}>
+      <span aria-hidden="true" style={{ width: 30, height: 30, borderRadius: 8, background: "#1A140F", color: "#FDFAF7", fontFamily: "'Cormorant Garamond', serif", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>c.</span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}><b style={{ fontWeight: 600 }}>cabinet.</b><span style={{ color: "#767676" }}>{when}</span></span>
+        <span style={{ display: "block", fontSize: 13, lineHeight: 1.35, color: "#333", marginTop: 2 }}>{text}</span>
+      </span>
+    </div>
+  );
+  return (
+    <div aria-hidden="true" style={{ background: "#3B342E", borderRadius: 22, padding: "16px 14px", display: "flex", flexDirection: "column", gap: 10, flexShrink: 0 }}>
+      {card("@dee.m added Tatcha The Rice Wash from your cabinet", "now")}
+      {card("2 comments on your Laneige Lip Sleeping Mask", "2h")}
+    </div>
+  );
+}
+const NotifyCopy = () => (
+  <div>
+    <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Know when friends react</h1>
+    <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.45, color: "#666" }}>Comments, people adding from your cabinet, and new followers. No promos, and never late at night.</p>
+  </div>
+);
+
+function NotifyStep({ user, onBack, onDone, finishing }) {
+  const [busy, setBusy] = useState(false);
+  const turnOn = async () => { setBusy(true); const r = await enableNotifications(user?.id); setBusy(false); if (r === "granted") toast("Notifications on ✓"); onDone(); };
+  const notNow = async () => { recordNotifChoice(user?.id, "dismissed"); onDone(); };
+  return (
+    <OnboardShell step="notify" onBack={onBack} onSkip={notNow} skipLabel="Not now" busy={busy || finishing}
+      footer={<AuthBtn label="Turn on notifications" onClick={turnOn} loading={busy || finishing} />}>
+      <NotifyPreview />
+      <NotifyCopy />
+    </OnboardShell>
+  );
+}
+
+// One-time ask for people who finished onboarding before this existed (or in the browser)
+// and have since opened the Home Screen app: a sheet, once, a moment after the app opens.
+function NotifyAskSheet({ user, onClose }) {
+  const [busy, setBusy] = useState(false);
+  const turnOn = async () => { setBusy(true); const r = await enableNotifications(user?.id); setBusy(false); if (r === "granted") toast("Notifications on ✓"); onClose(); };
+  const notNow = () => { recordNotifChoice(user?.id, "dismissed"); onClose(); };
+  return (
+    <BottomSheet onClose={notNow} padding="4px 20px 12px" keepFooter footer={
+      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <AuthBtn label="Turn on notifications" onClick={turnOn} loading={busy} />
+        <button onClick={notNow} disabled={busy} style={{ height: 44, border: "none", background: "none", color: "#767676", fontSize: 14 }}>Not now</button>
+      </div>}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}><NotifyPreview /><NotifyCopy /></div>
+    </BottomSheet>
+  );
+}
+
 // ─── ONBOARDING STEP 2: BUILD YOUR CABINET (2026-12-11) ──────────────────────
 // Replaces "Make it yours" (cabinet name + theme). 3 products to continue; Skip always
 // visible. Reuses the scan flow + add sheet. Cabinet name is set automatically
 // ("Symone's Cabinet", editable in Edit profile). Next: Beauty DNA (step 3) slots in here.
 const ONBOARD_GOAL = 3;
-const ONBOARD_STEPS = ["build", "dna", "people"];
+const ONBOARD_STEPS = ["build", "dna", "people", "notify"];
+const onboardSteps = () => shouldAskNotifications() ? ONBOARD_STEPS : ONBOARD_STEPS.filter(s => s !== "notify");
 
 // App-style frame for every onboarding screen (2026-12-11): fixed header with Back, progress
 // and Skip; a body sized to fit the screen (it only scrolls on very small phones); and a
 // sticky footer, so Continue is always in the same place and never scrolls away.
 function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, footer, children }) {
-  const idx = ONBOARD_STEPS.indexOf(step), total = ONBOARD_STEPS.length;
+  const steps = onboardSteps();
+  const idx = steps.indexOf(step), total = steps.length;
   const navBtn = { minWidth: 44, height: 44, border: "none", background: "none", fontSize: 14, color: "#767676", fontFamily: "'Jost', sans-serif", padding: "0 4px", cursor: "pointer" };
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#FDFAF7" }}>
@@ -2985,7 +3080,7 @@ function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, 
           ? <button onClick={onBack} disabled={busy} aria-label="Back" style={{ ...navBtn, width: 44, borderRadius: "50%", background: "#F0EDE8", color: "#555", fontSize: 18, padding: 0 }}>←</button>
           : <span style={{ width: 44, flexShrink: 0 }} />}
         <div role="progressbar" aria-label={`Step ${idx + 1} of ${total}`} aria-valuenow={idx + 1} aria-valuemin={1} aria-valuemax={total} style={{ flex: 1, display: "flex", gap: 4 }}>
-          {ONBOARD_STEPS.map((_, i) => <span key={i} style={{ flex: 1, height: 3, borderRadius: 2, background: i <= idx ? "#1A1A1A" : "#E5E0D8", transition: "background 0.3s" }} />)}
+          {steps.map((_, i) => <span key={i} style={{ flex: 1, height: 3, borderRadius: 2, background: i <= idx ? "#1A1A1A" : "#E5E0D8", transition: "background 0.3s" }} />)}
         </div>
         {onSkip ? <button onClick={onSkip} disabled={busy} style={navBtn}>{skipLabel}</button> : <span style={{ width: 44, flexShrink: 0 }} />}
       </div>
@@ -3063,7 +3158,15 @@ function OnboardingScreen({ user, onComplete }) {
   const slots = Math.max(ONBOARD_GOAL, added.length);
 
   if (phase === "dna") return <BeautyDNAStep user={user} value={dna} onChange={setDna} onBack={() => setPhase("build")} onDone={() => setPhase("people")} finishing={false} />;
-  if (phase === "people") return <PeopleStep user={user} onBack={() => setPhase("dna")} onDone={() => finish(false)} finishing={finishing} />;
+  const afterPeople = () => {
+    if (shouldAskNotifications()) { setPhase("notify"); return; }
+    // Already allowed on this device (e.g. Android, earlier answer): just save the subscription
+    if (pushSupported() && notifPermission() === "granted") savePushSubscription().catch(e => console.warn("[push]", e));
+    else recordNotifChoice(user?.id, pushSupported() ? notifPermission() === "denied" ? "denied" : "unsupported" : "unsupported");
+    finish(false);
+  };
+  if (phase === "people") return <PeopleStep user={user} onBack={() => setPhase("dna")} onDone={afterPeople} finishing={finishing} />;
+  if (phase === "notify") return <NotifyStep user={user} onBack={() => setPhase("people")} onDone={() => finish(false)} finishing={finishing} />;
 
   return (
     <OnboardShell step="build" onSkip={() => setPhase("dna")} skipLabel="Skip"
@@ -3364,7 +3467,7 @@ function AuthGate({ onAuthenticated }) {
 
         // ✅ Self-profile read — stays on profiles (self-only policy allows this)
         const { data: profile, error } = await supabase.from("profiles")
-          .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role, onboarding_complete")
+          .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role, onboarding_complete, notif_asked_at")
           .eq("id", session.user.id)
           .maybeSingle();
 
@@ -3395,6 +3498,7 @@ function AuthGate({ onAuthenticated }) {
           skinType:     profile?.skin_type || null,
           skinConcerns: profile?.skin_concerns || [],
           concernsPublic: !!profile?.concerns_public,
+          notifAskedAt: profile?.notif_asked_at || null,
           hairType:     profile?.hair_type || null,
           cabinetName:  profile?.cabinet_name || null,
           cabinetTheme: savedTheme,
@@ -3440,6 +3544,17 @@ export default function App() {
   const [followVersion, setFollowVersion] = useState(0);    // bump → Discover reloads who you follow
   const [ownProductToOpen, setOwnProductToOpen] = useState(null);
   useImageUpdates((id, url) => setMyProducts(prev => prev.map(withImage(id, url))));
+  const [showNotifyAsk, setShowNotifyAsk] = useState(false);
+  useEffect(() => {
+    if (!authedUser?.id || !pushSupported()) return;
+    // Allowed already → refresh this device's subscription (keeps the pool current, revives dead ones)
+    if (notifPermission() === "granted") { savePushSubscription().catch(e => console.warn("[push refresh]", e)); return; }
+    // Never asked, inside the Home Screen app → ask once, a moment after opening
+    if (notifPermission() === "default" && isStandalone() && !authedUser.notifAskedAt) {
+      const t = setTimeout(() => setShowNotifyAsk(true), 2500);
+      return () => clearTimeout(t);
+    }
+  }, [authedUser?.id]);
 
   // Activity: load on sign-in, refresh every 60s and whenever the app comes back to the foreground
   useEffect(() => {
@@ -3726,6 +3841,7 @@ export default function App() {
         ownedIds={new Set(myProducts.map(p => p.id))}
         onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
     )}
+    {showNotifyAsk && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={new Set(myProducts.map(p => p.id))} />}
     <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);

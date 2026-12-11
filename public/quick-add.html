@@ -154,6 +154,15 @@
     document.getElementById("signout").onclick = async () => { await sb.auth.signOut(); products = []; showSignIn(); };
     await load();
     await loadReview();
+    loadPushPool();
+  }
+  // Notification pool (people who turned notifications on) — admins only
+  async function loadPushPool() {
+    const { data } = await sb.rpc("admin_push_pool");
+    const r = data && data[0]; if (!r) return;
+    const el = document.createElement("div"); el.className = "sub";
+    el.textContent = `Notifications: ${r.people} people on (${r.devices} devices) · ${r.asked} asked · ${r.declined} said no or not now`;
+    document.getElementById("who").after(el);
   }
 
   document.getElementById("signin").addEventListener("submit", async (e) => {
