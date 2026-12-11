@@ -2665,6 +2665,23 @@ function SignUpScreen({ onBack, onSuccess }) {
   const [handle, setHandle]     = useState("");
   const [errors, setErrors]     = useState({});
   const [loading, setLoading]   = useState(false);
+  const [handleStatus, setHandleStatus] = useState("idle");   // idle | checking | available | taken
+
+  // Live handle check (UX13): username_available() is a DB function anyone can call;
+  // it only says yes/no. If it can't be reached we don't block: the post-verify check catches it.
+  const checkHandle = async (h) => {
+    const { data, error } = await supabase.rpc("username_available", { p_username: h });
+    return error ? null : !!data;
+  };
+  useEffect(() => {
+    if (!handle) { setHandleStatus("idle"); return; }
+    setHandleStatus("checking");
+    const t = setTimeout(async () => {
+      const ok = await checkHandle(handle);
+      setHandleStatus(ok === null ? "idle" : ok ? "available" : "taken");
+    }, 350);
+    return () => clearTimeout(t);
+  }, [handle]);
 
   const next = async () => {
     if (step === 1) {
@@ -2680,6 +2697,7 @@ function SignUpScreen({ onBack, onSuccess }) {
       else if (!/^[a-z0-9_]+$/.test(handle)) e.handle = "Lowercase, numbers, underscores only";
       if (Object.keys(e).length) { setErrors(e); return; }
       setLoading(true);
+      if (await checkHandle(handle) === false) { setHandleStatus("taken"); setErrors({ handle: `@${handle} is taken. Try another.` }); setLoading(false); return; }
       try {
         // Handle + inviter travel in the signup metadata; the handle_new_user DB trigger saves
         // them. (A direct profiles update here always failed: no session until the email code.)
@@ -2733,13 +2751,15 @@ function SignUpScreen({ onBack, onSuccess }) {
             <div style={{ fontSize: 11, fontFamily: "'DM Mono', monospace", color: "#AAA", letterSpacing: "0.08em", marginBottom: 7 }}>HANDLE</div>
             <div style={{ position: "relative" }}>
               <span style={{ position: "absolute", left: 14, top: "50%", transform: "translateY(-50%)", color: "#C8B8A2", fontSize: 15, fontWeight: 600 }}>@</span>
-              <input value={handle} onChange={e => setHandle(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g,""))} placeholder="yourhandle" style={{ width: "100%", padding: "14px 16px 14px 30px", background: "#FFF", border: `1.5px solid ${errors.handle ? "#E07070" : "#E5E0D8"}`, borderRadius: 12, fontSize: 15, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", outline: "none" }} />
+              <input value={handle} onChange={e => { setHandle(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g,"").slice(0, 30)); setErrors(er => ({ ...er, handle: null })); }} placeholder="yourhandle" autoCapitalize="none" autoCorrect="off" spellCheck={false} style={{ width: "100%", padding: "14px 16px 14px 30px", background: "#FFF", border: `1.5px solid ${errors.handle || handleStatus === "taken" ? "#E07070" : handleStatus === "available" ? "#7AAF8A" : "#E5E0D8"}`, borderRadius: 12, fontSize: 15, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", outline: "none", transition: "border-color 0.2s" }} />
             </div>
-            {errors.handle && <div style={{ fontSize: 12, color: "#E07070", marginTop: 5, fontFamily: "'DM Mono', monospace" }}>{errors.handle}</div>}
+            <div aria-live="polite" style={{ fontSize: 12, marginTop: 5, fontFamily: "'DM Mono', monospace", minHeight: 16, color: errors.handle || handleStatus === "taken" ? "#C0392B" : handleStatus === "available" ? "#4A7C59" : "#AAA" }}>
+              {errors.handle || (handleStatus === "taken" ? `@${handle} is taken` : handleStatus === "available" ? `✓ @${handle} is yours` : handleStatus === "checking" ? "Checking…" : "")}
+            </div>
           </div>
         </>)}
         <div style={{ marginTop: "auto", paddingBottom: 40 }}>
-          <AuthBtn label={step < 3 ? "Continue →" : "Create my cabinet"} onClick={next} loading={loading} />
+          <AuthBtn label={step < 3 ? "Continue →" : "Create my cabinet"} onClick={next} loading={loading} disabled={step === 3 && handleStatus === "taken"} />
           {step > 1 && <button onClick={() => { setStep(s => s-1); setErrors({}); }} style={{ width: "100%", padding: "12px", background: "none", border: "none", color: "#AAA", fontSize: 14, marginTop: 8, cursor: "pointer" }}>← Back</button>}
         </div>
       </div>
