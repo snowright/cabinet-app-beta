@@ -637,6 +637,16 @@ const toCardProduct = (p) => {
     price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url || null, emoji: categoryEmoji(cat), color: categoryColor(cat) };
 };
 
+// Ask the server to find the official photo for a just-submitted product (returns url or null)
+async function findImageFor(productId) {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    const r = await fetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ productId }) });
+    const d = await r.json().catch(() => ({}));
+    return d.found ? d.image_url : null;
+  } catch { return null; }
+}
+
 // Shrink the photo on the phone before upload (fast, cheap, under Vercel's body limit)
 async function photoToBase64(file, maxDim = 1600) {
   const url = URL.createObjectURL(file);
@@ -778,7 +788,10 @@ function AddItYourselfSheet({ initialName = "", onClose, onAdded }) {
     if (error) { setBusy(false); toastError(error.message.includes("limit") ? "Daily limit reached — try tomorrow" : "Couldn't add — try again"); return; }
     const p = await loadProduct(data?.[0]?.product_id);
     setBusy(false);
-    if (p) { onAdded(p); onClose(); }
+    if (p) {
+      onAdded(p); onClose();
+      if (!data?.[0]?.matched && !p.image_url) findImageFor(p.id);   // fills in the photo shortly after
+    }
   };
   const submit = async () => {
     if (brand.trim().length < 2 || name.trim().length < 2) { toastError("Add the brand and product name"); return; }
@@ -870,7 +883,14 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
     const { data, error } = await supabase.rpc("submit_product", { p_brand: row.brand || "Unknown", p_name: row.product, p_category: CATEGORIES.some(c => c.id === row.category) ? row.category : "other" });
     if (error) { update(row.key, { busy: false }); toastError("Couldn't add that one"); return; }
     const { data: p } = await supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").eq("id", data?.[0]?.product_id).maybeSingle();
-    if (p) pick(row, toCardProduct(p)); else update(row.key, { busy: false });
+    if (!p) { update(row.key, { busy: false }); return; }
+    const card = toCardProduct(p);
+    pick(row, card);
+    if (!card.image_url) {
+      update(row.key, { findingPhoto: true });
+      const url = await findImageFor(card.id);
+      setRows(rs => rs.map(r => r.key === row.key ? { ...r, findingPhoto: false, chosen: url ? { ...r.chosen, image_url: url } : r.chosen } : r));
+    }
   };
   const ready = rows.filter(r => r.kind === "ready" && r.checked);
   const counts = { ready: rows.filter(r => r.kind === "ready").length, owned: rows.filter(r => r.kind === "owned").length, look: rows.filter(r => r.kind === "confirm" || r.kind === "new").length };
@@ -908,6 +928,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
           <span style={{ flex: 1, minWidth: 0 }}>
             <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888" }}>{r.chosen.brand}</span>
             <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}</span>
+            {r.findingPhoto && <span style={{ display: "block", fontSize: 10, color: "#8B6F47", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Finding the photo…</span>}
           </span>
           {r.kind === "owned"
             ? <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#4A7C59" }}>✓ owned</span>
