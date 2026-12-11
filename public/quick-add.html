@@ -70,6 +70,18 @@
   .who button { background: none; border: none; color: var(--wine); cursor: pointer; font-size: 12px; text-decoration: underline; }
   .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--espresso); color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none; }
   .toast.error { background: #C0392B; }
+  .rcard { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 10px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .rcard .thumb { width: 84px; height: 84px; object-fit: contain; background: #fff; }
+  .rcard .fields { flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .rcard input, .rcard select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; width: 100%; box-sizing: border-box; background: #fff; }
+  .rcard .meta { font-size: 12px; color: var(--muted); }
+  .rcard .dup { font-size: 12px; background: #FDF6EC; border: 1px solid #F0DFC4; border-radius: 6px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .rcard .actions { display: flex; gap: 8px; flex-wrap: wrap; width: 100%; }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; color: var(--espresso); }
+  .btn.primary { background: var(--good); color: #fff; border-color: var(--good); }
+  .btn.danger { color: #C0392B; border-color: #EBC1BB; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .pill { font-size: 10px; padding: 2px 6px; border-radius: 4px; background: #EEF3FB; color: #34558B; }
 </style>
 </head>
 <body>
@@ -89,6 +101,7 @@
     <div class="controls">
       <button class="filter active" data-filter="all">All</button>
       <button class="filter" data-filter="missing">Missing only</button>
+      <button class="filter" data-filter="review">Needs review <span id="reviewCount"></span></button>
       <span class="stat" id="stat"></span>
       <span class="who" id="who"></span>
     </div>
@@ -140,6 +153,7 @@
     document.getElementById("who").innerHTML = esc(session.user.email) + ' · <button id="signout">Sign out</button>';
     document.getElementById("signout").onclick = async () => { await sb.auth.signOut(); products = []; showSignIn(); };
     await load();
+    await loadReview();
   }
 
   document.getElementById("signin").addEventListener("submit", async (e) => {
@@ -155,6 +169,68 @@
     document.getElementById("password").value = "";
     showApp(data.session);
   });
+
+  // ── Needs review: user-submitted products (admin-only DB functions) ──
+  let review = [];
+  const CATS = ["skincare","makeup","haircare","bodycare","fragrance","tools","supplements","other"];
+  async function loadReview() {
+    const { data, error } = await sb.rpc("admin_review_queue");
+    if (error) { console.warn(error.message); return; }
+    review = data || [];
+    document.getElementById("reviewCount").textContent = review.length ? `(${review.length})` : "";
+  }
+  async function act(fn, args, okMsg) {
+    const { error } = await sb.rpc(fn, args);
+    if (error) { toast("Failed: " + error.message, true); return false; }
+    toast(okMsg); await loadReview(); await load(); return true;
+  }
+  async function findPhoto(id, btn) {
+    btn.disabled = true; btn.textContent = "Searching…";
+    try {
+      const r = await authedFetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: id }) });
+      const d = await r.json().catch(() => ({}));
+      if (d.found) { toast("Photo found on " + (d.source || "the web") + " ✓"); await loadReview(); renderReview(); }
+      else { toast(d.error || "No photo found — upload one", true); btn.disabled = false; btn.textContent = "Find photo"; }
+    } catch { btn.disabled = false; btn.textContent = "Find photo"; }
+  }
+  function renderReview() {
+    const list = document.getElementById("list");
+    if (!review.length) { list.innerHTML = '<div class="loading">Nothing to review 🎉</div>'; return; }
+    list.innerHTML = review.map(r => `
+      <div class="rcard" data-id="${esc(r.product_id)}">
+        ${r.image_url ? `<img class="thumb" src="${esc(r.image_url)}" alt="" />` : `<div class="thumb">no img</div>`}
+        <div class="fields">
+          <input data-k="brand" value="${esc(r.brand)}" aria-label="Brand" />
+          <input data-k="name" value="${esc(r.name)}" aria-label="Product name" />
+          <select data-k="category" aria-label="Category">${CATS.map(c => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select>
+          <div class="meta">@${esc(r.submitted_by)} · ${new Date(r.submitted_at).toLocaleDateString()} · in ${r.in_cabinets} cabinet${r.in_cabinets == 1 ? "" : "s"}
+            ${r.image_source === "auto" ? ' · <span class="pill">auto photo, check it</span>' : ""}${!r.brand_verified ? ' · <span class="pill">new brand</span>' : ""}</div>
+          ${r.dup_product_id ? `<div class="dup">Possible duplicate of <b>${esc(r.dup_brand)} ${esc(r.dup_name)}</b> (${Math.round(r.dup_score * 100)}% match)
+            <button class="btn" data-act="merge" data-keep="${esc(r.dup_product_id)}">Merge into it</button></div>` : ""}
+        </div>
+        <div class="actions">
+          <button class="btn primary" data-act="approve">Approve</button>
+          <button class="btn" data-act="find">Find photo</button>
+          <button class="btn" data-act="upload">Upload photo</button>
+          <button class="btn danger" data-act="delete">Delete</button>
+        </div>
+      </div>`).join("");
+    list.querySelectorAll(".rcard").forEach(card => {
+      const id = card.dataset.id;
+      const val = k => card.querySelector(`[data-k="${k}"]`).value;
+      card.querySelectorAll("button[data-act]").forEach(btn => btn.onclick = async () => {
+        const a = btn.dataset.act;
+        if (a === "approve") { if (await act("admin_approve_product", { p_product_id: id, p_brand: val("brand"), p_name: val("name"), p_category: val("category") }, "Approved ✓")) renderReview(); }
+        if (a === "merge")   { if (await act("admin_merge_product", { p_dup: id, p_keep: btn.dataset.keep }, "Merged — cabinets moved over ✓")) renderReview(); }
+        if (a === "find")    findPhoto(id, btn);
+        if (a === "upload")  openWidget(id, true);
+        if (a === "delete")  {
+          if (btn.dataset.armed) { if (await act("admin_delete_product", { p_product_id: id }, "Deleted")) renderReview(); }
+          else { btn.dataset.armed = "1"; btn.textContent = "Tap again to delete"; setTimeout(() => { btn.textContent = "Delete"; delete btn.dataset.armed; }, 3000); }
+        }
+      });
+    });
+  }
 
   function isMissing(p) {
     return !p.image_url || p.image_url === "NEEDS_MANUAL_IMAGE" || p.image_url.includes("sephora.com");
@@ -176,6 +252,7 @@
   }
 
   function render() {
+    if (filter === "review") return renderReview();
     const list = document.getElementById("list");
     const shown = products.filter(p => filter === "all" || isMissing(p));
     const missingCount = products.filter(isMissing).length;
@@ -210,7 +287,7 @@
     });
   }
 
-  function openWidget(productId) {
+  function openWidget(productId, fromReview = false) {
     const widget = cloudinary.createUploadWidget({
       cloudName: CLOUD_NAME,
       uploadPreset: UPLOAD_PRESET,
@@ -232,6 +309,7 @@
         if (!r.ok) throw new Error(data.error || "Save failed");
         const p = products.find(x => x.id === productId);
         if (p) p.image_url = imageUrl;
+        if (fromReview) await loadReview();
         render();
         toast("Image saved ✓");
       } catch (err) {
