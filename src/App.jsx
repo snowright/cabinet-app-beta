@@ -1078,7 +1078,8 @@ const DNA_PILL_STYLES = {
   skinConcern:  { bg: "#FDF2F0", border: "#F5C6C0", color: "#C0392B" },
 };
 
-function BeautyDNA({ skinType, skinConcerns = [], hairType, concernsPrivate = false }) {
+function BeautyDNA({ skinType: rawSkin, skinConcerns = [], hairType, concernsPrivate = false }) {
+  const skinType = rawSkin === "unknown" ? null : rawSkin;   // DB default, not a real answer
   const hasDNA = skinType || hairType || skinConcerns.length > 0;
   if (!hasDNA) return null;
   const s = DNA_PILL_STYLES;
@@ -1108,7 +1109,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
   const [username,      setUsername]      = useState((user?.handle || "").replace("@", ""));
   const [cabinetName,   setCabinetName]   = useState(user?.cabinetName || "");
   const [bio,           setBio]           = useState(user?.bio || "");
-  const [skinType,      setSkinType]      = useState(user?.skinType || "");
+  const [skinType,      setSkinType]      = useState(user?.skinType && user.skinType !== "unknown" ? user.skinType : "");
   const [hairType,      setHairType]      = useState(user?.hairType || "");
   const [skinConcerns,  setSkinConcerns]  = useState(user?.skinConcerns || []);
   const [concernsPublic, setConcernsPublic] = useState(!!user?.concernsPublic);
