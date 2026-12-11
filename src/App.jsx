@@ -633,7 +633,8 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
 
 const toCardProduct = (p) => {
   const pl = p.product_lines; const cat = pl?.category || p.category || "other";
-  return { id: p.id, name: pl?.name || p.line_name || p.name, brand: pl?.brands?.name || p.brand || "", category: cat,
+  // catalog matches (match_catalog) call it product_id, table rows call it id
+  return { id: p.id ?? p.product_id, name: pl?.name || p.line_name || p.name, brand: pl?.brands?.name || p.brand || "", category: cat,
     price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url || null, emoji: categoryEmoji(cat), color: categoryColor(cat) };
 };
 
@@ -3102,15 +3103,21 @@ export default function App() {
   // Scan results: add several at once, one confirmation
   const handleBulkAdd = async (list) => {
     if (!authedUser?.id || !list?.length) return;
-    let added = 0;
+    let added = 0, already = 0, failed = 0;
     for (const p of list) {
-      if (myProducts.some(m => m.id === p.id)) continue;
+      if (!p?.id) { failed++; continue; }
+      if (myProducts.some(m => m.id === p.id)) { already++; continue; }
       const { error } = await supabase.from("user_products").insert({ user_id: authedUser.id, product_id: p.id, status: "using" });
-      if (!error || error.code === "23505") added++;
+      if (!error) added++;
+      else if (error.code === "23505") already++;
+      else { failed++; console.warn("[bulkAdd]", error.message); }
     }
     await loadCabinet(authedUser.id);
-    if (added) toast(`Added ${added} to your cabinet ✓`, { action: { label: "View", onClick: () => setActiveTab("cabinet") } });
-    else toastError("Nothing was added — try again");
+    // every product the user checked is accounted for in the message
+    const extra = [already && `${already} already in your cabinet`, failed && `${failed} couldn't be added`].filter(Boolean).join(" · ");
+    if (failed && !added) toastError(`Couldn't add ${failed === 1 ? "that product" : "those products"} — try again`);
+    else if (added) toast(`Added ${added} to your cabinet ✓${extra ? " · " + extra : ""}`, { action: { label: "View", onClick: () => setActiveTab("cabinet") } });
+    else toast(`Already in your cabinet ✓`);
   };
 
   const handleAddProduct = async (product) => {
