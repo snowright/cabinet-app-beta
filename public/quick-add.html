@@ -276,6 +276,7 @@
     promptRows = data || [];
   }
   function promptState(p) {
+    if (p.is_evergreen) return '<span class="status has">Evergreen · shows when no prompt is live · never notifies</span>';
     if (p.status !== "scheduled") return '<span class="status">Draft</span>';
     if (new Date(p.starts_at) <= new Date()) return `<span class="status has">Live${p.notified_at ? " · notified" : ""}</span>`;
     return '<span class="status has">Scheduled</span>';
@@ -293,8 +294,8 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <input data-f="starts_at" type="datetime-local" value="${toLocalInput(p.starts_at)}" style="width:auto">
           <button class="btn" data-pa="save">Save</button>
-          ${p.status === "scheduled" ? '<button class="btn" data-pa="unschedule">Back to draft</button>' : '<button class="btn primary" data-pa="schedule">Schedule</button>'}
-          <button class="btn" data-pa="delete" style="color:var(--wine)">Delete</button>
+          ${p.is_evergreen ? "" : p.status === "scheduled" ? '<button class="btn" data-pa="unschedule">Back to draft</button>' : '<button class="btn primary" data-pa="schedule">Schedule</button>'}
+          ${p.is_evergreen ? "" : '<button class="btn" data-pa="delete" style="color:var(--wine)">Delete</button>'}
         </div></div>`).join("");
     list.querySelectorAll("[data-pa]").forEach(btn => btn.onclick = async () => {
       const a = btn.dataset.pa;
@@ -305,7 +306,8 @@
       }
       const card = btn.closest("[data-id]"); const id = card.dataset.id;
       const val = (f) => card.querySelector(`[data-f="${f}"]`).value.trim();
-      const fields = { question: val("question"), subtitle: val("subtitle") || null, starts_at: fromLocalInput(val("starts_at")) };
+      const fields = { question: val("question"), subtitle: val("subtitle") || null };
+      if (!promptRows.find(r => r.id === id)?.is_evergreen) fields.starts_at = fromLocalInput(val("starts_at"));
       let patch = null;
       if (a === "save") patch = fields;
       if (a === "schedule") { if (!fields.starts_at) return toast("Pick a start time first", true); patch = { ...fields, status: "scheduled" }; }

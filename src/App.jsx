@@ -1391,8 +1391,12 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 function usePrompts(currentUserId) {
   const [state, setState] = useState({ prompts: null, answers: [], people: {}, products: {} });
   const load = async () => {
-    const { data: prompts, error } = await supabase.from("prompts").select("id, question, subtitle, starts_at").order("starts_at", { ascending: false }).limit(8);
+    const [{ data: recent, error }, { data: evergreen }] = await Promise.all([
+      supabase.from("prompts").select("id, question, subtitle, starts_at, is_evergreen").eq("is_evergreen", false).order("starts_at", { ascending: false }).limit(8),
+      supabase.from("prompts").select("id, question, subtitle, starts_at, is_evergreen").eq("is_evergreen", true).limit(1),
+    ]);
     if (error) console.warn("[prompts]", error.message);
+    const prompts = [...(recent || []), ...(evergreen || [])];
     const ids = (prompts || []).map(p => p.id);
     const { data: answers } = ids.length ? await supabase.from("prompt_answers").select("id, prompt_id, user_id, product_ids, note, created_at, updated_at").in("prompt_id", ids).order("created_at", { ascending: false }).limit(300) : { data: [] };
     const uids = [...new Set((answers || []).map(a => a.user_id))];
@@ -1414,14 +1418,14 @@ function PromptCard({ prompt, answers, people, me, onOpen }) {
   const mine = list.find(a => a.user_id === me);
   const others = list.filter(a => a.user_id !== me);
   const lead = others.find(a => people[a.user_id]?.username === "symone") || others[0];
-  const isNew = Date.now() - new Date(prompt.starts_at).getTime() < 48 * 3600e3;
+  const isNew = !prompt.is_evergreen && Date.now() - new Date(prompt.starts_at).getTime() < 48 * 3600e3;
   const line = mine ? `You answered${others.length ? ` · ${others.length} ${others.length === 1 ? "other" : "others"}` : ""}`
     : lead ? `${handleOf(people[lead.user_id])}${others.length > 1 ? ` and ${others.length - 1} ${others.length === 2 ? "other" : "others"}` : ""} answered`
     : "Be the first to answer";
   return (
     <article onClick={onOpen} style={{ background: "#F5EEE4", borderRadius: 16, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12, marginBottom: 12, cursor: "pointer" }}>
       <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>{isNew ? "NEW PROMPT" : "PROMPT"}</div>
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>{prompt.is_evergreen ? "START HERE" : isNew ? "NEW PROMPT" : "PROMPT"}</div>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, lineHeight: 1.15, marginTop: 2, color: "#1A1A1A" }}>{prompt.question}</div>
         <div style={{ fontSize: 12, color: "#767676", marginTop: 2 }}>{line}</div>
       </div>
@@ -1572,7 +1576,8 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
   const promptData = usePrompts(currentUserId);
   const [promptSheet, setPromptSheet] = useState(null);   // prompt id
   const [answering, setAnswering]     = useState(null);   // prompt object
-  const livePrompt = promptData.prompts?.[0] || null;
+  // Always one prompt in Feed: the latest scheduled one, else the evergreen starter
+  const livePrompt = promptData.prompts?.find(p => !p.is_evergreen) || promptData.prompts?.find(p => p.is_evergreen) || null;
   useEffect(() => {   // opened from a "New prompt" notification
     if (!openPromptId || !promptData.prompts) return;
     const p = promptData.prompts.find(x => x.id === openPromptId);
