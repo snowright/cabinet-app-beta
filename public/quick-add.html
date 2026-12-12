@@ -102,6 +102,7 @@
       <button class="filter active" data-filter="all">All</button>
       <button class="filter" data-filter="missing">Missing only</button>
       <button class="filter" data-filter="review">Needs review <span id="reviewCount"></span></button>
+      <button class="filter" data-filter="prompts">Prompts</button>
       <span class="stat" id="stat"></span>
       <span class="who" id="who"></span>
     </div>
@@ -260,8 +261,71 @@
     }
   }
 
+  // ── Prompts: write, edit and schedule (admins only; RLS enforces it) ──
+  // Times are entered in Chicago time. Scheduled + start time passed = live in the app,
+  // and the scheduler sends one "New prompt" notification within ~10 minutes.
+  let promptRows = [];
+  const toLocalInput = (iso) => { if (!iso) return ""; const d = new Date(iso); const pad = n => String(n).padStart(2, "0");
+    const c = new Date(d.toLocaleString("en-US", { timeZone: "America/Chicago" })); return `${c.getFullYear()}-${pad(c.getMonth()+1)}-${pad(c.getDate())}T${pad(c.getHours())}:${pad(c.getMinutes())}`; };
+  const fromLocalInput = (v) => { if (!v) return null; const guess = new Date(v + "Z");   // treat as Chicago time
+    const offsetMin = (new Date(guess.toLocaleString("en-US", { timeZone: "UTC" })) - new Date(guess.toLocaleString("en-US", { timeZone: "America/Chicago" }))) / 60000;
+    return new Date(guess.getTime() + offsetMin * 60000).toISOString(); };
+  async function loadPrompts() {
+    const { data, error } = await sb.from("prompts").select("*").order("starts_at", { ascending: true, nullsFirst: false });
+    if (error) { toast(error.message, true); return; }
+    promptRows = data || [];
+  }
+  function promptState(p) {
+    if (p.status !== "scheduled") return '<span class="status">Draft</span>';
+    if (new Date(p.starts_at) <= new Date()) return `<span class="status has">Live${p.notified_at ? " · notified" : ""}</span>`;
+    return '<span class="status has">Scheduled</span>';
+  }
+  async function renderPrompts() {
+    await loadPrompts();
+    const list = document.getElementById("list");
+    document.getElementById("stat").textContent = `${promptRows.filter(p => p.status === "scheduled").length} scheduled · ${promptRows.filter(p => p.status === "draft").length} drafts`;
+    list.innerHTML = `<div class="rcard" style="display:block"><button class="btn primary" data-pa="new">+ New prompt</button>
+        <span class="meta" style="margin-left:10px">Times are Chicago time. Tip: 11am, every 2–3 days.</span></div>` +
+      promptRows.map(p => `<div class="rcard" data-id="${p.id}" style="display:block">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">${promptState(p)}</div>
+        <input data-f="question" value="${esc(p.question)}" maxlength="120" placeholder="Question" style="margin-bottom:6px">
+        <input data-f="subtitle" value="${esc(p.subtitle || "")}" maxlength="140" placeholder="Subtitle (optional)" style="margin-bottom:6px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input data-f="starts_at" type="datetime-local" value="${toLocalInput(p.starts_at)}" style="width:auto">
+          <button class="btn" data-pa="save">Save</button>
+          ${p.status === "scheduled" ? '<button class="btn" data-pa="unschedule">Back to draft</button>' : '<button class="btn primary" data-pa="schedule">Schedule</button>'}
+          <button class="btn" data-pa="delete" style="color:var(--wine)">Delete</button>
+        </div></div>`).join("");
+    list.querySelectorAll("[data-pa]").forEach(btn => btn.onclick = async () => {
+      const a = btn.dataset.pa;
+      if (a === "new") {
+        const { error } = await sb.from("prompts").insert({ question: "New prompt", status: "draft" });
+        if (error) return toast(error.message, true);
+        return renderPrompts();
+      }
+      const card = btn.closest("[data-id]"); const id = card.dataset.id;
+      const val = (f) => card.querySelector(`[data-f="${f}"]`).value.trim();
+      const fields = { question: val("question"), subtitle: val("subtitle") || null, starts_at: fromLocalInput(val("starts_at")) };
+      let patch = null;
+      if (a === "save") patch = fields;
+      if (a === "schedule") { if (!fields.starts_at) return toast("Pick a start time first", true); patch = { ...fields, status: "scheduled" }; }
+      if (a === "unschedule") patch = { status: "draft", notified_at: null };
+      if (a === "delete") {
+        if (!btn.dataset.armed) { btn.dataset.armed = "1"; btn.textContent = "Tap again to delete"; return; }
+        const { error } = await sb.from("prompts").delete().eq("id", id);
+        if (error) return toast(error.message, true);
+        toast("Deleted"); return renderPrompts();
+      }
+      const { error } = await sb.from("prompts").update(patch).eq("id", id);
+      if (error) return toast(error.message, true);
+      toast(a === "schedule" ? "Scheduled ✓" : a === "unschedule" ? "Back to draft" : "Saved ✓");
+      renderPrompts();
+    });
+  }
+
   function render() {
     if (filter === "review") return renderReview();
+    if (filter === "prompts") return renderPrompts();
     const list = document.getElementById("list");
     const shown = products.filter(p => filter === "all" || isMissing(p));
     const missingCount = products.filter(isMissing).length;

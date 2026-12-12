@@ -1384,11 +1384,207 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   );
 }
 
+// ─── PROMPTS (2026-12-11) ─────────────────────────────────────────────────────
+// A new question every 2–3 days during the beta. Answer = 1–3 products from your own cabinet
+// + one line. Answers show in Feed and in the prompt sheet; tapping a product opens it in
+// their cabinet (where likes + comments already live).
+function usePrompts(currentUserId) {
+  const [state, setState] = useState({ prompts: null, answers: [], people: {}, products: {} });
+  const load = async () => {
+    const { data: prompts, error } = await supabase.from("prompts").select("id, question, subtitle, starts_at").order("starts_at", { ascending: false }).limit(8);
+    if (error) console.warn("[prompts]", error.message);
+    const ids = (prompts || []).map(p => p.id);
+    const { data: answers } = ids.length ? await supabase.from("prompt_answers").select("id, prompt_id, user_id, product_ids, note, created_at, updated_at").in("prompt_id", ids).order("created_at", { ascending: false }).limit(300) : { data: [] };
+    const uids = [...new Set((answers || []).map(a => a.user_id))];
+    const pids = [...new Set((answers || []).flatMap(a => a.product_ids))];
+    const [{ data: ppl }, { data: prods }] = await Promise.all([
+      uids.length ? supabase.from("profiles_public").select("id, username, display_name, avatar_url, follower_count, following_count").in("id", uids) : Promise.resolve({ data: [] }),
+      pids.length ? supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").in("id", pids) : Promise.resolve({ data: [] }),
+    ]);
+    setState({ prompts: prompts || [], answers: answers || [], people: Object.fromEntries((ppl || []).map(x => [x.id, x])), products: Object.fromEntries((prods || []).map(x => [x.id, toCardProduct(x)])) });
+  };
+  useEffect(() => { if (currentUserId) load(); }, [currentUserId]);
+  return { ...state, reload: load };
+}
+const answersFor = (answers, promptId) => answers.filter(a => a.prompt_id === promptId);
+const handleOf = (p) => p?.username ? "@" + p.username : (p?.display_name || "someone");
+
+function PromptCard({ prompt, answers, people, me, onOpen }) {
+  const list = answersFor(answers, prompt.id);
+  const mine = list.find(a => a.user_id === me);
+  const others = list.filter(a => a.user_id !== me);
+  const lead = others.find(a => people[a.user_id]?.username === "symone") || others[0];
+  const isNew = Date.now() - new Date(prompt.starts_at).getTime() < 48 * 3600e3;
+  const line = mine ? `You answered${others.length ? ` · ${others.length} ${others.length === 1 ? "other" : "others"}` : ""}`
+    : lead ? `${handleOf(people[lead.user_id])}${others.length > 1 ? ` and ${others.length - 1} ${others.length === 2 ? "other" : "others"}` : ""} answered`
+    : "Be the first to answer";
+  return (
+    <article onClick={onOpen} style={{ background: "#F5EEE4", borderRadius: 16, padding: "14px 16px", display: "flex", alignItems: "center", gap: 12, marginBottom: 12, cursor: "pointer" }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>{isNew ? "NEW PROMPT" : "PROMPT"}</div>
+        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, lineHeight: 1.15, marginTop: 2, color: "#1A1A1A" }}>{prompt.question}</div>
+        <div style={{ fontSize: 12, color: "#767676", marginTop: 2 }}>{line}</div>
+      </div>
+      <button onClick={(e) => { e.stopPropagation(); onOpen(mine ? "view" : "answer"); }} style={{ height: 38, padding: "0 14px", borderRadius: 19, background: mine ? "#FFF" : "#1A140F", color: mine ? "#1A1A1A" : "#FDFAF7", border: mine ? "1.5px solid #E5E0D8" : "none", fontSize: 13, fontWeight: 500, flexShrink: 0 }}>{mine ? "See all" : "Answer"}</button>
+    </article>
+  );
+}
+
+function AnswerRow({ answer, person, products, onClose }) {
+  const items = answer.product_ids.map(id => products[id]).filter(Boolean);
+  return (
+    <div style={{ padding: "12px 0", borderBottom: "0.5px solid #F0EDE8" }}>
+      <div onClick={() => { onClose?.(); openProfile(answer.user_id); }} style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
+        <Avatar avatarUrl={person?.avatar_url} initials={(person?.display_name || person?.username || "C").slice(0, 2).toUpperCase()} size={28} />
+        <b style={{ fontSize: 13, fontWeight: 600 }}>{handleOf(person)}</b>
+        <span style={{ fontSize: 11, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>{timeAgo(answer.created_at)}</span>
+      </div>
+      {answer.note && <div style={{ fontSize: 14, color: "#333", lineHeight: 1.5, margin: "6px 0 0 36px" }}>{answer.note}</div>}
+      <div style={{ display: "flex", gap: 8, margin: "8px 0 0 36px", overflowX: "auto" }}>
+        {items.map(p => (
+          <button key={p.id} onClick={() => { onClose?.(); openProfile(answer.user_id, { productId: p.id }); }} style={{ display: "flex", alignItems: "center", gap: 8, background: "#F7F4F0", border: "none", borderRadius: 12, padding: 6, paddingRight: 10, flexShrink: 0, maxWidth: 220, textAlign: "left", cursor: "pointer" }}>
+            <ProductThumb product={p} width={34} height={42} radius={7} fontSize={14} />
+            <span style={{ minWidth: 0 }}>
+              <span style={{ display: "block", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.brand}</span>
+              <span style={{ display: "block", fontSize: 12, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PromptSheet({ data, promptId, me, onClose, onAnswer }) {
+  const [current, setCurrent] = useState(promptId);
+  const prompt = data.prompts?.find(p => p.id === current);
+  if (!prompt) return null;
+  const list = answersFor(data.answers, prompt.id);
+  const mine = list.find(a => a.user_id === me);
+  const others = list.filter(a => a.user_id !== me);
+  const earlier = (data.prompts || []).filter(p => p.id !== prompt.id);
+  return (
+    <BottomSheet onClose={onClose} padding="4px 20px 20px" keepFooter footer={
+      <AuthBtn label={mine ? "Edit your answer" : "Answer"} onClick={() => onAnswer(prompt)} />}>
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>PROMPT</div>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A", marginTop: 2 }}>{prompt.question}</div>
+      {prompt.subtitle && <div style={{ fontSize: 13, color: "#888", marginTop: 4 }}>{prompt.subtitle}</div>}
+      <div style={{ marginTop: 10 }}>
+        {mine && <AnswerRow answer={mine} person={data.people[me]} products={data.products} onClose={onClose} />}
+        {others.map(a => <AnswerRow key={a.id} answer={a} person={data.people[a.user_id]} products={data.products} onClose={onClose} />)}
+        {!list.length && <div style={{ textAlign: "center", padding: "28px 0", color: "#999", fontSize: 13 }}>No answers yet. Yours could be the first.</div>}
+      </div>
+      {earlier.length > 0 && (
+        <div style={{ marginTop: 18 }}>
+          <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#888", marginBottom: 8 }}>EARLIER PROMPTS</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {earlier.map(p => <button key={p.id} onClick={() => setCurrent(p.id)} style={{ border: "1.5px solid #E5E0D8", background: "#FFF", borderRadius: 18, padding: "8px 12px", fontSize: 12, color: "#555", textAlign: "left" }}>{p.question}</button>)}
+          </div>
+        </div>
+      )}
+    </BottomSheet>
+  );
+}
+
+const ANSWER_NOTE_MAX = 140;
+function AnswerSheet({ prompt, existing, myProducts, onAddProduct, onClose, onPosted, me }) {
+  const [selected, setSelected] = useState(existing?.product_ids || []);
+  const [note, setNote]         = useState(existing?.note || "");
+  const [filter, setFilter]     = useState("");
+  const [adding, setAdding]     = useState(false);
+  const [posting, setPosting]   = useState(false);
+  const pending = useRef([]);   // products added from here: select them once they're in the cabinet
+  useEffect(() => {
+    if (!pending.current.length) return;
+    const have = new Set(myProducts.map(p => p.id));
+    const ready = pending.current.filter(id => have.has(id));
+    if (ready.length) { pending.current = pending.current.filter(id => !ready.includes(id)); setSelected(s => [...new Set([...s, ...ready])].slice(0, 3)); }
+  }, [myProducts]);
+
+  const toggle = (id) => setSelected(s => s.includes(id) ? s.filter(x => x !== id) : s.length < 3 ? [...s, id] : (toast("Pick up to 3"), s));
+  const q = filter.trim().toLowerCase();
+  const shown = myProducts.filter(p => p.status !== "discontinued" && (!q || `${p.brand} ${p.name}`.toLowerCase().includes(q)));
+  const post = async () => {
+    if (!selected.length || posting) return;
+    setPosting(true);
+    const { error } = await supabase.from("prompt_answers").upsert({ prompt_id: prompt.id, user_id: me, product_ids: selected, note: note.trim() || null, updated_at: new Date().toISOString() }, { onConflict: "prompt_id,user_id" });
+    setPosting(false);
+    if (error) { console.warn("[answer]", error.message); toastError("Couldn't post — try again"); return; }
+    toast(existing ? "Answer updated ✓" : "Answer posted ✓");
+    onPosted();
+  };
+  const remove = async () => {
+    const { error } = await supabase.from("prompt_answers").delete().eq("id", existing.id);
+    if (error) { toastError(); return; }
+    toast("Answer removed"); onPosted();
+  };
+
+  if (adding) return <AddProductModal onClose={() => setAdding(false)} ownedIds={new Set(myProducts.map(p => p.id))}
+    onAdd={(p) => { pending.current.push(p.id); onAddProduct(p); setAdding(false); }}
+    onBulkAdd={(list) => { list.forEach(p => { pending.current.push(p.id); onAddProduct(p); }); setAdding(false); }} />;
+
+  return (
+    <BottomSheet onClose={onClose} maxHeight="94dvh" padding="4px 20px 16px" footer={
+      <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <AuthBtn label={selected.length ? (existing ? "Update answer" : `Post answer · ${selected.length}`) : "Pick 1 to 3 products"} onClick={post} loading={posting} disabled={!selected.length} />
+        {existing && <button onClick={remove} style={{ height: 40, border: "none", background: "none", color: "#C0392B", fontSize: 13 }}>Remove my answer</button>}
+      </div>}>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>{prompt.question}</div>
+      <div style={{ fontSize: 13, color: "#888", margin: "4px 0 12px" }}>Pick up to 3 from your cabinet · {selected.length}/3</div>
+      <textarea value={note} onChange={e => setNote(e.target.value.slice(0, ANSWER_NOTE_MAX))} placeholder="Add a line (optional)" rows={2}
+        style={{ width: "100%", resize: "none", border: "1.5px solid #E5E0D8", borderRadius: 12, padding: "10px 12px", fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", background: "#FFF", boxSizing: "border-box" }} />
+      <div style={{ fontSize: 10, color: "#BBB", fontFamily: "'DM Mono', monospace", textAlign: "right", margin: "2px 0 10px" }}>{note.length}/{ANSWER_NOTE_MAX}</div>
+      {myProducts.length > 6 && <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search your cabinet" type="search"
+        style={{ width: "100%", border: "1.5px solid #E5E0D8", borderRadius: 12, padding: "10px 12px", fontSize: 16, fontFamily: "'Jost', sans-serif", background: "#F7F4F0", boxSizing: "border-box", marginBottom: 10 }} />}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+        {shown.map(p => {
+          const on = selected.includes(p.id);
+          return (
+            <button key={p.id} onClick={() => toggle(p.id)} aria-pressed={on} style={{ position: "relative", padding: 0, border: `2px solid ${on ? "#1A140F" : "#EDE9E3"}`, borderRadius: 12, overflow: "hidden", background: "#FFF", textAlign: "left", cursor: "pointer" }}>
+              <ProductThumb product={p} height={84} fit="contain" />
+              <span style={{ display: "block", padding: "4px 6px 6px", fontSize: 10.5, lineHeight: 1.25, color: "#1A1A1A", height: 30, overflow: "hidden" }}>{p.name}</span>
+              {on && <span style={{ position: "absolute", top: 6, right: 6, width: 22, height: 22, borderRadius: "50%", background: "#1A140F", color: "#FFF", fontSize: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>✓</span>}
+            </button>
+          );
+        })}
+      </div>
+      <button onClick={() => setAdding(true)} style={{ width: "100%", marginTop: 12, padding: 14, background: "none", border: "1.5px dashed #D8D2CA", borderRadius: 12, fontSize: 13, color: "#555" }}>Not in your cabinet? <b style={{ fontWeight: 600 }}>Add it</b></button>
+    </BottomSheet>
+  );
+}
+
+// Feed card for someone's answer
+function AnswerFeedCard({ post, index }) {
+  return (
+    <div className="fade-up" style={{ background: "#FFF", borderRadius: 20, border: "1.5px solid #EDE9E3", padding: "14px 18px 6px", marginBottom: 12, animationDelay: `${index * 0.07}s`, opacity: 0 }}>
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>ANSWERED</div>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, lineHeight: 1.15, color: "#1A1A1A", margin: "2px 0 0" }}>{post.question}</div>
+      <AnswerRow answer={post.answer} person={post.person} products={post.products} />
+    </div>
+  );
+}
+
 // ─── FEED TAB ────────────────────────────────────────────────────────────────
-function FeedTab({ currentUserId }) {
+function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = null, onPromptOpened }) {
   const [filter,   setFilter]   = useState("all");
   const [posts,    setPosts]    = useState([]);
   const [loading,  setLoading]  = useState(true);
+  const promptData = usePrompts(currentUserId);
+  const [promptSheet, setPromptSheet] = useState(null);   // prompt id
+  const [answering, setAnswering]     = useState(null);   // prompt object
+  const livePrompt = promptData.prompts?.[0] || null;
+  useEffect(() => {   // opened from a "New prompt" notification
+    if (!openPromptId || !promptData.prompts) return;
+    const p = promptData.prompts.find(x => x.id === openPromptId);
+    if (p) { const mine = answersFor(promptData.answers, p.id).some(a => a.user_id === currentUserId); mine ? setPromptSheet(p.id) : setAnswering(p); }
+    onPromptOpened?.();
+  }, [openPromptId, promptData.prompts]);
+  // Answers from other people, as Feed cards
+  const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => a.user_id !== currentUserId && promptData.people[a.user_id]).slice(0, 15).map(a => ({
+    id: "answer-" + a.id, kind: "answer", createdAt: a.updated_at || a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,
+    question: promptData.prompts?.find(p => p.id === a.prompt_id)?.question || "",
+  }));
+  const stream = [...posts, ...answerPosts].sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt));
 
   useEffect(() => {
     if (!currentUserId) return;
@@ -1425,12 +1621,19 @@ function FeedTab({ currentUserId }) {
               <div className="skeleton" style={{ height: 90, borderRadius: 12 }} />
             </div>
           ))
-        ) : posts.length === 0 ? (
-          <FeedEmptyState />
-        ) : (
-          posts.map((post, i) => <FeedPostCard key={post.id} post={post} index={i} />)
-        )}
+        ) : (<>
+          {livePrompt && <PromptCard prompt={livePrompt} answers={promptData.answers} people={promptData.people} me={currentUserId}
+            onOpen={(mode) => mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id)} />}
+          {stream.length === 0
+            ? <FeedEmptyState />
+            : stream.map((post, i) => post.kind === "answer" ? <AnswerFeedCard key={post.id} post={post} index={i} /> : <FeedPostCard key={post.id} post={post} index={i} />)}
+        </>)}
       </div>
+      {promptSheet && <PromptSheet data={promptData} promptId={promptSheet} me={currentUserId} onClose={() => setPromptSheet(null)}
+        onAnswer={(p) => { setPromptSheet(null); setAnswering(p); }} />}
+      {answering && <AnswerSheet prompt={answering} me={currentUserId} myProducts={myProducts} onAddProduct={onAddProduct}
+        existing={answersFor(promptData.answers, answering.id).find(a => a.user_id === currentUserId)}
+        onClose={() => setAnswering(null)} onPosted={async () => { const id = answering.id; setAnswering(null); await promptData.reload(); setPromptSheet(id); }} />}
     </div>
   );
 }
@@ -3574,6 +3777,7 @@ export default function App() {
   const [profileView, setProfileView]   = useState(null);   // { user, productId } — someone else's cabinet, openable from anywhere
   const [followVersion, setFollowVersion] = useState(0);    // bump → Discover reloads who you follow
   const [ownProductToOpen, setOwnProductToOpen] = useState(null);
+  const [promptToOpen, setPromptToOpen] = useState(null);
   useImageUpdates((id, url) => setMyProducts(prev => prev.map(withImage(id, url))));
   const [showNotifyAsk, setShowNotifyAsk] = useState(false);
   useEffect(() => {
@@ -3619,6 +3823,7 @@ export default function App() {
     const [kind, val] = (pending.open || "").split(":");
     if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val), 300);
     else if (kind === "user" && val) setTimeout(() => openProfile({ username: val }), 300);
+    else if (kind === "prompt" && val) { setProfileView(null); setActiveTab("feed"); setPromptToOpen(val); }
   };
   // App was closed: the link arrived in the address (saved above), handled once signed in
   useEffect(() => {
@@ -3900,7 +4105,7 @@ export default function App() {
   if (!authedUser) return shell(<AuthGate onAuthenticated={handleAuthenticated} />);
 
   return shell(<>
-    {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} />}
+    {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)} />}
     {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
     {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {profileView && (

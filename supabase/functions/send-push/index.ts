@@ -5,6 +5,7 @@
 //   • at most 3 pushes per person per 24h
 //   • dead subscriptions (404/410) are retired automatically
 // Every decision is written to push_log, which also records opens (for "% opened").
+// Also: { prompt_id } from the prompt scheduler → one "New prompt" notification per opted-in person.
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -24,7 +25,9 @@ Deno.serve(async (req) => {
   }
   if (req.headers.get("x-push-secret") !== cfg!.hook_secret) return json({ error: "unauthorized" }, 401);
 
-  const { activity_id } = await req.json().catch(() => ({}));
+  const reqBody = await req.json().catch(() => ({}));
+  if (reqBody.prompt_id) return await sendPrompt(String(reqBody.prompt_id));
+  const { activity_id } = reqBody;
   const { data: a } = await sb.from("activity").select("id, recipient_id, actor_id, kind, product_id, body, read_at").eq("id", activity_id).maybeSingle();
   if (!a) return json({ skipped: "no activity" });
   const log = (status: string, devices = 0) => sb.from("push_log").insert({ recipient_id: a.recipient_id, activity_id: a.id, kind: a.kind, status, devices });
@@ -35,15 +38,8 @@ Deno.serve(async (req) => {
   const { data: me } = await sb.from("profiles").select("timezone, deleted_at").eq("id", a.recipient_id).maybeSingle();
   if (!me || me.deleted_at) { await log("skipped_user"); return json({ skipped: "user" }); }
 
-  // Quiet hours in the recipient's time zone
-  let hour = 12;
-  try { hour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: me.timezone || "America/Chicago" }).format(new Date())); } catch { /* bad tz → treat as daytime */ }
-  if (hour >= QUIET_FROM || hour < QUIET_TO) { await log("skipped_quiet"); return json({ skipped: "quiet hours" }); }
-
-  // Daily cap
-  const since = new Date(Date.now() - 864e5).toISOString();
-  const { count } = await sb.from("push_log").select("id", { count: "exact", head: true }).eq("recipient_id", a.recipient_id).eq("status", "sent").gte("sent_at", since);
-  if ((count || 0) >= DAILY_CAP) { await log("skipped_cap"); return json({ skipped: "cap" }); }
+  if (isQuiet(me.timezone)) { await log("skipped_quiet"); return json({ skipped: "quiet hours" }); }
+  if (await overCap(a.recipient_id)) { await log("skipped_cap"); return json({ skipped: "cap" }); }
 
   const { data: subs } = await sb.from("push_subscriptions").select("id, endpoint, p256dh, auth").eq("user_id", a.recipient_id).is("revoked_at", null);
   if (!subs?.length) { await log("no_device"); return json({ skipped: "no device" }); }
@@ -63,6 +59,23 @@ Deno.serve(async (req) => {
   const { count: unread } = await sb.from("activity").select("id", { count: "exact", head: true }).eq("recipient_id", a.recipient_id).is("read_at", null);
   const payload = JSON.stringify({ title: who, body: text, url, badge: unread || 0, tag: `${a.kind}-${a.product_id || a.actor_id}` });
 
+  const sent = await deliver(subs, payload);
+  await log(sent ? "sent" : "failed", sent);
+  return json({ sent, devices: subs.length });
+});
+
+// ── shared rules ──
+function isQuiet(tz: string | null) {
+  let hour = 12;
+  try { hour = Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: tz || "America/Chicago" }).format(new Date())); } catch { /* bad tz → daytime */ }
+  return hour >= QUIET_FROM || hour < QUIET_TO;
+}
+async function overCap(userId: string) {
+  const since = new Date(Date.now() - 864e5).toISOString();
+  const { count } = await sb.from("push_log").select("id", { count: "exact", head: true }).eq("recipient_id", userId).eq("status", "sent").gte("sent_at", since);
+  return (count || 0) >= DAILY_CAP;
+}
+async function deliver(subs: { id: string; endpoint: string; p256dh: string; auth: string }[], payload: string) {
   let sent = 0;
   for (const s of subs) {
     try {
@@ -73,6 +86,28 @@ Deno.serve(async (req) => {
       else console.warn("[send-push]", e?.statusCode, e?.body || e?.message);
     }
   }
-  await log(sent ? "sent" : "failed", sent);
-  return json({ sent, devices: subs.length });
-});
+  return sent;
+}
+
+// ── new prompt → everyone who turned notifications on (one each; quiet hours + cap still apply) ──
+async function sendPrompt(promptId: string) {
+  const { data: prompt } = await sb.from("prompts").select("id, question, status, starts_at").eq("id", promptId).maybeSingle();
+  if (!prompt || prompt.status !== "scheduled") return json({ skipped: "prompt not live" });
+  const { data: subs } = await sb.from("push_subscriptions").select("id, user_id, endpoint, p256dh, auth").is("revoked_at", null);
+  const byUser = new Map<string, any[]>();
+  for (const s of subs || []) { if (!byUser.has(s.user_id)) byUser.set(s.user_id, []); byUser.get(s.user_id)!.push(s); }
+  let people = 0;
+  for (const [userId, list] of byUser) {
+    const log = (status: string, devices = 0) => sb.from("push_log").insert({ recipient_id: userId, activity_id: prompt.id, kind: "prompt", status, devices });
+    const { data: me } = await sb.from("profiles").select("timezone, deleted_at").eq("id", userId).maybeSingle();
+    if (!me || me.deleted_at) { await log("skipped_user"); continue; }
+    if (isQuiet(me.timezone)) { await log("skipped_quiet"); continue; }
+    if (await overCap(userId)) { await log("skipped_cap"); continue; }
+    const { count: unread } = await sb.from("activity").select("id", { count: "exact", head: true }).eq("recipient_id", userId).is("read_at", null);
+    const payload = JSON.stringify({ title: "New prompt", body: prompt.question, url: `/?open=prompt:${prompt.id}&n=${prompt.id}`, badge: unread || 0, tag: `prompt-${prompt.id}` });
+    const sent = await deliver(list, payload);
+    await log(sent ? "sent" : "failed", sent);
+    if (sent) people++;
+  }
+  return json({ prompt: prompt.id, people });
+}
