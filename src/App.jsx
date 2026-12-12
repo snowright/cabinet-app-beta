@@ -1097,6 +1097,7 @@ function RollupFeedCard({ post, index, ownedIds }) {
 
 // ─── FEED POST CARD ──────────────────────────────────────────────────────────
 function FeedPostCard({ post, index, owned = false }) {
+  const mine = !!post.mine;
   const [imgFailed, setImgFailed] = useState(false);
   const goProfile = () => post.ownerId && openProfile(post.ownerId);
   const goProduct = () => post.ownerId && openProfile(post.ownerId, { productId: post.product.id });
@@ -1106,7 +1107,7 @@ function FeedPostCard({ post, index, owned = false }) {
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
         <div onClick={goProfile} style={{ cursor: "pointer" }}><Avatar avatarUrl={post.avatarUrl} initials={post.initials || post.avatar} size={40} /></div>
         <div style={{ flex: 1 }}>
-          <div onClick={goProfile} style={{ fontWeight: 600, fontSize: 14, color: "#1A1A1A", cursor: "pointer", display: "inline-block" }}>{post.user}</div>
+          <div onClick={goProfile} style={{ fontWeight: 600, fontSize: 14, color: "#1A1A1A", cursor: "pointer", display: "inline-block" }}>{post.user}{mine && <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 500, color: "#8B6F47", background: "#F5EEE4", borderRadius: 10, padding: "2px 7px", fontFamily: "'DM Mono', monospace", verticalAlign: "middle" }}>You</span>}</div>
           <div style={{ fontSize: 11, color: "#BBB", fontFamily: "'DM Mono', monospace" }}>{post.handle} · {post.time}</div>
         </div>
       </div>
@@ -1123,14 +1124,14 @@ function FeedPostCard({ post, index, owned = false }) {
           <div style={{ display: "flex", gap: 6 }}>
             {post.product.retailer && <span style={{ background: retailerBg(post.product.retailer), color: retailerColor(post.product.retailer), fontSize: 10, fontWeight: 600, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace" }}>{post.product.retailer}</span>}
             {post.product.price && <span style={{ background: "#F0EDE8", color: "#888", fontSize: 10, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace" }}>{post.product.price}</span>}
-            {owned && <InCabinetChip />}
+            {owned && !mine && <InCabinetChip />}
           </div>
         </div>
       </div>
       {post.note && (
         <div style={{ fontSize: 13, color: "#555", lineHeight: 1.6, fontStyle: "italic", borderLeft: "2px solid #E8D5BC", padding: "2px 0 2px 12px", margin: "-2px 0 14px" }}>"{post.note}"</div>
       )}
-      <SocialBar ownerId={post.ownerId} productId={post.product.id} ownerHandle={post.handle} productName={post.product.name} initial={post.social} />
+      <SocialBar ownerId={post.ownerId} productId={post.product.id} ownerHandle={post.handle} productName={post.product.name} initial={post.social} mine={mine} />
     </div>
   );
 }
@@ -1649,11 +1650,12 @@ function AnswerSheet({ prompt, existing, myProducts, onAddProduct, onClose, onPo
 
 // Feed card for someone's answer
 function AnswerFeedCard({ post, index, ownedIds }) {
+  const mine = !!post.mine;
   return (
     <div className="fade-up" style={{ background: "#FFF", borderRadius: 20, border: "1.5px solid #EDE9E3", padding: "14px 18px 6px", marginBottom: 12, animationDelay: `${index * 0.07}s`, opacity: 0 }}>
-      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>ANSWERED</div>
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>{mine ? "YOU ANSWERED" : "ANSWERED"}</div>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, lineHeight: 1.15, color: "#1A1A1A", margin: "2px 0 0" }}>{post.question}</div>
-      <AnswerRow answer={post.answer} person={post.person} products={post.products} ownedIds={ownedIds} />
+      <AnswerRow answer={post.answer} person={post.person} products={post.products} ownedIds={mine ? null : ownedIds} />
     </div>
   );
 }
@@ -1791,8 +1793,8 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
     onPromptOpened?.();
   }, [openPromptId, promptData.prompts]);
   // Answers from other people, as Feed cards
-  const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => a.user_id !== currentUserId && promptData.people[a.user_id]).slice(0, 15).map(a => ({
-    id: "answer-" + a.id, kind: "answer", createdAt: a.updated_at || a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,
+  const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => promptData.people[a.user_id]).slice(0, 15).map(a => ({
+    id: "answer-" + a.id, kind: "answer", mine: a.user_id === currentUserId, createdAt: a.updated_at || a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,
     question: promptData.prompts?.find(p => p.id === a.prompt_id)?.question || "",
   }));
   const stream = capStreaks([...posts, ...answerPosts].sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt)));
@@ -1932,25 +1934,28 @@ async function loadFeed(userId, categoryFilter = "all") {
   try {
     const { data: notePosts } = await supabase.from("feed_posts")
       .select("id, user_id, product_id, note, created_at")
-      .eq("post_type", "note").neq("user_id", userId)
+      .eq("post_type", "note")   // includes your own notes (shown as "You"); plain adds stay others-only
       .order("created_at", { ascending: false }).limit(20);
     if (notePosts?.length) {
       const uids = [...new Set(notePosts.map(n => n.user_id))];
       const pids = [...new Set(notePosts.map(n => n.product_id))];
-      const [{ data: people }, { data: prods }] = await Promise.all([
+      const [{ data: people }, { data: prods }, { data: stillOwned }] = await Promise.all([
         supabase.from("profiles_public").select("id, username, display_name, avatar_url").in("id", uids),
         supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").in("id", pids),
+        supabase.from("user_products").select("user_id, product_id").in("user_id", uids).in("product_id", pids).is("deleted_at", null),
       ]);
+      // A note only shows while the product is still in that person's cabinet
+      const owned = new Set((stillOwned || []).map(r => `${r.user_id}-${r.product_id}`));
       const pBy = Object.fromEntries((people || []).map(x => [x.id, x]));
       const prBy = Object.fromEntries((prods || []).map(x => [x.id, x]));
       for (const n of notePosts) {
         const who = pBy[n.user_id], pr = prBy[n.product_id];
-        if (!who || !pr || !n.note) continue;
+        if (!who || !pr || !n.note || !owned.has(`${n.user_id}-${n.product_id}`)) continue;
         const pl = pr.product_lines, cat = pl?.category || "other";
         if (categoryFilter !== "all" && cat !== categoryFilter) continue;
         const name = who.display_name || who.username || "cabinet. user";
         posts.push({
-          id: "note-" + n.id, kind: "note", note: n.note, createdAt: n.created_at, key: `${n.user_id}-${n.product_id}`, ownerId: n.user_id,
+          id: "note-" + n.id, kind: "note", mine: n.user_id === userId, note: n.note, createdAt: n.created_at, key: `${n.user_id}-${n.product_id}`, ownerId: n.user_id,
           user: name, handle: who.username ? "@" + who.username : "@user",
           initials: name.split(/[\s._-]/).map(x => x[0]).filter(Boolean).join("").slice(0,2).toUpperCase() || "CB",
           avatarUrl: who.avatar_url || null, avatarColor: stringToColor(who.id), time: timeAgo(n.created_at),
@@ -2170,7 +2175,7 @@ async function shareLink({ handle, productId, title, text }) {
 
 // ─── SOCIAL BAR — like · comment · share for a product in someone's cabinet ──
 // One thread per (owner, product): the feed card and the cabinet product sheet share it.
-function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false }) {
+function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false }) {
   const [likes, setLikes]       = useState(initial?.likes ?? 0);
   const [liked, setLiked]       = useState(initial?.liked_by_me ?? false);
   const [comments, setComments] = useState(initial?.comments ?? 0);
@@ -2205,10 +2210,12 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
   return (
     <>
       <div style={{ display: "flex", gap: compact ? 14 : 16, alignItems: "center" }}>
-        <button onClick={toggleLike} aria-label={liked ? "Unlike" : "Like"} style={{ ...btn, color: liked ? "#D4006A" : "#BBB" }}>
-          <span style={{ fontSize: 18, transform: liked ? "scale(1.15)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>{liked ? "♥" : "♡"}</span>
-          {likes > 0 && likes}
-        </button>
+        {mine
+          ? (likes > 0 && <span aria-label={`${likes} likes`} style={{ ...btn, cursor: "default", color: "#D4006A" }}><span style={{ fontSize: 18 }}>♥</span>{likes}</span>)
+          : <button onClick={toggleLike} aria-label={liked ? "Unlike" : "Like"} style={{ ...btn, color: liked ? "#D4006A" : "#BBB" }}>
+              <span style={{ fontSize: 18, transform: liked ? "scale(1.15)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>{liked ? "♥" : "♡"}</span>
+              {likes > 0 && likes}
+            </button>}
         <button onClick={() => setShowComments(true)} aria-label="Comments" style={{ ...btn, color: "#999" }}>
           <span style={{ fontSize: 15 }}>💬</span>{comments > 0 ? comments : (compact ? "" : "Comment")}
         </button>
