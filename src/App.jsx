@@ -1021,7 +1021,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
 
   return (
     <BottomSheet onClose={onClose} maxHeight="94dvh" padding="4px 20px 20px" footer={
-      <button disabled={!ready.length} onClick={() => onDone(ready.map(r => r.chosen))} style={{ width: "100%", height: 52, background: ready.length ? "#1A1A1A" : "#D8D2CA", color: "#FFF", border: "none", borderRadius: 14, fontSize: 15, fontWeight: 500 }}>
+      <button disabled={!ready.length} onClick={() => onDone(ready.map(r => ({ ...r.chosen, shade: (r.chosen.shade || "").trim() })))} style={{ width: "100%", height: 52, background: ready.length ? "#1A1A1A" : "#D8D2CA", color: "#FFF", border: "none", borderRadius: 14, fontSize: 15, fontWeight: 500 }}>
         {ready.length ? `Add ${ready.length} to my cabinet` : "Nothing selected"}
       </button>}>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A" }}>{rows.length ? `We found ${rows.length} ${rows.length === 1 ? "product" : "products"}` : "No products found"}</div>
@@ -1029,22 +1029,32 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
         {rows.length ? [counts.ready && `${counts.ready} ready`, counts.owned && `${counts.owned} owned`, counts.look && `${counts.look} need a look`].filter(Boolean).join(" · ") : "Try a closer photo with the labels facing you."}
       </div>
 
-      {rows.filter(r => r.kind === "ready" || r.kind === "owned").map(r => (
-        <button key={r.key} onClick={() => r.kind === "ready" && update(r.key, { checked: !r.checked })} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "8px 0", border: "none", borderBottom: "0.5px solid #F0EDE8", background: "none", textAlign: "left", opacity: r.kind === "owned" ? 0.55 : 1, cursor: r.kind === "ready" ? "pointer" : "default", fontFamily: "'Jost', sans-serif" }}>
+      {rows.filter(r => r.kind === "ready" || r.kind === "owned").map(r => {
+        const askShade = r.kind === "ready" && r.checked && !r.chosen.shadeFromScan && SHADE_CATS.includes(r.chosen.category || r.category);
+        return (<Fragment key={r.key}>
+        <button onClick={() => r.kind === "ready" && update(r.key, { checked: !r.checked })} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "8px 0", border: "none", borderBottom: askShade ? "none" : "0.5px solid #F0EDE8", background: "none", textAlign: "left", opacity: r.kind === "owned" ? 0.55 : 1, cursor: r.kind === "ready" ? "pointer" : "default", fontFamily: "'Jost', sans-serif" }}>
           <span style={{ position: "relative", flexShrink: 0 }}>
             <ProductThumb product={r.chosen} width={40} height={52} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3" }} />
             {photoPending(r.chosen.id) && <PhotoPendingOverlay />}
           </span>
           <span style={{ flex: 1, minWidth: 0 }}>
             <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888" }}>{r.chosen.brand}</span>
-            <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}{r.chosen.shade ? <span style={{ color: "#8B6F47" }}> · {r.chosen.shade}</span> : null}</span>
+            <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}{r.chosen.shade && !askShade ? <span style={{ color: "#8B6F47" }}> · {r.chosen.shade}</span> : null}</span>
             {photoPending(r.chosen.id) && <span style={{ display: "block", fontSize: 10, color: "#8B6F47", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Photo on the way · you can keep going</span>}
           </span>
           {r.kind === "owned"
             ? <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#4A7C59" }}>✓ owned</span>
             : <span aria-label={r.checked ? "Selected" : "Not selected"} style={{ width: 24, height: 24, borderRadius: 7, background: r.checked ? "#1A1A1A" : "#FFF", border: r.checked ? "none" : "1.5px solid #D8D2CA", color: "#FFF", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{r.checked ? "✓" : ""}</span>}
         </button>
-      ))}
+        {askShade && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "0 0 10px 52px", borderBottom: "0.5px solid #F0EDE8" }}>
+            <input value={r.chosen.shade || ""} maxLength={60} placeholder="What shade? (optional)" aria-label={`Shade for ${r.chosen.name}`}
+              onChange={e => update(r.key, { chosen: { ...r.chosen, shade: e.target.value } })}
+              style={{ flex: 1, minWidth: 0, height: 34, border: "1px solid #E5E0D8", borderRadius: 10, padding: "0 10px", fontSize: 16, fontFamily: "'Jost', sans-serif", background: "#FFF", color: "#1A1A1A", outline: "none" }} />
+          </div>
+        )}
+        </Fragment>);
+      })}
 
       {rows.filter(r => r.kind === "partial").map(r => (
         <div key={r.key} style={{ background: "#F7F4F0", borderRadius: 14, padding: 12, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}>
