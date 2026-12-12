@@ -150,6 +150,11 @@
     document.getElementById("signinErr").textContent = msg;
   }
 
+  // Opened from the daily "waiting for review" push → start on Needs review
+  if (location.hash === "#review") {
+    filter = "review";
+    document.querySelectorAll("button.filter").forEach(b => b.classList.toggle("active", b.dataset.filter === "review"));
+  }
   async function showApp(session) {
     document.getElementById("signin").style.display = "none";
     document.getElementById("app").style.display = "block";
@@ -157,6 +162,7 @@
     document.getElementById("signout").onclick = async () => { await sb.auth.signOut(); products = []; showSignIn(); };
     await load();
     await loadReview();
+    if (filter === "review") render();
     loadPushPool();
   }
   // Notification pool (people who turned notifications on) — admins only
@@ -337,22 +343,59 @@
     if (error) { list.innerHTML = ""; return toast(error.message, true); }
     const rows = (data || []).filter(r => showTest || !r.is_test);
     const age = (r) => (Date.now() - new Date(r.joined)) / 864e5;
-    const back = (r, d) => age(r) < d ? '<span class="meta">—</span>' : r.last_seen && new Date(r.last_seen) - new Date(r.joined) >= d * 864e5 ? '<span class="status has">yes</span>' : '<span class="status missing">no</span>';
+    const cameBack = (r, d) => r.last_seen && new Date(r.last_seen) - new Date(r.joined) >= d * 864e5;
+    const back = (r, d) => age(r) < d ? '<span class="meta">—</span>' : cameBack(r, d) ? '<span class="status has">yes</span>' : '<span class="status missing">no</span>';
     const d3 = rows.filter(r => age(r) >= 3), d7 = rows.filter(r => age(r) >= 7);
     const pct = (a, b) => b.length ? Math.round(100 * a.length / b.length) + "%" : "—";
-    const backN = (set, d) => set.filter(r => r.last_seen && new Date(r.last_seen) - new Date(r.joined) >= d * 864e5);
+    const sum = (k) => rows.reduce((n, r) => n + Number(r[k] || 0), 0);
     const social = rows.filter(r => r.following + r.likes + r.comments + r.answers > 0);
-    document.getElementById("stat").innerHTML = `<b>${rows.length}</b> people · back after day 3: <b>${pct(backN(d3, 3), d3)}</b> · day 7: <b>${pct(backN(d7, 7), d7)}</b> · did something social: <b>${pct(social, rows)}</b> · notifications on: <b>${pct(rows.filter(r => r.push_on), rows)}</b>`;
-    const th = (t) => `<th style="text-align:left;padding:6px 8px;font-size:11px;color:var(--muted);font-weight:500;white-space:nowrap">${t}</th>`;
+    const tile = (label, value, sub = "") => `<div style="flex:1 1 130px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px">
+      <div style="font-size:11px;color:var(--muted)">${label}</div><div style="font-size:24px;font-weight:600;margin-top:2px">${value}</div>${sub ? `<div class="meta" style="font-size:11px;color:var(--muted)">${sub}</div>` : ""}</div>`;
+    document.getElementById("stat").textContent = "";
+    const th = (t, tip = "") => `<th title="${tip}" style="text-align:left;padding:6px 8px;font-size:11px;color:var(--muted);font-weight:500;white-space:nowrap">${t}</th>`;
     const td = (v) => `<td style="padding:8px;border-top:1px solid var(--line);font-size:13px;white-space:nowrap">${v}</td>`;
-    list.innerHTML = `<div class="rcard" style="display:block;overflow-x:auto">
+    list.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        ${tile("Testers", rows.length)}
+        ${tile("Products added", sum("products"), `${sum("day0_adds")} on day 0 · ${sum("later_adds")} after`)}
+        ${tile("New to the catalog", sum("new_to_catalog"), "products nobody had before")}
+        ${tile("Back after day 3", pct(d3.filter(r => cameBack(r, 3)), d3), `${d3.length} eligible`)}
+        ${tile("Back after day 7", pct(d7.filter(r => cameBack(r, 7)), d7), `${d7.length} eligible`)}
+        ${tile("Did something social", pct(social, rows), `notifications on: ${pct(rows.filter(r => r.push_on), rows)}`)}
+      </div>
+      <div class="rcard" style="display:block;overflow-x:auto">
       <label class="meta" style="display:inline-flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="showTest" ${showTest ? "checked" : ""} style="width:auto"> Show test accounts</label>
-      <table style="border-collapse:collapse;width:100%"><thead><tr>${["Person", "Joined", "Last active", "Back d3", "Back d7", "Products", "Notes", "Following", "Answers", "Likes · comments", "Notifs", "Opened", "Surveys"].map(th).join("")}</tr></thead>
-      <tbody>${rows.map(r => `<tr>${[
-        `<b>@${esc(r.username || "?")}</b>${r.is_test ? ' <span class="meta">test</span>' : ""}`, ago(r.joined), ago(r.last_seen), back(r, 3), back(r, 7),
-        r.products, r.notes, r.following, r.answers, `${r.likes} · ${r.comments}`, r.push_on ? "on" : "off", `${r.pushes_opened}/${r.pushes_sent}`,
-        (r.surveys_done || []).join(", ") || "—"].map(td).join("")}</tr>`).join("")}</tbody></table></div>`;
+      <span class="meta" style="margin-left:12px">Tap a person to see everything they've done.</span>
+      <table style="border-collapse:collapse;width:100%"><thead><tr>${[
+        th("Person"), th("Joined"), th("Last active"), th("Days active wk 1", "Days they opened the app in their first 7"), th("Back d3"), th("Back d7"),
+        th("Day 0 adds"), th("Adds since"), th("New to catalog", "Products they brought that nobody had"), th("Notes"), th("Following"), th("Answers"),
+        th("Likes · comments"), th("Notifs"), th("Opened"), th("Surveys")].join("")}</tr></thead>
+      <tbody>${rows.map(r => `<tr data-uid="${r.id}" data-handle="${esc(r.username || "?")}" style="cursor:pointer">${[
+        `<b>@${esc(r.username || "?")}</b>${r.is_test ? ' <span class="meta">test</span>' : ""}`, ago(r.joined), ago(r.last_seen),
+        age(r) < 1 ? '<span class="meta">day 0</span>' : `${r.active_days_wk1}/7`, back(r, 3), back(r, 7),
+        r.day0_adds, r.later_adds, r.new_to_catalog, r.notes, r.following, r.answers, `${r.likes} · ${r.comments}`,
+        r.push_on ? "on" : "off", `${r.pushes_opened}/${r.pushes_sent}`, (r.surveys_done || []).join(", ") || "—"].map(td).join("")}</tr>`).join("")}</tbody></table></div>
+      <div id="timeline"></div>`;
     document.getElementById("showTest").onchange = (e) => { showTest = e.target.checked; renderTesters(); };
+    list.querySelectorAll("tr[data-uid]").forEach(tr => tr.onclick = () => showTimeline(tr.dataset.uid, tr.dataset.handle));
+  }
+  async function showTimeline(uid, handle) {
+    const box = document.getElementById("timeline");
+    box.innerHTML = '<div class="loading">Loading…</div>';
+    const { data, error } = await sb.rpc("admin_tester_activity", { p_user: uid });
+    if (error) { box.innerHTML = ""; return toast(error.message, true); }
+    const icon = { added: "＋", answered: "✎", commented: "💬", followed: "→" };
+    const when = (t) => new Date(t).toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    box.innerHTML = `<div class="rcard" style="display:block">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-size:15px">@${esc(handle)}</b><span class="meta">${(data || []).length} things, newest first</span>
+        <button class="btn" id="closeTl" style="margin-left:auto">Close</button></div>
+      ${(data || []).map(a => `<div style="display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:13px">
+        <span style="width:18px;text-align:center;color:var(--accent)">${icon[a.kind] || "•"}</span>
+        <div style="flex:1;min-width:0"><div><span class="meta">${esc(a.kind)}</span> <b style="font-weight:500">${esc(a.title)}</b>${a.new_product ? ' <span class="pill">new to catalog</span>' : ""}</div>
+        ${a.detail ? `<div style="color:var(--muted);margin-top:2px">"${esc(a.detail)}"</div>` : ""}</div>
+        <span class="meta" style="white-space:nowrap">${when(a.at)}</span></div>`).join("") || '<div class="meta">Nothing yet.</div>'}
+    </div>`;
+    document.getElementById("closeTl").onclick = () => { box.innerHTML = ""; };
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   // ── Surveys: edit questions, go live, read answers ──

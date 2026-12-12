@@ -3534,6 +3534,7 @@ async function savePushSubscription() {
   if (error) throw error;
 }
 async function recordNotifChoice(userId, status) {
+  try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {}
   if (!userId) return;
   await supabase.from("profiles").update({ notif_status: status, notif_asked_at: new Date().toISOString() }).eq("id", userId);
 }
@@ -4099,7 +4100,9 @@ export default function App() {
     // Allowed already → refresh this device's subscription (keeps the pool current, revives dead ones)
     if (notifPermission() === "granted") { savePushSubscription().catch(e => console.warn("[push refresh]", e)); return; }
     // Never asked, inside the Home Screen app → ask once, a moment after opening
-    if (notifPermission() === "default" && isStandalone() && !authedUser.notifAskedAt) {
+    // Asked once per device (a new Home Screen install, like the move to my-cabinet.app, asks again)
+    let askedHere = false; try { askedHere = localStorage.getItem("cabinet_notif_asked_here") === "1"; } catch {}
+    if (notifPermission() === "default" && isStandalone() && !askedHere) {
       const t = setTimeout(() => setShowNotifyAsk(true), 2500);
       return () => clearTimeout(t);
     }
@@ -4151,7 +4154,11 @@ export default function App() {
     if (!authedUser?.id || !navigator.serviceWorker) return;
     const onMsg = (e) => {
       if (e.data?.type !== "push-open") return;
-      try { const q = new URL(e.data.url, window.location.origin).searchParams; handlePushOpen({ open: q.get("open"), n: q.get("n") }); } catch {}
+      try {
+        const u = new URL(e.data.url, window.location.origin);
+        if (u.pathname !== "/") { window.location.assign(u.href); return; }   // e.g. the admin review page
+        handlePushOpen({ open: u.searchParams.get("open"), n: u.searchParams.get("n") });
+      } catch {}
     };
     navigator.serviceWorker.addEventListener("message", onMsg);
     return () => navigator.serviceWorker.removeEventListener("message", onMsg);
@@ -4430,7 +4437,7 @@ export default function App() {
         ownedIds={new Set(myProducts.map(p => p.id))}
         onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
     )}
-    {showNotifyAsk && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
+    {showNotifyAsk && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {} setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={new Set(myProducts.map(p => p.id))} />}
     <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);

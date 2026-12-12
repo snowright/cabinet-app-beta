@@ -5,6 +5,7 @@
 //   • at most 3 pushes per person per 24h
 //   • dead subscriptions (404/410) are retired automatically
 // Every decision is written to push_log, which also records opens (for "% opened").
+// Also: { review_digest } from the 6pm scheduler → admins get "N products waiting for review" (no quiet hours/cap).
 // Also: { prompt_id } from the prompt scheduler → one "New prompt" notification per opted-in person.
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -27,6 +28,7 @@ Deno.serve(async (req) => {
 
   const reqBody = await req.json().catch(() => ({}));
   if (reqBody.prompt_id) return await sendPrompt(String(reqBody.prompt_id));
+  if (reqBody.review_digest) return await sendReviewDigest();
   const { activity_id } = reqBody;
   const { data: a } = await sb.from("activity").select("id, recipient_id, actor_id, kind, product_id, body, read_at").eq("id", activity_id).maybeSingle();
   if (!a) return json({ skipped: "no activity" });
@@ -110,4 +112,21 @@ async function sendPrompt(promptId: string) {
     if (sent) people++;
   }
   return json({ prompt: prompt.id, people });
+}
+
+// ── daily review digest → admins only (it's for Symone; no quiet hours or cap) ──
+async function sendReviewDigest() {
+  const { count } = await sb.from("products").select("id", { count: "exact", head: true }).eq("is_verified", false).is("deleted_at", null);
+  if (!count) return json({ skipped: "nothing waiting" });
+  const { data: admins } = await sb.from("profiles").select("id").eq("role", "admin").is("deleted_at", null);
+  let people = 0;
+  for (const a of admins || []) {
+    const { data: subs } = await sb.from("push_subscriptions").select("id, endpoint, p256dh, auth").eq("user_id", a.id).is("revoked_at", null);
+    if (!subs?.length) { await sb.from("push_log").insert({ recipient_id: a.id, kind: "review", status: "skipped_no_device", devices: 0 }); continue; }
+    const payload = JSON.stringify({ title: "cabinet. admin", body: `${count} product${count === 1 ? "" : "s"} waiting for review`, url: "/quick-add.html#review", tag: "review-digest" });
+    const sent = await deliver(subs, payload);
+    await sb.from("push_log").insert({ recipient_id: a.id, kind: "review", status: sent ? "sent" : "failed", devices: sent });
+    if (sent) people++;
+  }
+  return json({ waiting: count, people });
 }
