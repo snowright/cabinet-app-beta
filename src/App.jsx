@@ -2306,8 +2306,21 @@ function ActivityBell() {
 
 function ActivitySheet({ onClose }) {
   const { items, loaded, unreadCount } = useActivity();
+  // Who you actually follow (not just what you tapped in this sheet), kept in sync with follows made anywhere
   const [followedBack, setFollowedBack] = useState(new Set());
-  useEffect(() => { activityStore.load(); }, []);
+  useEffect(() => {
+    activityStore.load();
+    let alive = true;
+    const loadFollowing = async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data } = await supabase.from("follows").select("following_id").eq("follower_id", user.id);
+      if (alive && data) setFollowedBack(new Set(data.map(r => r.following_id)));
+    };
+    loadFollowing();
+    window.addEventListener("cabinet:follows", loadFollowing);
+    return () => { alive = false; window.removeEventListener("cabinet:follows", loadFollowing); };
+  }, []);
 
   const go = (a) => {
     activityStore.markRead([a.id]);
@@ -2342,7 +2355,9 @@ function ActivitySheet({ onClose }) {
         <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#888", marginTop: 2 }}>{timeAgo(a.created_at)}</span>
       </span>
       {a.kind === "follow"
-        ? (!followedBack.has(a.actor_id) && <span role="button" tabIndex={0} onClick={(e) => followBack(e, a)} style={{ background: "#1A1A1A", color: "#FFF", borderRadius: 20, padding: "8px 14px", fontSize: 12, fontWeight: 500, flexShrink: 0 }}>Follow back</span>)
+        ? (followedBack.has(a.actor_id)
+            ? <span style={{ border: "1.5px solid #E5E0D8", color: "#555", borderRadius: 20, padding: "7px 13px", fontSize: 12, fontWeight: 500, flexShrink: 0 }}>Following</span>
+            : <span role="button" tabIndex={0} onClick={(e) => followBack(e, a)} style={{ background: "#1A1A1A", color: "#FFF", borderRadius: 20, padding: "8px 14px", fontSize: 12, fontWeight: 500, flexShrink: 0 }}>Follow back</span>)
         : a.product && <ProductThumb product={a.product} width={40} height={52} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3" }} />}
     </button>
   );
