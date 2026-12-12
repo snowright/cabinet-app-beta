@@ -1008,6 +1008,9 @@ function ThemePicker({ current, onSelect, onClose }) {
   );
 }
 
+// Any follow/unfollow anywhere → the app re-reads your real follower/following counts
+const followsChanged = () => { try { window.dispatchEvent(new Event("cabinet:follows")); } catch {} };
+
 // ─── FEED HELPERS ────────────────────────────────────────────────────────────
 // "In your cabinet" chip: shown on any Feed item about a product you own
 function InCabinetChip({ label = "In your cabinet" }) {
@@ -1402,7 +1405,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
 
   return (
-    <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", paddingBottom: 100 }}>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", paddingBottom: 100 }}>
       <div style={{ padding: "20px 20px 14px", background: "#FDFAF7" }}>
 
         <div style={{ display: "flex", alignItems: "flex-start", gap: 12, marginBottom: 12 }}>
@@ -1806,7 +1809,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
   }, [currentUserId, filter]);
 
   return (
-    <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", paddingBottom: 100 }}>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", paddingBottom: 100 }}>
       <div style={{ padding: "20px 20px 0", background: "#FDFAF7", position: "sticky", top: 0, zIndex: 5, borderBottom: "1px solid #EDE9E3" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
           <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A" }}>
@@ -2097,6 +2100,7 @@ function ActivitySheet({ onClose }) {
     const { data: { user } } = await supabase.auth.getUser();
     const { error } = await supabase.from("follows").insert({ follower_id: user.id, following_id: a.actor_id });
     if (error && error.code !== "23505") { toastError("Couldn't follow — try again"); return; }
+    followsChanged();
     setFollowedBack(prev => new Set([...prev, a.actor_id]));
     activityStore.markRead([a.id]);
     toast(`Following ${a.actorName.split(" ")[0]} ✓`);
@@ -2493,6 +2497,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
     if (following) {
       const { error } = await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", user.id);
       if (error) { toastError("Couldn't unfollow — try again"); setLoadingFollow(false); return; }
+    followsChanged();
       setFollowing(false);
       setFollowerCount(c => Math.max(0, c - 1));
       onFollowChange?.(user.id, false);
@@ -2500,6 +2505,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
     } else {
       const { error } = await supabase.from("follows").insert({ follower_id: currentUserId, following_id: user.id });
       if (error && error.code !== "23505") { toastError("Couldn't follow — try again"); setLoadingFollow(false); return; }
+    followsChanged();
       setFollowing(true);
       setFollowerCount(c => c + 1);
       onFollowChange?.(user.id, true);
@@ -2522,7 +2528,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
         </button>
       </div>
 
-      <div style={{ flex: 1, overflowY: "auto", overflowX: "hidden", paddingBottom: "calc(100px + env(safe-area-inset-bottom))" }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", paddingBottom: "calc(100px + env(safe-area-inset-bottom))" }}>
         <div style={{ padding: "24px 20px 0" }}>
           <div style={{ display: "flex", alignItems: "flex-start", gap: 16, marginBottom: 16 }}>
             <Avatar avatarUrl={user.avatarUrl} initials={user.avatar} size={64} />
@@ -2601,12 +2607,14 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
     if (isFollowing) {
       const { error } = await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", userId);
       if (error) { toastError("Couldn't unfollow — try again"); return; }
+    followsChanged();
       setFollowedIds(prev => { const s = new Set(prev); s.delete(userId); return s; });
       onFollowChange?.(-1);
       toast(`Unfollowed ${first}`);
     } else {
       const { error } = await supabase.from("follows").insert({ follower_id: currentUserId, following_id: userId });
       if (error && error.code !== "23505") { toastError("Couldn't follow — try again"); return; }
+    followsChanged();
       setFollowedIds(prev => new Set([...prev, userId]));
       onFollowChange?.(1);
       toast(`Following ${first} ✓`);
@@ -2704,7 +2712,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
       </div>
 
       {/* Dragging the results dismisses the keyboard (standard iOS search behavior) */}
-      <div onTouchMove={dismissKeyboard} style={{ flex: 1, overflowY: "auto", padding: `0 16px ${searchFocused ? 24 : 120}px`, WebkitOverflowScrolling: "touch" }}>
+      <div onTouchMove={dismissKeyboard} style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", padding: `0 16px ${searchFocused ? 24 : 120}px`, WebkitOverflowScrolling: "touch" }}>
         {query.length === 0 && activeFilter === "people" && (
           <PeopleSection people={people} followedIds={followedIds} onFollowToggle={handleFollowFromRow} full />
         )}
@@ -3880,6 +3888,7 @@ function PeopleStep({ user, onBack, onDone, finishing }) {
       : await supabase.from("follows").delete().eq("follower_id", user.id).eq("following_id", id);
     setBusy(null);
     if (error && error.code !== "23505") { toastError(on ? "Couldn't follow — try again" : "Couldn't unfollow — try again"); return false; }
+    followsChanged();
     setFollowing(prev => { const s = new Set(prev); on ? s.add(id) : s.delete(id); return s; });
     return true;
   };
@@ -4226,6 +4235,21 @@ export default function App() {
     if (!authedUser?.id || Date.now() - lastCabinetLoad.current < 10000) return;
     loadCabinet(authedUser.id, { silent: true });
   };
+  // Your follower/following counts come from the database (the source of truth), refreshed after
+  // any follow change and whenever the app comes back to the front
+  useEffect(() => {
+    if (!authedUser?.id) return;
+    const refreshCounts = async () => {
+      const { data } = await supabase.from("profiles").select("follower_count, following_count").eq("id", authedUser.id).maybeSingle();
+      if (data) setAuthedUser(u => u && ({ ...u, followerCount: data.follower_count || 0, followingCount: data.following_count || 0 }));
+    };
+    const onVis = () => { if (document.visibilityState === "visible") refreshCounts(); };
+    window.addEventListener("cabinet:follows", refreshCounts);
+    document.addEventListener("visibilitychange", onVis);
+    refreshCounts();
+    return () => { window.removeEventListener("cabinet:follows", refreshCounts); document.removeEventListener("visibilitychange", onVis); };
+  }, [authedUser?.id]);
+
   useEffect(() => {
     if (!authedUser?.id) return;
     const seen = () => supabase.rpc("touch_last_seen").then(() => {}, () => {});   // server keeps it to one write per 15 min
