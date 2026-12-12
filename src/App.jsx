@@ -1667,13 +1667,13 @@ function usePrompts(currentUserId) {
   const load = async () => {
     const [{ data: recent, error }, { data: evergreen }] = await Promise.all([
       // Only live prompts (admins can also read drafts, which must never show in Feed)
-      supabase.from("prompts").select("id, question, subtitle, starts_at, is_evergreen").eq("is_evergreen", false).eq("status", "scheduled").lte("starts_at", new Date().toISOString()).order("starts_at", { ascending: false }).limit(8),
+      supabase.from("prompts").select("id, question, subtitle, starts_at, is_evergreen").eq("is_evergreen", false).eq("status", "scheduled").lte("starts_at", new Date().toISOString()).order("starts_at", { ascending: false }).limit(30),
       supabase.from("prompts").select("id, question, subtitle, starts_at, is_evergreen").eq("is_evergreen", true).limit(1),
     ]);
     if (error) console.warn("[prompts]", error.message);
     const prompts = [...(recent || []), ...(evergreen || [])];
     const ids = (prompts || []).map(p => p.id);
-    const { data: answers } = ids.length ? await supabase.from("prompt_answers").select("id, prompt_id, user_id, product_ids, note, created_at, updated_at").in("prompt_id", ids).order("created_at", { ascending: false }).limit(300) : { data: [] };
+    const { data: answers } = ids.length ? await supabase.from("prompt_answers").select("id, prompt_id, user_id, product_ids, note, created_at, updated_at").in("prompt_id", ids).order("created_at", { ascending: false }).limit(600) : { data: [] };
     const uids = [...new Set((answers || []).map(a => a.user_id))];
     const pids = [...new Set((answers || []).flatMap(a => a.product_ids))];
     const [{ data: ppl }, { data: prods }, { data: shadeRows }] = await Promise.all([
@@ -1690,6 +1690,15 @@ function usePrompts(currentUserId) {
   return { ...state, reload: load };
 }
 const answersFor = (answers, promptId) => answers.filter(a => a.prompt_id === promptId);
+// An answer to a past prompt (posted after the next prompt went live) stays on the prompt page;
+// it doesn't go to the Feed, so new testers catching up on old prompts don't flood everyone's Feed.
+const isLateAnswer = (a, prompts = []) => {
+  const live = prompts.filter(p => !p.is_evergreen);   // newest first
+  const i = live.findIndex(p => p.id === a.prompt_id);
+  if (i <= 0) return false;
+  return new Date(a.created_at) > new Date(live[i - 1].starts_at);
+};
+const SHOW_COUNT_AT = 5;   // beta: counts under 5 read as empty, so hide them
 const handleOf = (p) => p?.username ? "@" + p.username : (p?.display_name || "someone");
 
 function PromptCard({ prompt, answers, people, me, onOpen }) {
@@ -1739,7 +1748,7 @@ function AnswerRow({ answer, person, products, onClose, ownedIds = null }) {
   );
 }
 
-function PromptSheet({ data, promptId, me, onClose, onAnswer }) {
+function PromptSheet({ data, promptId, me, onClose, onAnswer, ownedIds = null, onAdd = null }) {
   const [current, setCurrent] = useState(promptId);
   const prompt = data.prompts?.find(p => p.id === current);
   if (!prompt) return null;
@@ -1747,12 +1756,31 @@ function PromptSheet({ data, promptId, me, onClose, onAnswer }) {
   const mine = list.find(a => a.user_id === me);
   const others = list.filter(a => a.user_id !== me);
   const earlier = (data.prompts || []).filter(p => p.id !== prompt.id);
+  const tally = {}; list.forEach(a => a.product_ids.forEach(id => { tally[id] = (tally[id] || 0) + 1; }));
+  const mostPicked = Object.entries(tally).filter(([id, n]) => n > 1 && data.products[id]).sort((a, b) => b[1] - a[1]).slice(0, 3);
   return (
     <BottomSheet onClose={onClose} padding="4px 20px 20px" keepFooter footer={
       <AuthBtn label={mine ? "Edit your answer" : "Answer"} onClick={() => onAnswer(prompt)} />}>
       <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>PROMPT</div>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A", marginTop: 2 }}>{prompt.question}</div>
       {prompt.subtitle && <div style={{ fontSize: 13, color: "#888", marginTop: 4 }}>{prompt.subtitle}</div>}
+      {mostPicked.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#888", marginBottom: 4 }}>MOST PICKED</div>
+          {mostPicked.map(([id, n]) => { const p = data.products[id]; const have = ownedIds?.has(id); return (
+            <div key={id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 0", borderBottom: "0.5px solid #F0EDE8" }}>
+              <ProductThumb product={p} width={40} height={50} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3" }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999" }}>{p.brand}</div>
+                <div style={{ fontSize: 14, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</div>
+                <div style={{ fontSize: 11, color: "#888" }}>picked by {n}</div>
+              </div>
+              {have ? <span style={{ fontSize: 11, background: "#EEF4EF", color: "#1F5C38", borderRadius: 10, padding: "3px 8px", flexShrink: 0 }}>In your cabinet</span>
+                : onAdd && <button onClick={() => onAdd(p)} aria-label={`Add ${p.name}`} style={{ width: 32, height: 32, borderRadius: "50%", border: "1.5px solid #E5E0D8", background: "#FFF", fontSize: 17, color: "#1A1A1A", flexShrink: 0 }}>+</button>}
+            </div>); })}
+          <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#888", margin: "16px 0 0" }}>ANSWERS</div>
+        </div>
+      )}
       <div style={{ marginTop: 10 }}>
         {mine && <AnswerRow answer={mine} person={data.people[me]} products={data.products} onClose={onClose} />}
         {others.map(a => <AnswerRow key={a.id} answer={a} person={data.people[a.user_id]} products={data.products} onClose={onClose} />)}
@@ -1982,7 +2010,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
     onPromptOpened?.();
   }, [openPromptId, promptData.prompts]);
   // Answers from other people, as Feed cards
-  const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => promptData.people[a.user_id]).slice(0, 15).map(a => ({
+  const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => promptData.people[a.user_id] && !isLateAnswer(a, promptData.prompts)).slice(0, 15).map(a => ({
     id: "answer-" + a.id, kind: "answer", mine: a.user_id === currentUserId, createdAt: a.updated_at || a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,
     question: promptData.prompts?.find(p => p.id === a.prompt_id)?.question || "",
   }));
@@ -2038,7 +2066,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
       </div>
       {surveyOpen && <SurveySheet survey={surveyOpen.survey} userId={currentUserId} preview={surveyOpen.preview}
         onClose={() => setSurveyOpen(null)} onDone={() => { setSurveyOpen(null); survey.reload(); }} />}
-      {promptSheet && <PromptSheet data={promptData} promptId={promptSheet} me={currentUserId} onClose={() => setPromptSheet(null)}
+      {promptSheet && <PromptSheet data={promptData} promptId={promptSheet} me={currentUserId} ownedIds={ownedIds} onAdd={(p) => onAddProduct?.(p)} onClose={() => setPromptSheet(null)}
         onAnswer={(p) => { setPromptSheet(null); setAnswering(p); }} />}
       {answering && <AnswerSheet prompt={answering} me={currentUserId} myProducts={myProducts} onAddProduct={onAddProduct}
         existing={answersFor(promptData.answers, answering.id).find(a => a.user_id === currentUserId)}
@@ -2771,6 +2799,96 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
 }
 
 // ─── DISCOVER TAB ─────────────────────────────────────────────────────────────
+// ─── PROMPTS IN DISCOVER ──────────────────────────────────────────────────────
+// The Feed is home for the live prompt; Discover is where you find it again, plus every past prompt.
+function PromptAvatars({ list, people }) {
+  return (
+    <span style={{ display: "inline-flex" }}>
+      {list.slice(0, 3).map((a, i) => { const p = people[a.user_id]; return (
+        <span key={a.id} style={{ marginLeft: i ? -6 : 0, borderRadius: "50%", border: "2px solid #FFF", display: "inline-flex" }}>
+          <Avatar avatarUrl={p?.avatar_url} initials={(p?.display_name || p?.username || "C").slice(0, 2).toUpperCase()} size={20} />
+        </span>); })}
+    </span>
+  );
+}
+function DiscoverPromptRow({ prompt, data, me, onOpen, onAnswer }) {
+  const list = answersFor(data.answers, prompt.id);
+  const mine = list.some(a => a.user_id === me);
+  const others = list.filter(a => a.user_id !== me && data.people[a.user_id]);
+  const names = others.slice(0, 2).map(a => data.people[a.user_id]?.username).filter(Boolean);
+  const line = others.length ? `${names.join(", ")}${others.length > names.length ? " + more" : ""} answered` : "Be one of the first";
+  return (
+    <div onClick={onOpen} style={{ background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: 14, display: "flex", alignItems: "center", gap: 12, cursor: "pointer" }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, lineHeight: 1.12, color: "#1A1A1A" }}>{prompt.question}</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6 }}>
+          {others.length > 0 && <PromptAvatars list={others} people={data.people} />}
+          <span style={{ fontSize: 12, color: "#888", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{line}</span>
+        </div>
+      </div>
+      <button onClick={(e) => { e.stopPropagation(); mine ? onOpen() : onAnswer(); }} style={{ height: 36, padding: "0 16px", borderRadius: 18, flexShrink: 0, fontSize: 13, fontWeight: 500,
+        background: mine ? "#FFF" : "#1A1A1A", color: mine ? "#1A1A1A" : "#FFF", border: mine ? "1.5px solid #E5E0D8" : "none" }}>{mine ? "Answered ✓" : "Answer"}</button>
+    </div>
+  );
+}
+function PromptsView({ data, me, onOpen, onAnswer }) {
+  if (!data.prompts) return <div style={{ padding: "40px 0", textAlign: "center", color: "#AAA", fontSize: 13 }}>Loading prompts…</div>;
+  const weekly = data.prompts.filter(p => !p.is_evergreen);
+  const live = weekly[0] || data.prompts.find(p => p.is_evergreen);
+  const past = [...weekly.slice(1), ...data.prompts.filter(p => p.is_evergreen && p !== live)];
+  const mineFor = (p) => answersFor(data.answers, p.id).find(a => a.user_id === me);
+  const label = { fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888" };
+  const liveMine = live && mineFor(live);
+  return (
+    <div style={{ paddingTop: 6 }}>
+      {live && (
+        <div onClick={() => onOpen(live)} style={{ background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 18, padding: 16, cursor: "pointer" }}>
+          <div style={{ ...label, color: "#8B6F47" }}>{live.is_evergreen ? "Start here" : "This week's prompt"}</div>
+          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 23, fontWeight: 600, lineHeight: 1.1, marginTop: 8, color: "#1A1A1A" }}>{live.question}</div>
+          {liveMine ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 12, background: "#F7F4F0", borderRadius: 12, padding: 10 }}>
+              {liveMine.product_ids[0] && data.products[liveMine.product_ids[0]] && <ProductThumb product={data.products[liveMine.product_ids[0]]} width={34} height={42} radius={7} fontSize={14} />}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, color: "#8B6F47" }}>YOU ANSWERED</div>
+                <div style={{ fontSize: 13, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{liveMine.product_ids.map(id => data.products[id]?.name).filter(Boolean).join(", ")}</div>
+              </div>
+              <button onClick={(e) => { e.stopPropagation(); onAnswer(live); }} style={{ background: "none", border: "none", color: "#8B6F47", fontSize: 12, padding: 4 }}>Edit</button>
+            </div>
+          ) : (
+            <button onClick={(e) => { e.stopPropagation(); onAnswer(live); }} style={{ marginTop: 12, width: "100%", height: 44, borderRadius: 12, background: "#1A1A1A", color: "#FFF", border: "none", fontSize: 14, fontWeight: 500 }}>Answer</button>
+          )}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12 }}>
+            {answersFor(data.answers, live.id).some(a => a.user_id !== me) && <PromptAvatars list={answersFor(data.answers, live.id).filter(a => a.user_id !== me)} people={data.people} />}
+            <span style={{ fontSize: 12, color: "#888" }}>See what people picked</span>
+            <span style={{ marginLeft: "auto", color: "#C8B8A2" }}>›</span>
+          </div>
+        </div>
+      )}
+      {past.length > 0 && <div style={{ ...label, margin: "24px 0 4px" }}>Past prompts</div>}
+      {past.map(p => {
+        const list = answersFor(data.answers, p.id);
+        const thumbs = [...new Set(list.flatMap(a => a.product_ids))].map(id => data.products[id]).filter(Boolean).slice(0, 2);
+        const when = p.is_evergreen ? "Anytime" : new Date(p.starts_at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+        const count = list.length >= SHOW_COUNT_AT ? `${list.length} answers` : mineFor(p) ? "You answered" : "Be one of the first";
+        return (
+          <button key={p.id} onClick={() => onOpen(p)} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "13px 0", border: "none", borderBottom: "0.5px solid #EDE9E3", background: "none", textAlign: "left", fontFamily: "'Jost', sans-serif" }}>
+            <span style={{ display: "flex", width: 50, flexShrink: 0 }}>
+              {thumbs.length ? thumbs.map((t, i) => <span key={t.id} style={{ marginLeft: i ? -14 : 0 }}><ProductThumb product={t} width={32} height={40} radius={7} fontSize={13} style={{ border: "1px solid #EDE9E3" }} /></span>)
+                : <span style={{ width: 32, height: 40, borderRadius: 7, background: "#F5EEE4", display: "flex", alignItems: "center", justifyContent: "center", color: "#C8B8A2", fontSize: 14 }}>?</span>}
+            </span>
+            <span style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ display: "block", fontSize: 15, lineHeight: 1.25, color: "#1A1A1A" }}>{p.question}</span>
+              <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#999", marginTop: 3 }}>{when} · {count}</span>
+            </span>
+            <span style={{ color: "#C8B8A2" }}>›</span>
+          </button>
+        );
+      })}
+      {past.length > 0 && <div style={{ fontSize: 12, color: "#999", marginTop: 14, textAlign: "center" }}>You can still answer any of these.</div>}
+    </div>
+  );
+}
+
 function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowChange, followVersion = 0 }) {
   const [query, setQuery]                 = useState("");
   const [activeFilter, setActiveFilter]   = useState("all");
@@ -2792,6 +2910,11 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
       });
   }, [currentUserId, followVersion]);
   const people = usePeople(currentUserId);
+  const promptData = usePrompts(currentUserId);
+  const [promptSheet, setPromptSheet] = useState(null);   // prompt id
+  const [answering, setAnswering]     = useState(null);   // prompt object
+  const livePrompt = promptData.prompts?.find(p => !p.is_evergreen) || promptData.prompts?.find(p => p.is_evergreen) || null;
+  const discoverOwned = new Set(myProducts.filter(p => p.status !== "discontinued").map(p => p.id));
 
   const handleFollowFromRow = async (e, userId, personName = "") => {
     e.stopPropagation();
@@ -2898,7 +3021,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
         </div>
         {(
           <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 8 }}>
-            {[{ id: "all", label: "All" }, { id: "products", label: "Products" }, { id: "people", label: "People" }, { id: "topics", label: "Categories" }].map(f => (
+            {[{ id: "all", label: "All" }, { id: "products", label: "Products" }, { id: "people", label: "People" }, { id: "prompts", label: "Prompts" }, { id: "topics", label: "Categories" }].map(f => (
               <button key={f.id} onMouseDown={e => e.preventDefault()} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : "#DDD"}`, borderRadius: 20, padding: "4px 12px", fontSize: 12, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : "#888", whiteSpace: "nowrap", flexShrink: 0, transition: "all 0.2s" }}>{f.label}</button>
             ))}
           </div>
@@ -2910,8 +3033,20 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
         {query.length === 0 && activeFilter === "people" && (
           <PeopleSection people={people} followedIds={followedIds} onFollowToggle={handleFollowFromRow} full />
         )}
-        {query.length === 0 && activeFilter !== "people" && (
+        {query.length === 0 && activeFilter === "prompts" && (
+          <PromptsView data={promptData} me={currentUserId} onOpen={(p) => setPromptSheet(p.id)} onAnswer={(p) => setAnswering(p)} />
+        )}
+        {query.length === 0 && activeFilter !== "people" && activeFilter !== "prompts" && (
           <div>
+            {activeFilter === "all" && livePrompt && (
+              <div style={{ marginTop: 8, marginBottom: 4 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
+                  <SectionLabel>{livePrompt.is_evergreen ? "Start here" : "This week's prompt"}</SectionLabel>
+                  <button onClick={() => setActiveFilter("prompts")} style={{ background: "none", border: "none", color: "#8B6F47", fontSize: 12, padding: 0 }}>All prompts →</button>
+                </div>
+                <DiscoverPromptRow prompt={livePrompt} data={promptData} me={currentUserId} onOpen={() => setPromptSheet(livePrompt.id)} onAnswer={() => setAnswering(livePrompt)} />
+              </div>
+            )}
             {activeFilter !== "topics" && <TrendingSection addedIds={addedIds} onAdd={handleAdd} onProductClick={setSelectedProduct} />}
             {activeFilter === "all" && <PeopleSection people={people} followedIds={followedIds} onFollowToggle={handleFollowFromRow} onSeeAll={() => setActiveFilter("people")} />}
             <div style={{ marginTop: 24 }}>
@@ -2981,6 +3116,11 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
       </div>
 
       {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={addedIds.has(selectedProduct.id)} onAdd={(p) => { handleAdd(p); setSelectedProduct(null); }} />}
+      {promptSheet && <PromptSheet data={promptData} promptId={promptSheet} me={currentUserId} ownedIds={new Set([...discoverOwned, ...addedIds])} onAdd={(p) => handleAdd(p)}
+        onClose={() => setPromptSheet(null)} onAnswer={(p) => { setPromptSheet(null); setAnswering(p); }} />}
+      {answering && <AnswerSheet prompt={answering} me={currentUserId} myProducts={myProducts} onAddProduct={onAddProduct}
+        existing={answersFor(promptData.answers, answering.id).find(a => a.user_id === currentUserId)}
+        onClose={() => setAnswering(null)} onPosted={async () => { const id = answering.id; setAnswering(null); await promptData.reload(); setPromptSheet(id); }} />}
     </div>
   );
 }
