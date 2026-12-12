@@ -2999,13 +2999,16 @@ if (typeof window !== "undefined") window.addEventListener("beforeinstallprompt"
 // Invite = the ?u=handle on a share link. Saved in this browser, and carried into the
 // Home Screen app by the manifest (index.html links /api/manifest?u=…, whose start_url keeps it).
 const INVITE_KEY = "cabinet_invite";
+// The invite is also kept in memory: some in-app browsers block storage, and the URL is
+// cleaned right after load, so without this the inviter could be lost before sign-up.
+let inviteMemo = null;
 function readInvite() {
   try {
     const q = new URLSearchParams(window.location.search);
     const u = (q.get("u") || "").toLowerCase().replace(/[^a-z0-9_]/g, "");
-    if (u) return { u, p: q.get("p") || null };
-    return JSON.parse(localStorage.getItem(INVITE_KEY) || "null");
-  } catch { return null; }
+    if (u) return (inviteMemo = { u, p: q.get("p") || null });
+    return JSON.parse(localStorage.getItem(INVITE_KEY) || "null") || inviteMemo;
+  } catch { return inviteMemo; }
 }
 
 // ─── FRONT DOOR (2026-12-11) ────────────────────────────────────────────────
@@ -3658,6 +3661,7 @@ function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, 
 }
 
 function OnboardingScreen({ user, onComplete }) {
+  const [confirmLater, setConfirmLater] = useState(false);
   const [phase, setPhase]       = useState("build");   // build → dna (step 3) → done
   const [dna, setDna]           = useState({ skinType: "", concerns: [], hairType: "", showConcerns: false });
   const [added, setAdded]       = useState([]);        // products added during onboarding
@@ -3730,9 +3734,23 @@ function OnboardingScreen({ user, onComplete }) {
   if (phase === "people") return <PeopleStep user={user} onBack={() => setPhase("dna")} onDone={afterPeople} finishing={finishing} />;
   if (phase === "notify") return <NotifyStep user={user} onBack={() => setPhase("people")} onDone={() => finish(false)} finishing={finishing} />;
 
+  // No Skip on this step (an empty cabinet breaks matching, prompts and your profile).
+  // A quiet "I'll add later" asks once before letting someone through.
+  const laterLink = { border: "none", background: "none", fontSize: 13, color: "#999", fontFamily: "'Jost', sans-serif", padding: "10px 8px 0", cursor: "pointer" };
   return (
-    <OnboardShell step="build" onSkip={() => setPhase("dna")} skipLabel="Skip"
-      footer={<AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => setPhase("dna")} disabled={remaining > 0} />}>
+    <OnboardShell step="build"
+      footer={<>
+        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => setPhase("dna")} disabled={remaining > 0} />
+        {remaining > 0 && (confirmLater
+          ? <div role="alertdialog" aria-label="Add products later?" style={{ marginTop: 10, textAlign: "center", animation: "fadeUp 0.2s ease" }}>
+              <div style={{ fontSize: 13, color: "#555", lineHeight: 1.4 }}>Your Feed works best with {ONBOARD_GOAL} things. Add later anyway?</div>
+              <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 6 }}>
+                <button onClick={() => setConfirmLater(false)} style={{ ...laterLink, color: "#1A1A1A", fontWeight: 600 }}>Keep adding</button>
+                <button onClick={() => { setConfirmLater(false); setPhase("dna"); }} style={laterLink}>Add later</button>
+              </div>
+            </div>
+          : <div style={{ textAlign: "center" }}><button onClick={() => setConfirmLater(true)} style={laterLink}>I'll add later</button></div>)}
+      </>}>
       <input ref={shelfPick}   type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("shelf", e)} />
       <input ref={productPick} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("product", e)} />
 
