@@ -75,15 +75,15 @@ $$;
 revoke execute on function public.admin_testers() from public, anon;
 grant execute on function public.admin_testers() to authenticated;
 
--- 4) Starter surveys (drafts: questions and look get finalized after rollout)
+-- 4) Starter surveys (live: each shows per person on their day 3 and day 7; questions and look get refined after rollout)
 insert into public.surveys (key, title, intro, show_after_days, status, questions) values
-('day3', 'Three days in', 'Two minutes. Brutal honesty welcome.', 3, 'draft', '[
+('day3', 'Three days in', 'Two minutes. Brutal honesty welcome.', 3, 'live', '[
   {"id":"pitch","type":"text","q":"How would you describe cabinet. to a friend, in one sentence?"},
   {"id":"setup","type":"text","q":"Anything confusing or annoying so far?","optional":true},
   {"id":"done","type":"multi","q":"What have you done so far?","options":["Added products","Answered a prompt","Followed someone","Liked or commented"]},
   {"id":"found","type":"text","q":"Did you find a product you didn''t know about? Which one?","optional":true}
 ]'::jsonb),
-('day7', 'One week in', 'Last one, promise. Two minutes.', 7, 'draft', '[
+('day7', 'One week in', 'Last one, promise. Two minutes.', 7, 'live', '[
   {"id":"why_open","type":"multi","q":"What made you open cabinet. this week?","options":["A notification","The prompt","Curiosity","A friend"]},
   {"id":"public_notes","type":"choice","q":"Did knowing your notes are public change what you wrote?","options":["Yes, I held back","A little","No"]},
   {"id":"trust","type":"text","q":"Whose cabinet did you trust most, and why?","optional":true},
