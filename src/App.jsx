@@ -1008,8 +1008,78 @@ function ThemePicker({ current, onSelect, onClose }) {
   );
 }
 
+// ─── FEED HELPERS ────────────────────────────────────────────────────────────
+// "In your cabinet" chip: shown on any Feed item about a product you own
+function InCabinetChip({ label = "In your cabinet" }) {
+  return <span style={{ background: "#E8F3EC", color: "#1F5C38", fontSize: 10, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap" }}>{label}</span>;
+}
+
+// Roll up bursts of adds: 3+ adds from one person, each within 3h of the next, become one card
+const ROLLUP_MIN = 3, ROLLUP_GAP_MS = 3 * 60 * 60 * 1000;
+function rollupAdds(posts) {
+  const sorted = [...posts].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  const groups = new Map();   // post id -> group array (only "added" posts)
+  const lastGroupByOwner = {};
+  for (const p of sorted) {
+    if (p.kind !== "added") continue;
+    const g = lastGroupByOwner[p.ownerId];
+    const prev = g?.[g.length - 1];
+    if (g && new Date(prev.createdAt) - new Date(p.createdAt) <= ROLLUP_GAP_MS) { g.push(p); groups.set(p.id, g); }
+    else { const ng = [p]; lastGroupByOwner[p.ownerId] = ng; groups.set(p.id, ng); }
+  }
+  const out = [], done = new Set();
+  for (const p of sorted) {
+    const g = groups.get(p.id);
+    if (!g || g.length < ROLLUP_MIN) { out.push(p); continue; }
+    if (done.has(g)) continue;
+    done.add(g);
+    out.push({ ...g[0], id: "rollup-" + g[0].id, kind: "rollup", items: g.map(x => x.product), count: g.length });
+  }
+  return out;
+}
+
+// No more than `max` cards in a row from one person; later cards slide down, nothing is dropped
+function capStreaks(stream, max = 2) {
+  const who = (p) => p.ownerId || p.answer?.user_id || p.id;
+  const out = [], waiting = [];
+  const fits = (p) => { const n = out.length; if (n < max) return true; for (let i = n - max; i < n; i++) if (who(out[i]) !== who(p)) return true; return false; };
+  const drain = () => { let moved = true; while (moved) { moved = false; const i = waiting.findIndex(fits); if (i >= 0) { out.push(waiting.splice(i, 1)[0]); moved = true; } } };
+  for (const p of stream) { drain(); fits(p) ? out.push(p) : waiting.push(p); }
+  drain();
+  return out.concat(waiting);   // only if nobody else is left to interleave
+}
+
+function RollupFeedCard({ post, index, ownedIds }) {
+  const first = (post.user || "").split(" ")[0] || post.handle;
+  const shown = post.items.slice(0, 5);
+  const extra = post.count - shown.length;
+  const ownedCount = post.items.filter(p => ownedIds.has(p.id)).length;
+  return (
+    <div className="fade-up" onClick={() => openProfile(post.ownerId)} style={{ background: "#FFF", borderRadius: 20, border: "1.5px solid #EDE9E3", padding: "16px 18px", marginBottom: 12, cursor: "pointer", animationDelay: `${index * 0.07}s`, opacity: 0 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12 }}>
+        <Avatar avatarUrl={post.avatarUrl} initials={post.initials} size={40} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 600, fontSize: 14, color: "#1A1A1A" }}>{post.user}</div>
+          <div style={{ fontSize: 11, color: "#BBB", fontFamily: "'DM Mono', monospace" }}>{post.handle} · {post.time}</div>
+        </div>
+      </div>
+      <div style={{ fontSize: 13, color: "#888", marginBottom: 10, fontStyle: "italic" }}>added {post.count} products to their cabinet</div>
+      <div aria-hidden="true" style={{ background: "#2C1810", borderRadius: 12, padding: "9px 9px 0" }}>
+        <div style={{ display: "flex", gap: 7, alignItems: "flex-end", borderBottom: "3px solid #A67C52", padding: "0 4px 3px" }}>
+          {shown.map(p => <ProductThumb key={p.id} product={p} width={42} height={52} radius={7} fontSize={18} />)}
+          {extra > 0 && <span style={{ color: "#C8B8A2", fontSize: 12, fontFamily: "'DM Mono', monospace", padding: "0 4px 14px" }}>+{extra}</span>}
+        </div>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 12 }}>
+        <span style={{ fontSize: 13, color: "#8B6F47" }}>See {first}'s cabinet →</span>
+        {ownedCount > 0 && <InCabinetChip label={ownedCount === 1 ? "1 in your cabinet" : `${ownedCount} in your cabinet`} />}
+      </div>
+    </div>
+  );
+}
+
 // ─── FEED POST CARD ──────────────────────────────────────────────────────────
-function FeedPostCard({ post, index }) {
+function FeedPostCard({ post, index, owned = false }) {
   const [imgFailed, setImgFailed] = useState(false);
   const goProfile = () => post.ownerId && openProfile(post.ownerId);
   const goProduct = () => post.ownerId && openProfile(post.ownerId, { productId: post.product.id });
@@ -1036,6 +1106,7 @@ function FeedPostCard({ post, index }) {
           <div style={{ display: "flex", gap: 6 }}>
             {post.product.retailer && <span style={{ background: retailerBg(post.product.retailer), color: retailerColor(post.product.retailer), fontSize: 10, fontWeight: 600, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace" }}>{post.product.retailer}</span>}
             {post.product.price && <span style={{ background: "#F0EDE8", color: "#888", fontSize: 10, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace" }}>{post.product.price}</span>}
+            {owned && <InCabinetChip />}
           </div>
         </div>
       </div>
@@ -1434,7 +1505,7 @@ function PromptCard({ prompt, answers, people, me, onOpen }) {
   );
 }
 
-function AnswerRow({ answer, person, products, onClose }) {
+function AnswerRow({ answer, person, products, onClose, ownedIds = null }) {
   const items = answer.product_ids.map(id => products[id]).filter(Boolean);
   return (
     <div style={{ padding: "12px 0", borderBottom: "0.5px solid #F0EDE8" }}>
@@ -1451,6 +1522,7 @@ function AnswerRow({ answer, person, products, onClose }) {
             <span style={{ minWidth: 0 }}>
               <span style={{ display: "block", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.brand}</span>
               <span style={{ display: "block", fontSize: 12, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</span>
+              {ownedIds?.has(p.id) && <span style={{ display: "block", fontSize: 9, color: "#1F5C38", fontFamily: "'DM Mono', monospace", marginTop: 1 }}>In your cabinet</span>}
             </span>
           </button>
         ))}
@@ -1558,12 +1630,12 @@ function AnswerSheet({ prompt, existing, myProducts, onAddProduct, onClose, onPo
 }
 
 // Feed card for someone's answer
-function AnswerFeedCard({ post, index }) {
+function AnswerFeedCard({ post, index, ownedIds }) {
   return (
     <div className="fade-up" style={{ background: "#FFF", borderRadius: 20, border: "1.5px solid #EDE9E3", padding: "14px 18px 6px", marginBottom: 12, animationDelay: `${index * 0.07}s`, opacity: 0 }}>
       <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>ANSWERED</div>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, lineHeight: 1.15, color: "#1A1A1A", margin: "2px 0 0" }}>{post.question}</div>
-      <AnswerRow answer={post.answer} person={post.person} products={post.products} />
+      <AnswerRow answer={post.answer} person={post.person} products={post.products} ownedIds={ownedIds} />
     </div>
   );
 }
@@ -1589,7 +1661,8 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
     id: "answer-" + a.id, kind: "answer", createdAt: a.updated_at || a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,
     question: promptData.prompts?.find(p => p.id === a.prompt_id)?.question || "",
   }));
-  const stream = [...posts, ...answerPosts].sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt));
+  const stream = capStreaks([...posts, ...answerPosts].sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt)));
+  const ownedIds = new Set(myProducts.filter(p => p.status !== "discontinued").map(p => p.id));
 
   useEffect(() => {
     if (!currentUserId) return;
@@ -1631,7 +1704,9 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
             onOpen={(mode) => mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id)} />}
           {stream.length === 0
             ? <FeedEmptyState />
-            : stream.map((post, i) => post.kind === "answer" ? <AnswerFeedCard key={post.id} post={post} index={i} /> : <FeedPostCard key={post.id} post={post} index={i} />)}
+            : stream.map((post, i) => post.kind === "answer" ? <AnswerFeedCard key={post.id} post={post} index={i} ownedIds={ownedIds} />
+              : post.kind === "rollup" ? <RollupFeedCard key={post.id} post={post} index={i} ownedIds={ownedIds} />
+              : <FeedPostCard key={post.id} post={post} index={i} owned={ownedIds.has(post.product.id)} />)}
         </>)}
       </div>
       {promptSheet && <PromptSheet data={promptData} promptId={promptSheet} me={currentUserId} onClose={() => setPromptSheet(null)}
@@ -1665,7 +1740,7 @@ async function loadFeed(userId, categoryFilter = "all") {
     .is("deleted_at", null)
     .neq("user_id", userId)
     .order("created_at", { ascending: false })
-    .limit(40);
+    .limit(120);
 
   const { data, error } = await query;
   if (error) { console.warn("[loadFeed] error:", error.message); return []; }
@@ -1712,7 +1787,7 @@ async function loadFeed(userId, categoryFilter = "all") {
       likes: 0,
     });
 
-    if (posts.length >= 20) break;
+    if (posts.length >= 80) break;   // room for bursts that roll up into one card
   }
 
   // Note posts (first note on a product) from feed_posts — visibility enforced by RLS
@@ -1753,13 +1828,13 @@ async function loadFeed(userId, categoryFilter = "all") {
   // One card per person+product: a note card replaces the plain "added" card
   const noteKeys = new Set(posts.filter(p => p.kind === "note").map(p => p.key));
   const merged = posts.filter(p => p.kind === "note" || !noteKeys.has(p.key));
-  merged.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  const out = merged.slice(0, 30);
+  const out = rollupAdds(merged).slice(0, 30);
   // Real likes/comments counts for every card in one call
   try {
-    const { data: social } = await supabase.rpc("item_social", { p_owner_ids: out.map(p => p.ownerId), p_product_ids: out.map(p => p.product.id) });
+    const single = out.filter(p => p.kind !== "rollup");
+    const { data: social } = await supabase.rpc("item_social", { p_owner_ids: single.map(p => p.ownerId), p_product_ids: single.map(p => p.product.id) });
     const by = Object.fromEntries((social || []).map(r => [`${r.owner_id}-${r.product_id}`, { likes: Number(r.likes), liked_by_me: !!r.liked_by_me, comments: Number(r.comments) }]));
-    out.forEach(p => { p.social = by[`${p.ownerId}-${p.product.id}`] || { likes: 0, liked_by_me: false, comments: 0 }; });
+    single.forEach(p => { p.social = by[`${p.ownerId}-${p.product.id}`] || { likes: 0, liked_by_me: false, comments: 0 }; });
   } catch (e) { console.warn("[loadFeed] social", e); }
   return out;
 }
