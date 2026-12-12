@@ -21,8 +21,8 @@ const PROMPTS = {
   order: "This is a screenshot of a beauty order, receipt, or purchase history (e.g. Sephora, Ulta, Amazon). List every beauty product purchased. Ignore prices, addresses, payment details, and order numbers.",
 };
 const FORMAT = `Reply with ONLY a JSON object, no prose:
-{"items":[{"brand":"Brand name as printed","product":"Product name as printed, without size or shade","shade":"shade or variant if visible, else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
-Rules: one entry per distinct product (no duplicates). Only include products you can actually read or recognize; if a label is unreadable, skip it. If nothing is identifiable, return {"items":[]}.`;
+{"items":[{"brand":"Brand name","product":"Product name, without size or shade (empty if you truly can't tell)","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible, else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
+Rules: one entry per distinct product (no duplicates). Identify products the way someone who knows beauty would: from printed text AND from the packaging itself (shape, cap, color, logo, finish). Many products (lipsticks, compacts, palettes) only print the brand: if you can tell the brand but not the product name, still include it with "product" empty and "type" filled in. Skip only things you can't identify at all. If nothing is identifiable, return {"items":[]}.`;
 
 const sb = (path, init = {}) =>
   fetch(`${SUPABASE_URL}${path}`, {
@@ -76,7 +76,7 @@ export default async function handler(req, res) {
       method: "POST",
       headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
-        model: MODEL,
+        model: mode === "product" ? (process.env.SCAN_PRODUCT_MODEL || "claude-sonnet-5-5") : MODEL,
         max_tokens: 2000,
         messages: [{ role: "user", content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
@@ -90,15 +90,17 @@ export default async function handler(req, res) {
     const json = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
     const seen = new Set();
     items = (Array.isArray(json.items) ? json.items : []).map(i => ({
-      brand: clean(i.brand, 80), product: clean(i.product), shade: clean(i.shade, 60),
+      brand: clean(i.brand, 80), product: clean(i.product), type: clean(i.type, 40), shade: clean(i.shade, 60),
       category: clean(i.category, 20), confidence: ["high", "medium", "low"].includes(i.confidence) ? i.confidence : "low",
-    })).filter(i => i.product && !seen.has((i.brand + "|" + i.product).toLowerCase()) && seen.add((i.brand + "|" + i.product).toLowerCase())).slice(0, 30);
+    })).map(i => ({ ...i, partial: !i.product }))   // brand-only ("Milani · lipstick"): the app looks it up by photo
+      .filter(i => (i.product || i.brand) && !seen.has((i.brand + "|" + (i.product || i.type)).toLowerCase()) && seen.add((i.brand + "|" + (i.product || i.type)).toLowerCase())).slice(0, 30);
   } catch {
     return res.status(502).json({ error: "We couldn't read that photo — try again with better light" });
   }
 
   // 2. Match each against the catalog (fuzzy, typo-tolerant)
   const matched = await Promise.all(items.map(async (i) => {
+    if (i.partial) return { ...i, candidates: [] };
     try {
       const r = await sb(`/rest/v1/rpc/match_catalog`, { method: "POST", body: JSON.stringify({ p_brand: i.brand, p_name: i.product, p_limit: 3 }) });
       const candidates = r.ok ? await r.json() : [];
@@ -107,7 +109,7 @@ export default async function handler(req, res) {
   }));
 
   // 3. Log (no image, just what was found) — feeds the catalog-demand list
-  const unmatched = matched.filter(m => !(m.candidates[0]?.score >= 0.5)).map(m => ({ brand: m.brand, product: m.product }));
+  const unmatched = matched.filter(m => !(m.candidates[0]?.score >= 0.5)).map(m => ({ brand: m.brand, product: m.product || m.type }));
   sb(`/rest/v1/scan_log`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
     user_id: userId, mode, found: matched.length, matched: matched.length - unmatched.length, unmatched,
   }) }).catch(() => {});
