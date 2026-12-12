@@ -250,6 +250,29 @@
     });
   }
 
+  const batch = { running: false, total: 0, done: 0, found: 0, missed: 0 };
+  async function findAllMissing() {
+    const queue = products.filter(isMissing).map(p => p.id);
+    Object.assign(batch, { running: true, total: queue.length, done: 0, found: 0, missed: 0 });
+    render();
+    const worker = async () => {
+      while (queue.length) {
+        const id = queue.shift();
+        try {
+          const r = await authedFetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: id }) });
+          const d = await r.json().catch(() => ({}));
+          if (d.found && d.image_url) { batch.found++; const p = products.find(x => x.id === id); if (p) p.image_url = d.image_url; } else batch.missed++;
+        } catch { batch.missed++; }
+        batch.done++;
+        if (filter === "missing") render();
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    batch.running = false;
+    await loadReview();
+    if (filter === "missing") render();
+    toast(`Done: ${batch.found} photos found, ${batch.missed} still need one`);
+  }
   function isMissing(p) {
     return !p.image_url || p.image_url === "NEEDS_MANUAL_IMAGE" || p.image_url.includes("sephora.com");
   }
@@ -487,7 +510,12 @@
       return;
     }
 
-    list.innerHTML = shown.map(p => {
+    // Batch photo finder: runs "Find photo" for every product still missing one (2 at a time)
+    const finder = filter === "missing" ? `<div class="rcard" style="display:block">
+        <button class="btn primary" id="findAll" ${batch.running ? "disabled" : ""}>${batch.running ? `Finding… ${batch.done}/${batch.total}` : `Find photos for all ${missingCount}`}</button>
+        <span class="meta" style="margin-left:10px">${batch.running ? `${batch.found} found · ${batch.missed} not found · keep this tab open` : batch.total ? `Last run: ${batch.found} found, ${batch.missed} not found. Found photos are marked "auto photo, check it" in Needs review.` : "Looks each product up by name and saves a full-size photo. About 30 seconds each; keep this tab open."}</span>
+      </div>` : "";
+    list.innerHTML = finder + shown.map(p => {
       const missing = isMissing(p);
       const thumb = (p.image_url && !missing)
         ? `<img class="thumb" src="${esc(p.image_url)}" alt="" />`
@@ -505,6 +533,8 @@
         </div>`;
     }).join("");
 
+    const fa = document.getElementById("findAll");
+    if (fa) fa.onclick = () => findAllMissing();
     document.querySelectorAll("button.upload").forEach(btn => {
       btn.onclick = () => openWidget(btn.dataset.id);
     });
