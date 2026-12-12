@@ -364,6 +364,18 @@ function ProductThumb({ product, width = "100%", height = "100%", radius = 0, fo
 }
 
 // ─── COMPACT PRODUCT CARD ────────────────────────────────────────────────────
+// Shades (beta): saved on the cabinet item, not the catalog. 6 quick colors; the name is what matters.
+const SHADE_DOTS = ["#F1D3C0", "#D9A47E", "#8A5A3C", "#E8A0A8", "#B5475B", "#7A2E3E"];
+const SHADE_CATS = ["makeup", "haircare"];
+function ShadeDot({ hex, size = 10, ring = false }) {
+  if (!hex) return null;
+  return <span aria-hidden="true" style={{ width: size, height: size, borderRadius: "50%", background: hex, flexShrink: 0, display: "inline-block", boxShadow: ring ? "0 0 0 2px #FFF, 0 0 0 3px #E5E0D8" : "none" }} />;
+}
+function ShadeChip({ shade, hex }) {
+  if (!shade) return null;
+  return <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, background: "#F5EEE4", borderRadius: 12, padding: "3px 10px", color: "#1A1A1A" }}><ShadeDot hex={hex} />{shade}</span>;
+}
+
 function CompactCard({ product, onClick, isOwn, repurchaseStatus, badge = null }) {
   return (
     <div onClick={() => onClick(product)} style={{ background: "#FFF", borderRadius: 12, overflow: "hidden", border: "1px solid #EDE9E3", cursor: "pointer", width: "100%" }} className="shelf-item">
@@ -385,10 +397,12 @@ function CompactCard({ product, onClick, isOwn, repurchaseStatus, badge = null }
         {isOwn && (!repurchaseStatus || repurchaseStatus === "using") && (
           <div style={{ position: "absolute", top: 6, right: 6, width: 20, height: 20, borderRadius: "50%", background: "rgba(160,140,128,0.06)", border: "1px dashed rgba(160,140,128,0.25)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9, color: "#C8C0B8", opacity: 0.5 }}>?</div>
         )}
+        {product.shadeHex && <span style={{ position: "absolute", right: 6, bottom: 6, display: "flex" }}><ShadeDot hex={product.shadeHex} size={14} ring /></span>}
       </div>
       <div style={{ padding: "6px 8px 8px", height: 52, boxSizing: "border-box", overflow: "hidden" }}>
         <div style={{ fontSize: 8.5, letterSpacing: "0.06em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{product.brand}</div>
-        <div style={{ fontSize: 11, color: "#1A1A1A", lineHeight: 1.3, marginTop: 1, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{product.name}</div>
+        <div style={{ fontSize: 11, color: "#1A1A1A", lineHeight: 1.3, marginTop: 1, display: "-webkit-box", WebkitLineClamp: product.shade ? 1 : 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{product.name}</div>
+        {product.shade && <div style={{ fontSize: 10, color: "#8B6F47", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{product.shade}</div>}
       </div>
     </div>
   );
@@ -450,7 +464,19 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
 // ─── PRODUCT DETAIL MODAL ────────────────────────────────────────────────────
 const NOTE_MAX = 280;
 
-function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
+function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
+  const [shade, setShade]       = useState(product?.shade || "");
+  const [shadeHex, setShadeHex] = useState(product?.shadeHex || "");
+  const [shadeDraft, setShadeDraft] = useState(product?.shade || "");
+  const [editingShade, setEditingShade] = useState(false);
+  const saveShade = async (name, hex) => {
+    const n = (name || "").trim().slice(0, 60), h = hex || "";
+    if (n === shade && h === shadeHex) { setEditingShade(false); return; }
+    const ok = await onSaveShade?.(product, n || null, n ? (h || null) : null);
+    if (ok === false) { toastError("Couldn't save the shade — try again"); return; }
+    setShade(n); setShadeHex(n ? h : ""); setShadeDraft(n); setEditingShade(false);
+    toast(n ? "Shade saved" : "Shade removed");
+  };
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving]           = useState(false);
   const [note, setNote]                   = useState(product?.note || "");
@@ -529,8 +555,40 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 3 }}>{product.brand}</div>
             <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: isArchived ? "#888" : "#1A1A1A", lineHeight: 1.2, marginBottom: 4, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{product.name}</div>
             <div style={{ fontSize: 12, color: "#AAA" }}>{categoryLabel}{product.price ? ` · ${product.price}` : ""}</div>
+            {shade && <div style={{ marginTop: 8 }}><ShadeChip shade={shade} hex={shadeHex} /></div>}
             {ownerId && <div style={{ marginTop: 12 }}><SocialBar ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} productName={product.name} /></div>}
           </div>
+
+          {isOwn && onSaveShade && (shade || SHADE_CATS.includes(product.category)) && (
+            <div style={{ border: "1.5px solid #EDE9E3", borderRadius: 14, padding: "12px 14px", background: "#FFF", marginBottom: 14 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", color: "#8B6F47" }}>YOUR SHADE</span>
+                {product.shadeFromScan && shade && !editingShade && <span style={{ fontSize: 11, color: "#999" }}>from your photo</span>}
+              </div>
+              {editingShade || !shade ? (
+                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                  <input value={shadeDraft} onChange={e => setShadeDraft(e.target.value)} onKeyDown={e => e.key === "Enter" && saveShade(shadeDraft, shadeHex)} maxLength={60} placeholder="e.g. Nude Lace, 220N, Espresso"
+                    style={{ flex: 1, minWidth: 0, padding: "10px 12px", border: "1.5px solid #E5E0D8", borderRadius: 10, fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", background: "#FFF" }} />
+                  <button onClick={() => saveShade(shadeDraft, shadeHex)} disabled={!shadeDraft.trim() && !shade} style={{ padding: "0 14px", borderRadius: 10, border: "none", background: "#1A1A1A", color: "#FFF", fontSize: 13, fontWeight: 500 }}>Save</button>
+                </div>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
+                  {shadeHex ? <ShadeDot hex={shadeHex} size={22} ring /> : null}
+                  <span style={{ flex: 1, fontSize: 16, color: "#1A1A1A" }}>{shade}</span>
+                  <button onClick={() => { setShadeDraft(shade); setEditingShade(true); }} style={{ border: "none", background: "none", color: "#8B6F47", fontSize: 13, padding: 0 }}>Edit</button>
+                </div>
+              )}
+              {(shade || shadeDraft.trim()) && (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
+                  {SHADE_DOTS.map(c => (
+                    <button key={c} aria-label={`Color ${c}`} aria-pressed={shadeHex === c} onClick={() => shade && !editingShade ? saveShade(shade, shadeHex === c ? "" : c) : setShadeHex(shadeHex === c ? "" : c)}
+                      style={{ width: 24, height: 24, borderRadius: "50%", background: c, border: "none", padding: 0, cursor: "pointer", boxShadow: shadeHex === c ? "0 0 0 2px #FFF, 0 0 0 4px #1A1A1A" : "inset 0 0 0 1px rgba(0,0,0,0.06)" }} />
+                  ))}
+                  <span style={{ fontSize: 11, color: "#999" }}>pick a color</span>
+                </div>
+              )}
+            </div>
+          )}
 
           {isOwn && (
             <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
@@ -892,12 +950,12 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
         const seen = new Set();
         const built = (data.items || []).map((it, i) => {
           const top = it.candidates?.[0];
-          const base = { key: i, brand: it.brand, product: it.product, category: it.category, type: it.type };
+          const base = { key: i, brand: it.brand, product: it.product, category: it.category, type: it.type, shade: it.shade || "" };
           if (it.partial) return { ...base, kind: "partial" };
           if (top && top.score >= 0.8) {
             if (seen.has(top.product_id)) return null; seen.add(top.product_id);
             const owned = ownedIds.has(top.product_id);
-            return { ...base, kind: owned ? "owned" : "ready", checked: !owned, chosen: toCardProduct(top) };
+            return { ...base, kind: owned ? "owned" : "ready", checked: !owned, chosen: { ...toCardProduct(top), shade: it.shade || "", shadeFromScan: !!it.shade } };
           }
           if (top && top.score >= 0.5) return { ...base, kind: "confirm", options: it.candidates.filter(c => c.score >= 0.45).slice(0, 2).map(toCardProduct) };
           return { ...base, kind: "new" };
@@ -925,7 +983,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
   const update = (key, patch) => setRows(rs => rs.map(r => r.key === key ? { ...r, ...patch } : r));
   const pick = (row, product) => {
     const owned = ownedIds.has(product.id);
-    update(row.key, { kind: owned ? "owned" : "ready", checked: !owned, chosen: product });
+    update(row.key, { kind: owned ? "owned" : "ready", checked: !owned, chosen: { ...product, shade: product.shade || row.shade || "" } });
   };
   const addNew = async (row) => {
     update(row.key, { busy: true });
@@ -979,7 +1037,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
           </span>
           <span style={{ flex: 1, minWidth: 0 }}>
             <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888" }}>{r.chosen.brand}</span>
-            <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}</span>
+            <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}{r.chosen.shade ? <span style={{ color: "#8B6F47" }}> · {r.chosen.shade}</span> : null}</span>
             {photoPending(r.chosen.id) && <span style={{ display: "block", fontSize: 10, color: "#8B6F47", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Photo on the way · you can keep going</span>}
           </span>
           {r.kind === "owned"
@@ -1037,7 +1095,7 @@ function LensSheet({ phase, hint, picks, preview, ownedIds, onClose, onDone, onM
         if (!card.image_url) findImageFor(card.id);
       }
       if (ownedIds?.has(card.id)) { toast("Already in your cabinet"); onClose(); return; }
-      onDone([card]);
+      onDone([{ ...card, shade: choice.shade || "" }]);
     } catch { toastError("Couldn't add that one — try again"); setBusy(false); }
   };
   const thumb = (c, size) => (
@@ -1236,7 +1294,8 @@ function FeedPostCard({ post, index, owned = false }) {
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 17, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.2, marginBottom: 4 }}>{post.product.name}</div>
-          <div style={{ fontSize: 12, color: "#AAA", fontFamily: "'DM Mono', monospace", marginBottom: 8 }}>{post.product.brand}</div>
+          <div style={{ fontSize: 12, color: "#AAA", fontFamily: "'DM Mono', monospace", marginBottom: post.product.shade ? 4 : 8 }}>{post.product.brand}</div>
+          {post.product.shade && <div style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: "#1A1A1A", marginBottom: 8 }}><ShadeDot hex={post.product.shadeHex} />{post.product.shade}</div>}
           <div style={{ display: "flex", gap: 6 }}>
             {post.product.retailer && <span style={{ background: retailerBg(post.product.retailer), color: retailerColor(post.product.retailer), fontSize: 10, fontWeight: 600, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace" }}>{post.product.retailer}</span>}
             {post.product.price && <span style={{ background: "#F0EDE8", color: "#888", fontSize: 10, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace" }}>{post.product.price}</span>}
@@ -1476,7 +1535,7 @@ function EditProfileModal({ user, onClose, onUpdate }) {
 }
 
 // ─── PROFILE TAB ─────────────────────────────────────────────────────────────
-function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSignOut, onUpdateUser, loading, openProductId = null, onProductOpened }) {
+function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSignOut, onUpdateUser, loading, openProductId = null, onProductOpened }) {
   const { byProduct } = useActivity();
   const [showThemePicker,  setShowThemePicker]  = useState(false);
   const [showEditProfile,  setShowEditProfile]  = useState(false);
@@ -1584,7 +1643,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
 
       {showEditProfile  && <EditProfileModal user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
-      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} isOwn={true} ownerId={user?.id} ownerHandle={handle} />}
+      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} isOwn={true} ownerId={user?.id} ownerHandle={handle} />}
     </div>
   );
 }
@@ -1607,10 +1666,14 @@ function usePrompts(currentUserId) {
     const { data: answers } = ids.length ? await supabase.from("prompt_answers").select("id, prompt_id, user_id, product_ids, note, created_at, updated_at").in("prompt_id", ids).order("created_at", { ascending: false }).limit(300) : { data: [] };
     const uids = [...new Set((answers || []).map(a => a.user_id))];
     const pids = [...new Set((answers || []).flatMap(a => a.product_ids))];
-    const [{ data: ppl }, { data: prods }] = await Promise.all([
+    const [{ data: ppl }, { data: prods }, { data: shadeRows }] = await Promise.all([
       uids.length ? supabase.from("profiles_public").select("id, username, display_name, avatar_url, follower_count, following_count").in("id", uids) : Promise.resolve({ data: [] }),
       pids.length ? supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").in("id", pids) : Promise.resolve({ data: [] }),
+      uids.length && pids.length ? supabase.from("user_products").select("user_id, product_id, shade").in("user_id", uids).in("product_id", pids).is("deleted_at", null).not("shade", "is", null) : Promise.resolve({ data: [] }),
     ]);
+    // Each answer shows the answerer's own shade ("Color Fetish · Nude Lace")
+    const shadeOf = Object.fromEntries((shadeRows || []).map(r => [`${r.user_id}-${r.product_id}`, r.shade]));
+    (answers || []).forEach(a => { a.shades = Object.fromEntries(a.product_ids.map(pid => [pid, shadeOf[`${a.user_id}-${pid}`]]).filter(x => x[1])); });
     setState({ prompts: prompts || [], answers: answers || [], people: Object.fromEntries((ppl || []).map(x => [x.id, x])), products: Object.fromEntries((prods || []).map(x => [x.id, toCardProduct(x)])) });
   };
   useEffect(() => { if (currentUserId) load(); }, [currentUserId]);
@@ -1656,7 +1719,7 @@ function AnswerRow({ answer, person, products, onClose, ownedIds = null }) {
             <ProductThumb product={p} width={34} height={42} radius={7} fontSize={14} />
             <span style={{ minWidth: 0 }}>
               <span style={{ display: "block", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.brand}</span>
-              <span style={{ display: "block", fontSize: 12, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}</span>
+              <span style={{ display: "block", fontSize: 12, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}{answer.shades?.[p.id] ? ` · ${answer.shades[p.id]}` : ""}</span>
               {ownedIds?.has(p.id) && <span style={{ display: "block", fontSize: 9, color: "#1F5C38", fontFamily: "'DM Mono', monospace", marginTop: 1 }}>In your cabinet</span>}
             </span>
           </button>
@@ -1987,6 +2050,8 @@ async function loadFeed(userId, categoryFilter = "all") {
       created_at,
       status,
       notes,
+      shade,
+      shade_hex,
       profiles_public ( id, username, display_name, avatar_url ),
       products (
         id, name, price_usd, image_url,
@@ -2034,6 +2099,8 @@ async function loadFeed(userId, categoryFilter = "all") {
         image_url: row.products.image_url || null,
         emoji:    categoryEmoji(cat),
         color:    categoryColor(cat),
+        shade:    row.shade || "",
+        shadeHex: row.shade_hex || "",
       },
       note:      row.notes || "",
       ownerId:   row.profiles_public.id,
@@ -2058,10 +2125,11 @@ async function loadFeed(userId, categoryFilter = "all") {
       const [{ data: people }, { data: prods }, { data: stillOwned }] = await Promise.all([
         supabase.from("profiles_public").select("id, username, display_name, avatar_url").in("id", uids),
         supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").in("id", pids),
-        supabase.from("user_products").select("user_id, product_id").in("user_id", uids).in("product_id", pids).is("deleted_at", null),
+        supabase.from("user_products").select("user_id, product_id, shade, shade_hex").in("user_id", uids).in("product_id", pids).is("deleted_at", null),
       ]);
       // A note only shows while the product is still in that person's cabinet
       const owned = new Set((stillOwned || []).map(r => `${r.user_id}-${r.product_id}`));
+      const shadeBy = Object.fromEntries((stillOwned || []).map(r => [`${r.user_id}-${r.product_id}`, r]));
       const pBy = Object.fromEntries((people || []).map(x => [x.id, x]));
       const prBy = Object.fromEntries((prods || []).map(x => [x.id, x]));
       for (const n of notePosts) {
@@ -2077,7 +2145,8 @@ async function loadFeed(userId, categoryFilter = "all") {
           avatarUrl: who.avatar_url || null, avatarColor: stringToColor(who.id), time: timeAgo(n.created_at),
           product: { id: pr.id, name: pl?.name || pr.name, brand: pl?.brands?.name || "", category: cat,
             price: pr.price_usd ? `$${pr.price_usd}` : "", image_url: pr.image_url || null,
-            emoji: categoryEmoji(cat), color: categoryColor(cat) },
+            emoji: categoryEmoji(cat), color: categoryColor(cat),
+            shade: shadeBy[`${n.user_id}-${n.product_id}`]?.shade || "", shadeHex: shadeBy[`${n.user_id}-${n.product_id}`]?.shade_hex || "" },
           likes: 0,
         });
       }
@@ -2562,7 +2631,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
       const { data, error } = await supabase
         .from("user_products")
         .select(`
-          id, status, notes,
+          id, status, notes, shade, shade_hex,
           products (
             id, name, price_usd, image_url,
             product_lines ( name, category, brands ( name ) )
@@ -2587,6 +2656,8 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           image_url: row.products.image_url || null,
           status:    row.status || "using",
           note:      row.notes || "",
+          shade:     row.shade || "",
+          shadeHex:  row.shade_hex || "",
           color:     categoryColor(cat),
           emoji:     categoryEmoji(cat),
         };
@@ -3798,7 +3869,7 @@ function OnboardingScreen({ user, onComplete }) {
 
   const insertOne = async (p) => {
     if (!p?.id || !user?.id) return "failed";
-    const { error } = await supabase.from("user_products").insert({ user_id: user.id, product_id: p.id, status: "using" });
+    const { error } = await supabase.from("user_products").insert({ user_id: user.id, product_id: p.id, status: "using", ...(p.shade ? { shade: String(p.shade).slice(0, 60) } : {}) });
     if (!error) return "added";
     if (error.code === "23505") return "already";
     console.warn("[onboarding add]", error.message); return "failed";
@@ -4398,7 +4469,7 @@ export default function App() {
     if (savedThemeId) { const saved = CABINET_THEMES.find(t => t.id === savedThemeId); if (saved) setCabinetTheme(saved); }
 
     const { data: userProducts, error: loadErr } = await supabase.from("user_products")
-      .select("id, product_id, status, notes, created_at, products ( id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) ) )")
+      .select("id, product_id, status, notes, shade, shade_hex, created_at, products ( id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) ) )")
       .eq("user_id", userId).is("deleted_at", null).order("created_at", { ascending: false });
 
     if (loadErr) console.warn("[loadCabinet]", loadErr.message);
@@ -4411,7 +4482,7 @@ export default function App() {
         seen.add(up.product_id);
         const p = up.products;
         const pl = p.product_lines;
-        products.push({ id: p.id, user_product_id: up.id, name: pl?.name || p.name, sku: p.name, brand: pl?.brands?.name || "", category: pl?.category || "other", price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url, emoji: categoryEmoji(pl?.category), color: categoryColor(pl?.category), status: up.status, addedAt: up.created_at, note: up.notes || "" });
+        products.push({ id: p.id, user_product_id: up.id, name: pl?.name || p.name, sku: p.name, brand: pl?.brands?.name || "", category: pl?.category || "other", price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url, emoji: categoryEmoji(pl?.category), color: categoryColor(pl?.category), status: up.status, addedAt: up.created_at, note: up.notes || "", shade: up.shade || "", shadeHex: up.shade_hex || "" });
       }
       setMyProducts(products);
     }
@@ -4428,7 +4499,7 @@ export default function App() {
     for (const p of list) {
       if (!p?.id) { failed++; continue; }
       if (myProducts.some(m => m.id === p.id)) { already++; continue; }
-      const { error } = await supabase.from("user_products").insert({ user_id: authedUser.id, product_id: p.id, status: "using" });
+      const { error } = await supabase.from("user_products").insert({ user_id: authedUser.id, product_id: p.id, status: "using", ...(p.shade ? { shade: String(p.shade).slice(0, 60) } : {}) });
       if (!error) added++;
       else if (error.code === "23505") already++;
       else { failed++; console.warn("[bulkAdd]", error.message); }
@@ -4456,7 +4527,7 @@ export default function App() {
 
     const { data, error } = await supabase
       .from("user_products")
-      .insert({ user_id: authedUser.id, product_id: product.id, status: "using", added_from_user_id: product.addedFrom || null })
+      .insert({ user_id: authedUser.id, product_id: product.id, status: "using", added_from_user_id: product.addedFrom || null, ...(product.shade ? { shade: String(product.shade).slice(0, 60) } : {}) })
       .select("id")
       .single();
 
@@ -4514,6 +4585,15 @@ export default function App() {
       toastError("Couldn't remove — try again");
       setMyProducts(prev => prev.find(p => p.id === product.id) ? prev : [product, ...prev]);  // roll back
     }
+  };
+
+  const handleSaveShade = async (product, shade, hex) => {
+    if (!authedUser?.id) return false;
+    const q = supabase.from("user_products").update({ shade, shade_hex: hex }).is("deleted_at", null);
+    const { error } = product.user_product_id ? await q.eq("id", product.user_product_id) : await q.eq("user_id", authedUser.id).eq("product_id", product.id);
+    if (error) { console.warn("[handleSaveShade]", error.message); return false; }
+    setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, shade: shade || "", shadeHex: hex || "" } : p));
+    return true;
   };
 
   // Notes are public (visible on the cabinet). The FIRST note on a product creates one
@@ -4593,7 +4673,7 @@ export default function App() {
   return shell(<>
     {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)} />}
     {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
-    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
+    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {profileView && (
       <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId}
         onBack={closeProfile} currentUserId={authedUser?.id} onAddProduct={handleAddProduct}
