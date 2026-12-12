@@ -1657,6 +1657,119 @@ function AnswerFeedCard({ post, index, ownedIds }) {
   );
 }
 
+// ─── BETA SURVEYS ────────────────────────────────────────────────────────────
+// Questions live in the surveys table (edit in quick-add). A survey shows in Feed once it's live
+// and the person has been here `show_after_days` days. "Later" hides it until tomorrow.
+// Admins can preview any survey with ?survey=<key> (answers aren't saved for drafts).
+const SURVEY_SNOOZE_MS = 20 * 3600e3;
+const surveySnoozeKey = (key) => `cabinet_survey_snooze_${key}`;
+function useSurvey(userId) {
+  const [state, setState] = useState({ due: null, preview: null });
+  const load = async () => {
+    if (!userId) return;
+    const previewKey = new URLSearchParams(location.search).get("survey");
+    const [{ data: me }, { data: surveys }, { data: mine }] = await Promise.all([
+      supabase.from("profiles").select("created_at").eq("id", userId).maybeSingle(),
+      supabase.from("surveys").select("*"),
+      supabase.from("survey_responses").select("survey_id, completed_at").eq("user_id", userId),
+    ]);
+    const done = new Set((mine || []).filter(r => r.completed_at).map(r => r.survey_id));
+    const days = me?.created_at ? (Date.now() - new Date(me.created_at).getTime()) / 864e5 : 0;
+    let snoozed = (k) => false;
+    try { snoozed = (k) => Date.now() - Number(localStorage.getItem(surveySnoozeKey(k)) || 0) < SURVEY_SNOOZE_MS; } catch {}
+    const due = (surveys || []).filter(s => s.status === "live" && days >= s.show_after_days && !done.has(s.id) && !snoozed(s.key))
+      .sort((a, b) => b.show_after_days - a.show_after_days)[0] || null;   // only the latest one that's due
+    const preview = previewKey ? (surveys || []).find(s => s.key === previewKey) || null : null;
+    setState({ due, preview });
+  };
+  useEffect(() => { load(); }, [userId]);
+  return { ...state, reload: load, clearPreview: () => setState(s => ({ ...s, preview: null })) };
+}
+
+function SurveyCard({ survey, onOpen, onLater }) {
+  return (
+    <article onClick={onOpen} style={{ background: "#FFF", border: "1.5px solid #E8D5BC", borderRadius: 16, padding: "14px 16px", marginBottom: 12, cursor: "pointer" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>BETA CHECK-IN · {survey.questions.length} QUESTIONS</div>
+          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, lineHeight: 1.15, marginTop: 2, color: "#1A1A1A" }}>{survey.title}</div>
+          {survey.intro && <div style={{ fontSize: 12, color: "#767676", marginTop: 2 }}>{survey.intro}</div>}
+        </div>
+        <button onClick={(e) => { e.stopPropagation(); onOpen(); }} style={{ height: 38, padding: "0 14px", borderRadius: 19, background: "#1A140F", color: "#FDFAF7", border: "none", fontSize: 13, fontWeight: 500, flexShrink: 0 }}>Start</button>
+      </div>
+      <button onClick={(e) => { e.stopPropagation(); onLater(); }} style={{ marginTop: 6, padding: "4px 0", border: "none", background: "none", fontSize: 12, color: "#999" }}>Later</button>
+    </article>
+  );
+}
+
+function SurveySheet({ survey, userId, preview = false, onClose, onDone }) {
+  const qs = survey.questions || [];
+  const [i, setI] = useState(0);
+  const [answers, setAnswers] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const q = qs[i];
+  const val = answers[q?.id];
+  const set = (v) => setAnswers(a => ({ ...a, [q.id]: v }));
+  const answered = q && (q.type === "multi" ? (val || []).length > 0 : q.type === "text" ? (val || "").trim().length > 0 : val != null);
+  const canNext = answered || q?.optional;
+  const save = async (complete) => {
+    if (preview && survey.status !== "live") return true;
+    const { error } = await supabase.from("survey_responses").upsert(
+      { survey_id: survey.id, user_id: userId, answers, updated_at: new Date().toISOString(), ...(complete ? { completed_at: new Date().toISOString() } : {}) },
+      { onConflict: "survey_id,user_id" });
+    if (error) console.warn("[survey]", error.message);
+    return !error;
+  };
+  const next = async () => {
+    if (i < qs.length - 1) { setI(i + 1); save(false); return; }
+    setSaving(true);
+    const ok = await save(true);
+    setSaving(false);
+    if (!ok) { toastError("Couldn't send — try again"); return; }
+    setFinished(true);
+  };
+  const pill = (on) => ({ padding: "12px 14px", borderRadius: 12, border: `1.5px solid ${on ? "#1A140F" : "#E5E0D8"}`, background: on ? "#1A140F" : "#FFF",
+    color: on ? "#FDFAF7" : "#1A1A1A", fontSize: 14, textAlign: "left", width: "100%", fontFamily: "'Jost', sans-serif", cursor: "pointer" });
+  if (finished) return (
+    <BottomSheet onClose={onDone} padding="28px 20px 24px" footer={<AuthBtn label="Back to cabinet." onClick={onDone} />}>
+      <div style={{ textAlign: "center", padding: "10px 0 6px" }}>
+        <div style={{ fontSize: 34 }}>💌</div>
+        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A", marginTop: 6 }}>Thank you</div>
+        <div style={{ fontSize: 14, color: "#767676", marginTop: 4 }}>{preview && survey.status !== "live" ? "Preview only, nothing was saved." : "Symone reads every one of these."}</div>
+      </div>
+    </BottomSheet>
+  );
+  if (!q) return null;
+  return (
+    <BottomSheet onClose={onClose} keepFooter padding="8px 20px 16px" footer={
+      <div style={{ display: "flex", gap: 8 }}>
+        {i > 0 && <button onClick={() => setI(i - 1)} style={{ height: 52, padding: "0 18px", borderRadius: 14, border: "1.5px solid #E5E0D8", background: "#FFF", fontSize: 14, color: "#1A1A1A" }}>Back</button>}
+        <div style={{ flex: 1 }}><AuthBtn label={i === qs.length - 1 ? "Send" : answered || !q.optional ? "Next" : "Skip"} onClick={next} loading={saving} disabled={!canNext} /></div>
+      </div>}>
+      <div style={{ display: "flex", gap: 4, marginBottom: 14 }}>
+        {qs.map((_, k) => <span key={k} style={{ flex: 1, height: 3, borderRadius: 2, background: k <= i ? "#1A140F" : "#EDE9E3", transition: "background 0.25s" }} />)}
+      </div>
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>{preview && survey.status !== "live" ? "PREVIEW · " : ""}{i + 1} OF {qs.length}{q.optional ? " · OPTIONAL" : ""}</div>
+      <div key={q.id} className="fade-up" style={{ opacity: 0 }}>
+        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, lineHeight: 1.15, color: "#1A1A1A", margin: "4px 0 14px" }}>{q.q}</div>
+        {q.type === "text" && <textarea value={val || ""} onChange={e => set(e.target.value.slice(0, 500))} rows={4} placeholder="Type here"
+          style={{ width: "100%", resize: "none", border: "1.5px solid #E5E0D8", borderRadius: 12, padding: "12px", fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", background: "#FFF", boxSizing: "border-box" }} />}
+        {(q.type === "choice" || q.type === "multi") && <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {(q.options || []).map(o => {
+            const on = q.type === "multi" ? (val || []).includes(o) : val === o;
+            return <button key={o} aria-pressed={on} onClick={() => set(q.type === "multi" ? (on ? val.filter(x => x !== o) : [...(val || []), o]) : o)} style={pill(on)}>{q.type === "multi" && <span style={{ marginRight: 8 }}>{on ? "✓" : "○"}</span>}{o}</button>;
+          })}
+          {q.type === "multi" && <div style={{ fontSize: 11, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>Pick any</div>}
+        </div>}
+        {q.type === "scale" && <div style={{ display: "flex", gap: 6 }}>
+          {[1, 2, 3, 4, 5].map(n => <button key={n} onClick={() => set(n)} style={{ ...pill(val === n), textAlign: "center", padding: "14px 0" }}>{n}</button>)}
+        </div>}
+      </div>
+    </BottomSheet>
+  );
+}
+
 // ─── FEED TAB ────────────────────────────────────────────────────────────────
 function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = null, onPromptOpened }) {
   const [filter,   setFilter]   = useState("all");
@@ -1665,6 +1778,9 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
   const promptData = usePrompts(currentUserId);
   const [promptSheet, setPromptSheet] = useState(null);   // prompt id
   const [answering, setAnswering]     = useState(null);   // prompt object
+  const survey = useSurvey(currentUserId);
+  const [surveyOpen, setSurveyOpen]   = useState(null);   // { survey, preview }
+  useEffect(() => { if (survey.preview) { setSurveyOpen({ survey: survey.preview, preview: true }); survey.clearPreview(); } }, [survey.preview]);
   // Always one prompt in Feed: the latest scheduled one, else the evergreen starter
   const livePrompt = promptData.prompts?.find(p => !p.is_evergreen) || promptData.prompts?.find(p => p.is_evergreen) || null;
   useEffect(() => {   // opened from a "New prompt" notification
@@ -1719,6 +1835,8 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
         ) : (<>
           {livePrompt && <PromptCard prompt={livePrompt} answers={promptData.answers} people={promptData.people} me={currentUserId}
             onOpen={(mode) => mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id)} />}
+          {survey.due && <SurveyCard survey={survey.due} onOpen={() => setSurveyOpen({ survey: survey.due, preview: false })}
+            onLater={() => { try { localStorage.setItem(surveySnoozeKey(survey.due.key), String(Date.now())); } catch {} survey.reload(); }} />}
           {stream.length === 0
             ? <FeedEmptyState />
             : stream.map((post, i) => post.kind === "answer" ? <AnswerFeedCard key={post.id} post={post} index={i} ownedIds={ownedIds} />
@@ -1726,6 +1844,8 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
               : <FeedPostCard key={post.id} post={post} index={i} owned={ownedIds.has(post.product.id)} />)}
         </>)}
       </div>
+      {surveyOpen && <SurveySheet survey={surveyOpen.survey} userId={currentUserId} preview={surveyOpen.preview}
+        onClose={() => setSurveyOpen(null)} onDone={() => { setSurveyOpen(null); survey.reload(); }} />}
       {promptSheet && <PromptSheet data={promptData} promptId={promptSheet} me={currentUserId} onClose={() => setPromptSheet(null)}
         onAnswer={(p) => { setPromptSheet(null); setAnswering(p); }} />}
       {answering && <AnswerSheet prompt={answering} me={currentUserId} myProducts={myProducts} onAddProduct={onAddProduct}
@@ -3996,7 +4116,9 @@ export default function App() {
   };
   useEffect(() => {
     if (!authedUser?.id) return;
-    const onVis = () => { if (document.visibilityState === "visible") refreshCabinet(); };
+    const seen = () => supabase.rpc("touch_last_seen").then(() => {}, () => {});   // server keeps it to one write per 15 min
+    seen();
+    const onVis = () => { if (document.visibilityState === "visible") { refreshCabinet(); seen(); } };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [authedUser?.id]);

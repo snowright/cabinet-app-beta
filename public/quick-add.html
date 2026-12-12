@@ -103,6 +103,8 @@
       <button class="filter" data-filter="missing">Missing only</button>
       <button class="filter" data-filter="review">Needs review <span id="reviewCount"></span></button>
       <button class="filter" data-filter="prompts">Prompts</button>
+      <button class="filter" data-filter="testers">Testers</button>
+      <button class="filter" data-filter="surveys">Surveys</button>
       <span class="stat" id="stat"></span>
       <span class="who" id="who"></span>
     </div>
@@ -325,9 +327,112 @@
     });
   }
 
+  // ── Testers: one row per person (admin_testers RPC) ──
+  let showTest = false;
+  const ago = (t) => { if (!t) return "never"; const h = (Date.now() - new Date(t)) / 3600e3; return h < 1 ? "just now" : h < 24 ? `${Math.floor(h)}h ago` : `${Math.floor(h / 24)}d ago`; };
+  async function renderTesters() {
+    const list = document.getElementById("list");
+    list.innerHTML = '<div class="loading">Loading testers…</div>';
+    const { data, error } = await sb.rpc("admin_testers");
+    if (error) { list.innerHTML = ""; return toast(error.message, true); }
+    const rows = (data || []).filter(r => showTest || !r.is_test);
+    const age = (r) => (Date.now() - new Date(r.joined)) / 864e5;
+    const back = (r, d) => age(r) < d ? '<span class="meta">—</span>' : r.last_seen && new Date(r.last_seen) - new Date(r.joined) >= d * 864e5 ? '<span class="status has">yes</span>' : '<span class="status missing">no</span>';
+    const d3 = rows.filter(r => age(r) >= 3), d7 = rows.filter(r => age(r) >= 7);
+    const pct = (a, b) => b.length ? Math.round(100 * a.length / b.length) + "%" : "—";
+    const backN = (set, d) => set.filter(r => r.last_seen && new Date(r.last_seen) - new Date(r.joined) >= d * 864e5);
+    const social = rows.filter(r => r.following + r.likes + r.comments + r.answers > 0);
+    document.getElementById("stat").innerHTML = `<b>${rows.length}</b> people · back after day 3: <b>${pct(backN(d3, 3), d3)}</b> · day 7: <b>${pct(backN(d7, 7), d7)}</b> · did something social: <b>${pct(social, rows)}</b> · notifications on: <b>${pct(rows.filter(r => r.push_on), rows)}</b>`;
+    const th = (t) => `<th style="text-align:left;padding:6px 8px;font-size:11px;color:var(--muted);font-weight:500;white-space:nowrap">${t}</th>`;
+    const td = (v) => `<td style="padding:8px;border-top:1px solid var(--line);font-size:13px;white-space:nowrap">${v}</td>`;
+    list.innerHTML = `<div class="rcard" style="display:block;overflow-x:auto">
+      <label class="meta" style="display:inline-flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="showTest" ${showTest ? "checked" : ""} style="width:auto"> Show test accounts</label>
+      <table style="border-collapse:collapse;width:100%"><thead><tr>${["Person", "Joined", "Last active", "Back d3", "Back d7", "Products", "Notes", "Following", "Answers", "Likes · comments", "Notifs", "Opened", "Surveys"].map(th).join("")}</tr></thead>
+      <tbody>${rows.map(r => `<tr>${[
+        `<b>@${esc(r.username || "?")}</b>${r.is_test ? ' <span class="meta">test</span>' : ""}`, ago(r.joined), ago(r.last_seen), back(r, 3), back(r, 7),
+        r.products, r.notes, r.following, r.answers, `${r.likes} · ${r.comments}`, r.push_on ? "on" : "off", `${r.pushes_opened}/${r.pushes_sent}`,
+        (r.surveys_done || []).join(", ") || "—"].map(td).join("")}</tr>`).join("")}</tbody></table></div>`;
+    document.getElementById("showTest").onchange = (e) => { showTest = e.target.checked; renderTesters(); };
+  }
+
+  // ── Surveys: edit questions, go live, read answers ──
+  const QTYPES = { choice: "Pick one", multi: "Pick any", text: "Written", scale: "1 to 5" };
+  async function renderSurveys() {
+    const list = document.getElementById("list");
+    list.innerHTML = '<div class="loading">Loading surveys…</div>';
+    const [{ data: surveys, error }, { data: responses }] = await Promise.all([
+      sb.from("surveys").select("*").order("show_after_days"),
+      sb.from("survey_responses").select("*"),
+    ]);
+    if (error) { list.innerHTML = ""; return toast(error.message, true); }
+    const uids = [...new Set((responses || []).map(r => r.user_id))];
+    const { data: people } = uids.length ? await sb.from("profiles_public").select("id, username").in("id", uids) : { data: [] };
+    const handle = Object.fromEntries((people || []).map(p => [p.id, "@" + p.username]));
+    document.getElementById("stat").textContent = `${(surveys || []).filter(s => s.status === "live").length} live · ${(responses || []).filter(r => r.completed_at).length} completed responses`;
+    const qRow = (q, k) => `<div class="qrow" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px;padding:8px;border:1px solid var(--line);border-radius:8px">
+        <select data-q="type" style="width:auto">${Object.entries(QTYPES).map(([v, l]) => `<option value="${v}" ${q.type === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <input data-q="q" value="${esc(q.q)}" placeholder="Question" style="flex:1;min-width:220px">
+        <input data-q="options" value="${esc((q.options || []).join(" | "))}" placeholder="Options, split with |" style="flex:1;min-width:200px">
+        <label class="meta" style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-q="optional" ${q.optional ? "checked" : ""} style="width:auto"> optional</label>
+        <input type="hidden" data-q="id" value="${esc(q.id || "q" + k)}">
+        <button class="btn" data-sa="delq" style="color:var(--wine)">✕</button></div>`;
+    const summary = (s) => {
+      const rs = (responses || []).filter(r => r.survey_id === s.id && r.completed_at);
+      if (!rs.length) return '<div class="meta">No completed responses yet.</div>';
+      return (s.questions || []).map(q => {
+        const vals = rs.map(r => ({ who: handle[r.user_id] || "someone", v: r.answers?.[q.id] })).filter(x => x.v != null && x.v !== "" && !(Array.isArray(x.v) && !x.v.length));
+        let body;
+        if (q.type === "text") body = vals.map(x => `<div style="margin:4px 0"><b>${esc(x.who)}</b> ${esc(x.v)}</div>`).join("") || '<span class="meta">—</span>';
+        else { const c = {}; vals.forEach(x => [].concat(x.v).forEach(o => c[o] = (c[o] || 0) + 1));
+          body = Object.entries(c).sort((a, b) => b[1] - a[1]).map(([o, n]) => `<div style="margin:3px 0">${esc(o)} · <b>${n}</b> (${Math.round(100 * n / rs.length)}%)</div>`).join("") || '<span class="meta">—</span>'; }
+        return `<div style="margin:10px 0"><div style="font-weight:500;margin-bottom:2px">${esc(q.q)}</div><div style="font-size:13px">${body}</div></div>`;
+      }).join("");
+    };
+    list.innerHTML = (surveys || []).map(s => {
+      const started = (responses || []).filter(r => r.survey_id === s.id).length, done = (responses || []).filter(r => r.survey_id === s.id && r.completed_at).length;
+      return `<div class="rcard" data-sid="${s.id}" style="display:block">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+          <span class="status ${s.status === "live" ? "has" : ""}">${s.status === "live" ? "Live" : s.status === "closed" ? "Closed" : "Draft"}</span>
+          <span class="meta">${esc(s.key)} · ${done} done · ${started - done} started, not finished · preview: <a href="/?survey=${esc(s.key)}" target="_blank">/?survey=${esc(s.key)}</a> (in Safari, signed in)</span></div>
+        <input data-f="title" value="${esc(s.title)}" placeholder="Title" style="margin-bottom:6px">
+        <input data-f="intro" value="${esc(s.intro || "")}" placeholder="One line under the title (optional)" style="margin-bottom:6px">
+        <div class="meta" style="margin-bottom:8px">Shows in Feed <input data-f="days" type="number" min="0" value="${s.show_after_days}" style="width:60px;display:inline-block"> days after someone joins (once it's live)</div>
+        <div data-qs>${(s.questions || []).map(qRow).join("")}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <button class="btn" data-sa="addq">+ Question</button>
+          <button class="btn" data-sa="save">Save</button>
+          ${s.status === "live" ? '<button class="btn" data-sa="close">Stop showing</button>' : '<button class="btn primary" data-sa="live">Go live</button>'}
+        </div>
+        <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:500">Answers (${done})</summary>${summary(s)}</details>
+      </div>`; }).join("") || '<div class="meta">No surveys yet.</div>';
+    list.querySelectorAll("[data-sa]").forEach(btn => btn.onclick = async () => {
+      const a = btn.dataset.sa, card = btn.closest("[data-sid]"), id = card.dataset.sid;
+      if (a === "delq") { btn.closest(".qrow").remove(); return; }
+      if (a === "addq") { card.querySelector("[data-qs]").insertAdjacentHTML("beforeend", qRow({ type: "text", q: "", id: "q" + Date.now().toString(36) }, 0)); return; }
+      const questions = [...card.querySelectorAll(".qrow")].map(r => {
+        const g = (f) => r.querySelector(`[data-q="${f}"]`);
+        const type = g("type").value, q = { id: g("id").value, type, q: g("q").value.trim() };
+        if (type === "choice" || type === "multi") q.options = g("options").value.split("|").map(x => x.trim()).filter(Boolean);
+        if (g("optional").checked) q.optional = true;
+        return q;
+      }).filter(q => q.q);
+      if (questions.some(q => (q.type === "choice" || q.type === "multi") && q.options.length < 2)) return toast("Pick-one and pick-any questions need 2+ options", true);
+      const v = (f) => card.querySelector(`[data-f="${f}"]`).value.trim();
+      const patch = { title: v("title") || "Check-in", intro: v("intro") || null, show_after_days: Math.max(0, parseInt(v("days")) || 0), questions };
+      if (a === "live") patch.status = "live";
+      if (a === "close") patch.status = "closed";
+      const { error } = await sb.from("surveys").update(patch).eq("id", id);
+      if (error) return toast(error.message, true);
+      toast(a === "live" ? "Live ✓" : a === "close" ? "Stopped" : "Saved ✓");
+      renderSurveys();
+    });
+  }
+
   function render() {
     if (filter === "review") return renderReview();
     if (filter === "prompts") return renderPrompts();
+    if (filter === "testers") return renderTesters();
+    if (filter === "surveys") return renderSurveys();
     const list = document.getElementById("list");
     const shown = products.filter(p => filter === "all" || isMissing(p));
     const missingCount = products.filter(isMissing).length;
