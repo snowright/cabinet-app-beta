@@ -1569,7 +1569,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   const isBeta      = user?.role === "beta" || user?.role === "admin";
   const activeProducts = products.filter(p => p.status !== "discontinued");
 
-  const handleSignOut = async () => { setSigningOut(true); await supabase.auth.signOut(); onSignOut(); };
+  const handleSignOut = async () => { setSigningOut(true); await supabase.auth.signOut({ scope: "local" }); onSignOut(); };   // this device only — the default signs you out everywhere
 
   const handleRemove = (product) => {
     const snapshot = { ...product };
@@ -4233,7 +4233,10 @@ function AuthGate({ onAuthenticated }) {
       setChecking(false);
     };
 
-    const timeout = setTimeout(() => failToLogin("timeout — backend unreachable"), 3000);
+    // With a saved session, give a slow phone network longer to refresh it before falling back
+    // to the login screen (3s on cellular was bouncing signed-in people to "Sign in").
+    let hasSaved = false; try { hasSaved = Object.keys(localStorage).some(k => k.startsWith("sb-") && k.endsWith("-auth-token")); } catch {}
+    const timeout = setTimeout(() => failToLogin("timeout — backend unreachable"), hasSaved ? 8000 : 3000);
 
     (async () => {
       try {
