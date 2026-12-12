@@ -1014,39 +1014,56 @@ function InCabinetChip({ label = "In your cabinet" }) {
   return <span style={{ background: "#E8F3EC", color: "#1F5C38", fontSize: 10, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap" }}>{label}</span>;
 }
 
-// Roll up bursts of adds: 3+ adds from one person, each within 3h of the next, become one card
-const ROLLUP_MIN = 3, ROLLUP_GAP_MS = 3 * 60 * 60 * 1000;
+// Bursts of adds: 3+ adds from one person, each within 3h of the next.
+// Products with a note get their own card, then the first ones added fill up to 2 cards;
+// the rest roll into one "added N more" card. The burst stays together as one unit in the Feed.
+const BURST_MIN = 3, BURST_SINGLES = 2, BURST_GAP_MS = 3 * 60 * 60 * 1000;
 function rollupAdds(posts) {
   const sorted = [...posts].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  const groups = new Map();   // post id -> group array (only "added" posts)
+  const groups = new Map();   // post id -> group array (only "added" posts), newest first
   const lastGroupByOwner = {};
   for (const p of sorted) {
     if (p.kind !== "added") continue;
     const g = lastGroupByOwner[p.ownerId];
     const prev = g?.[g.length - 1];
-    if (g && new Date(prev.createdAt) - new Date(p.createdAt) <= ROLLUP_GAP_MS) { g.push(p); groups.set(p.id, g); }
+    if (g && new Date(prev.createdAt) - new Date(p.createdAt) <= BURST_GAP_MS) { g.push(p); groups.set(p.id, g); }
     else { const ng = [p]; lastGroupByOwner[p.ownerId] = ng; groups.set(p.id, ng); }
   }
   const out = [], done = new Set();
   for (const p of sorted) {
     const g = groups.get(p.id);
-    if (!g || g.length < ROLLUP_MIN) { out.push(p); continue; }
+    if (!g || g.length < BURST_MIN) { out.push(p); continue; }
     if (done.has(g)) continue;
     done.add(g);
-    out.push({ ...g[0], id: "rollup-" + g[0].id, kind: "rollup", items: g.map(x => x.product), count: g.length });
+    const burstId = "burst-" + g[0].id, at = g[0].createdAt;
+    const firstAdded = [...g].reverse();
+    const noted = firstAdded.filter(x => x.note);
+    const singles = [...noted, ...firstAdded.filter(x => !x.note)].slice(0, Math.max(BURST_SINGLES, noted.length));
+    let rest = firstAdded.filter(x => !singles.includes(x));
+    if (rest.length < 2) { singles.push(...rest); rest = []; }   // never "added 1 more"
+    const ordered = firstAdded.filter(x => singles.includes(x));
+    ordered.forEach(x => out.push({ ...x, burstId, createdAt: at }));
+    if (rest.length) out.push({ ...rest[rest.length - 1], id: "rollup-" + g[0].id, kind: "rollup", burstId, createdAt: at,
+      items: rest.reverse().map(x => x.product), count: rest.length, more: true });
   }
   return out;
 }
 
-// No more than `max` cards in a row from one person; later cards slide down, nothing is dropped
+// No more than `max` cards in a row from one person; a burst counts as one unit.
+// Later cards slide down, nothing is dropped.
 function capStreaks(stream, max = 2) {
-  const who = (p) => p.ownerId || p.answer?.user_id || p.id;
+  const units = [];
+  for (const p of stream) {
+    const last = units[units.length - 1];
+    if (p.burstId && last && last.burstId === p.burstId) last.items.push(p);
+    else units.push({ burstId: p.burstId, who: p.ownerId || p.answer?.user_id || p.id, items: [p] });
+  }
   const out = [], waiting = [];
-  const fits = (p) => { const n = out.length; if (n < max) return true; for (let i = n - max; i < n; i++) if (who(out[i]) !== who(p)) return true; return false; };
+  const fits = (u) => { const n = out.length; if (n < max) return true; for (let i = n - max; i < n; i++) if (out[i].who !== u.who) return true; return false; };
   const drain = () => { let moved = true; while (moved) { moved = false; const i = waiting.findIndex(fits); if (i >= 0) { out.push(waiting.splice(i, 1)[0]); moved = true; } } };
-  for (const p of stream) { drain(); fits(p) ? out.push(p) : waiting.push(p); }
+  for (const u of units) { drain(); fits(u) ? out.push(u) : waiting.push(u); }
   drain();
-  return out.concat(waiting);   // only if nobody else is left to interleave
+  return out.concat(waiting).flatMap(u => u.items);   // leftovers only if nobody else is left to interleave
 }
 
 function RollupFeedCard({ post, index, ownedIds }) {
@@ -1063,7 +1080,7 @@ function RollupFeedCard({ post, index, ownedIds }) {
           <div style={{ fontSize: 11, color: "#BBB", fontFamily: "'DM Mono', monospace" }}>{post.handle} · {post.time}</div>
         </div>
       </div>
-      <div style={{ fontSize: 13, color: "#888", marginBottom: 10, fontStyle: "italic" }}>added {post.count} products to their cabinet</div>
+      <div style={{ fontSize: 13, color: "#888", marginBottom: 10, fontStyle: "italic" }}>added {post.count} more to their cabinet</div>
       <div aria-hidden="true" style={{ background: "#2C1810", borderRadius: 12, padding: "9px 9px 0" }}>
         <div style={{ display: "flex", gap: 7, alignItems: "flex-end", borderBottom: "3px solid #A67C52", padding: "0 4px 3px" }}>
           {shown.map(p => <ProductThumb key={p.id} product={p} width={42} height={52} radius={7} fontSize={18} />)}
