@@ -2992,6 +2992,100 @@ function readInvite() {
   } catch { return null; }
 }
 
+// ─── FRONT DOOR (2026-12-11) ────────────────────────────────────────────────
+// Private beta: only Symone's invite link lets new people sign up. Everyone else
+// (no invite, or someone else's share link) sees the waitlist splash. Members can always sign in.
+const INVITE_HANDLES = ["symone"];
+const hasValidInvite = () => INVITE_HANDLES.includes(readInvite()?.u);
+
+const FRONT_SHELF = [["#F4B6C2","#E08FA0",34],["#C8E6C9","#90B892",26],["#FFE3A3","#E0C070",38],["#B8D4E8","#8BA6C1",30],["#E8D4F0","#B8A5C8",22],["#D4A0A0","#B07878",32]];
+function FrontShelf() {
+  return (
+    <div aria-hidden="true" className="front-shelf" style={{ background: "#2C1810", borderRadius: 16, padding: "14px 14px 0", width: 270, margin: "0 auto", boxShadow: "0 14px 30px rgba(44,24,16,0.25)" }}>
+      <div style={{ display: "flex", gap: 9, alignItems: "flex-end", justifyContent: "center", borderBottom: "4px solid #A67C52", padding: "0 6px 3px" }}>
+        {FRONT_SHELF.map(([bg, bd, h], i) => (
+          <span key={i} className="front-bottle" style={{ width: 32, height: h + 16, borderRadius: 7, background: "#FFF", display: "flex", alignItems: "flex-end", justifyContent: "center", paddingBottom: 6, boxSizing: "border-box", animationDelay: `${0.15 + i * 0.07}s` }}>
+            <span style={{ width: 13, height: h, borderRadius: 5, background: bg, border: `1.5px solid ${bd}` }} />
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WaitlistScreen({ onSignIn }) {
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [spot, setSpot] = useState(null);
+  const valid = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
+  const join = async () => {
+    if (!valid || busy) return;
+    setBusy(true); setErr("");
+    const { data, error } = await supabase.rpc("join_waitlist", { p_email: email.trim(), p_source: "app" });
+    setBusy(false);
+    if (error) { setErr("That didn't go through. Check the email and try again."); return; }
+    setSpot(data);
+  };
+  const share = async () => {
+    const url = "https://my-cabinet.app";
+    try {
+      if (navigator.share) { await navigator.share({ title: "cabinet.", text: "your shelf. your people. beauty from people you trust.", url }); return; }
+      await navigator.clipboard.writeText(url); toast("Link copied");
+    } catch {}
+  };
+  const logo = <div style={{ textAlign: "center", fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A" }}>cabinet<i style={{ color: "#C8B8A2" }}>.</i></div>;
+  const page = { flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#FDFAF7", padding: "calc(34px + env(safe-area-inset-top)) 28px calc(24px + env(safe-area-inset-bottom))", position: "relative", overflow: "hidden", fontFamily: "'Jost', sans-serif" };
+  const css = <style>{`
+    @keyframes frontRise { from { transform: translateY(14px); opacity: 0 } to { transform: none; opacity: 1 } }
+    @keyframes frontFall { 0% { transform: translateY(-60px) rotate(0deg); opacity: 0 } 15% { opacity: .9 } 100% { transform: translateY(560px) rotate(var(--r)); opacity: 0 } }
+    @keyframes frontPop { 0% { transform: scale(.6); opacity: 0 } 70% { transform: scale(1.06); opacity: 1 } 100% { transform: scale(1) } }
+    .front-bottle { animation: frontRise .5s cubic-bezier(.2,.8,.2,1) both }
+    @media (max-height: 700px) { .front-hero { margin-top: 18px !important } .front-h1 { font-size: 38px !important } .front-shelf { transform: scale(.88) } }
+    @media (prefers-reduced-motion: reduce) { .front-bottle, .front-confetti, .front-num { animation: none !important } }
+  `}</style>;
+
+  if (spot != null) return (
+    <div style={page}>
+      {css}
+      {FRONT_SHELF.concat(FRONT_SHELF.slice(0, 3)).map(([bg, bd], i) => (
+        <span key={i} aria-hidden="true" className="front-confetti" style={{ position: "absolute", top: 40, left: `${8 + i * 10.5}%`, width: 9, height: 16, borderRadius: 4, background: bg, border: `1px solid ${bd}`,
+          "--r": `${(i % 2 ? 1 : -1) * (120 + i * 25)}deg`, animation: `frontFall ${2.2 + (i % 4) * 0.35}s ease-in ${i * 0.12}s both` }} />
+      ))}
+      {logo}
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", textAlign: "center" }}>
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 11, letterSpacing: "0.12em", color: "#8B6F47" }}>YOU'RE ON THE LIST</div>
+        <div className="front-num" style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 96, fontWeight: 600, lineHeight: 1, marginTop: 6, color: "#1A1A1A", animation: "frontPop .6s cubic-bezier(.2,.8,.2,1) both" }}>#{spot}</div>
+        <div style={{ fontSize: 15, color: "#767676", marginTop: 10, lineHeight: 1.5 }}>We'll email <b style={{ color: "#1A1A1A", fontWeight: 500 }}>{email.trim()}</b><br />when your shelf is ready.</div>
+      </div>
+      <div style={{ textAlign: "center", fontSize: 14, color: "#1A1A1A", marginBottom: 12 }}>Know someone with a shelf worth stealing from?</div>
+      <AuthBtn label="Share cabinet." onClick={share} />
+      <button onClick={() => { setSpot(null); setEmail(""); }} style={{ height: 44, marginTop: 6, border: "none", background: "none", fontSize: 14, color: "#767676" }}>Done</button>
+    </div>
+  );
+
+  return (
+    <div style={page}>
+      {css}
+      {logo}
+      <div className="front-hero" style={{ marginTop: 40 }}><FrontShelf /></div>
+      <div style={{ textAlign: "center", marginTop: 28 }}>
+        <div style={{ display: "inline-block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.12em", color: "#8B6F47", border: "1px solid #E8D5BC", borderRadius: 20, padding: "4px 10px" }}>PRIVATE BETA · INVITE ONLY</div>
+        <h1 className="front-h1" style={{ margin: "14px 0 0", fontFamily: "'Cormorant Garamond', serif", fontSize: 44, fontWeight: 600, lineHeight: 1, color: "#1A1A1A" }}>your shelf.<br />your <i style={{ fontWeight: 400 }}>people.</i></h1>
+        <div style={{ fontSize: 15, color: "#767676", marginTop: 10, lineHeight: 1.45 }}>beauty from people you trust.<br />no ads. no algorithm.</div>
+      </div>
+      <div style={{ flex: 1, minHeight: 16 }} />
+      <form onSubmit={(e) => { e.preventDefault(); join(); }} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <input type="email" inputMode="email" autoComplete="email" autoCapitalize="none" value={email} onChange={e => { setEmail(e.target.value); setErr(""); }} placeholder="you@email.com" aria-label="Email"
+          style={{ height: 52, border: `1.5px solid ${err ? "#E07070" : "#E5E0D8"}`, borderRadius: 14, background: "#FFF", padding: "0 16px", fontSize: 16, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", outline: "none" }} />
+        <AuthBtn label="Join the waitlist" onClick={join} loading={busy} disabled={!valid} />
+        <div aria-live="polite" style={{ textAlign: "center", fontSize: 11, color: err ? "#C0392B" : "#999", fontFamily: "'DM Mono', monospace", minHeight: 14 }}>{err || "founding members are free forever · no spam"}</div>
+      </form>
+      <button onClick={onSignIn} style={{ marginTop: 14, height: 40, border: "none", background: "none", fontSize: 13, color: "#767676", fontFamily: "'Jost', sans-serif" }}>Already a member? <b style={{ color: "#1A1A1A", fontWeight: 600 }}>Sign in</b></button>
+    </div>
+  );
+}
+
 function InstallScreen({ kind, onContinue, onSignIn }) {
   const invite = readInvite();
   const [inviter, setInviter]     = useState(null);
@@ -3318,7 +3412,7 @@ function SignInScreen({ onBack, onSuccess, onForgot }) {
           <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "4px 0" }}>
             <div style={{ flex: 1, height: 1, background: "#E5E0D8" }} /><span style={{ fontSize: 11, color: "#CCC", fontFamily: "'DM Mono', monospace" }}>OR</span><div style={{ flex: 1, height: 1, background: "#E5E0D8" }} />
           </div>
-          <button onClick={onBack} style={{ width: "100%", padding: "14px", background: "none", border: "1.5px solid #E5E0D8", borderRadius: 14, fontSize: 14, color: "#888", cursor: "pointer" }}>Create a new account</button>
+          <button onClick={onBack} style={{ width: "100%", padding: "14px", background: "none", border: "1.5px solid #E5E0D8", borderRadius: 14, fontSize: 14, color: "#888", cursor: "pointer" }}>{hasValidInvite() ? "Create a new account" : "Join the waitlist"}</button>
         </div>
       </div>
     </div>
@@ -3878,7 +3972,9 @@ function ResetPasswordScreen({ onDone }) {
 }
 
 function AuthGate({ onAuthenticated }) {
+  const home = hasValidInvite() ? "splash" : "waitlist";   // no invite → waitlist front door
   const [screen, setScreen]         = useState(() => {
+    if (!hasValidInvite()) return "waitlist";
     if (isStandalone()) return "splash";
     let skipped = false; try { skipped = sessionStorage.getItem("cabinet_install_skip") === "1"; } catch {}
     const kind = browserKind();
@@ -3970,10 +4066,11 @@ function AuthGate({ onAuthenticated }) {
     </div>
   );
 
+  if (screen === "waitlist")     return <WaitlistScreen onSignIn={() => setScreen("signin")} />;
   if (screen === "install")      return <InstallScreen kind={browserKind()} onContinue={() => setScreen("splash")} onSignIn={() => setScreen("signin")} />;
   if (screen === "splash")       return <SplashScreen onSignIn={() => setScreen("signin")} onSignUp={() => setScreen("signup")} />;
-  if (screen === "signin")       return <SignInScreen onBack={() => setScreen("splash")} onForgot={() => setScreen("forgot")} onSuccess={user => { if (user.onboardingComplete === false) { setPendingUser(user); setScreen("onboarding"); } else onAuthenticated(user); }} />;
-  if (screen === "signup")       return <SignUpScreen onBack={() => setScreen("splash")} onSuccess={user => { setPendingUser(user); setScreen("verify"); }} />;
+  if (screen === "signin")       return <SignInScreen onBack={() => setScreen(home)} onForgot={() => setScreen("forgot")} onSuccess={user => { if (user.onboardingComplete === false) { setPendingUser(user); setScreen("onboarding"); } else onAuthenticated(user); }} />;
+  if (screen === "signup")       return <SignUpScreen onBack={() => setScreen(home)} onSuccess={user => { setPendingUser(user); setScreen("verify"); }} />;
   if (screen === "forgot")       return <ForgotPasswordScreen onBack={() => setScreen("signin")} />;
   if (screen === "verify")       return <VerifyEmailScreen user={pendingUser} onVerified={async () => { await ensureProfileBasics(pendingUser); setScreen("onboarding"); }} />;
   if (screen === "resetPassword") return <ResetPasswordScreen onDone={() => setScreen("signin")} />;
