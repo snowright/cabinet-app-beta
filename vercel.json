@@ -1,14 +1,36 @@
 {
   "rewrites": [
-    { "source": "/((?!quick-add\\.html|api/).*)", "destination": "/index.html" }
+    {
+      "source": "/((?!quick-add\\.html|api/).*)",
+      "destination": "/index.html"
+    }
   ],
   "headers": [
     {
       "source": "/sw.js",
       "headers": [
-        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" },
-        { "key": "Service-Worker-Allowed", "value": "/" }
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        },
+        {
+          "key": "Service-Worker-Allowed",
+          "value": "/"
+        }
       ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "cabinetappbeta.vercel.app"
+        }
+      ],
+      "destination": "https://my-cabinet.app/:path*",
+      "permanent": false
     }
   ]
 }
