@@ -1480,7 +1480,8 @@ function usePrompts(currentUserId) {
   const [state, setState] = useState({ prompts: null, answers: [], people: {}, products: {} });
   const load = async () => {
     const [{ data: recent, error }, { data: evergreen }] = await Promise.all([
-      supabase.from("prompts").select("id, question, subtitle, starts_at, is_evergreen").eq("is_evergreen", false).order("starts_at", { ascending: false }).limit(8),
+      // Only live prompts (admins can also read drafts, which must never show in Feed)
+      supabase.from("prompts").select("id, question, subtitle, starts_at, is_evergreen").eq("is_evergreen", false).eq("status", "scheduled").lte("starts_at", new Date().toISOString()).order("starts_at", { ascending: false }).limit(8),
       supabase.from("prompts").select("id, question, subtitle, starts_at, is_evergreen").eq("is_evergreen", true).limit(1),
     ]);
     if (error) console.warn("[prompts]", error.message);
