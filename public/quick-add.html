@@ -274,7 +274,7 @@
     toast(`Done: ${batch.found} photos found, ${batch.missed} still need one`);
   }
   function isMissing(p) {
-    return !p.image_url || p.image_url === "NEEDS_MANUAL_IMAGE" || p.image_url.includes("sephora.com");
+    return !p.image_url || p.redo || p.image_url === "NEEDS_MANUAL_IMAGE" || p.image_url.includes("sephora.com");
   }
 
   async function load() {

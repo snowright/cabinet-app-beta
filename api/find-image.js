@@ -27,7 +27,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const BLOCKED_HOSTS = ["sephora.com", "amazon.com", "walmart.com", "target.com", "pinterest.com", "instagram.com", "tiktok.com", "facebook.com",
   "ebay.com", "poshmark.com", "mercari.com", "etsy.com", "depop.com", "influenster.com", "reddit.com"];   // + resale/UGC sites (user photos)
 
-export const config = { maxDuration: 60 };
+export const config = { maxDuration: 120 };   // AI background removal can take a while on upload
 
 // ── PHOTO RULES (the house format) ──
 // Pass only when ALL are true: one product · front-facing · name readable · plain background ·
@@ -203,41 +203,52 @@ async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors
     const rank = (v) => (v.score || 0) + (["pure_white", "transparent"].includes(v.background) ? 2 : 0) + (v.view === "front" ? 1 : 0);
     const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i]).sort((a, b) => rank(b) - rank(a))[0];
     if (winner) return { url: imgs[winner.i].url, box: (winner.overlay || winner.swatch_beside) ? winner.product_box : null, page,
-      bg: ["off_white", "solid_color"].includes(winner.background) && /^#?[0-9a-f]{6}$/i.test(winner.bg_hex || "") ? winner.bg_hex.replace("#", "") : null };
+      needsWhite: ["off_white", "solid_color"].includes(winner.background) };
   }
   return null;
 }
 
 // Copy the image into our Cloudinary (signed upload)
-// Stored already in the house format: cropped to the product (drops badges beside it), trimmed,
+// Stored already in the house format: cropped to the product (drops badges/swatches beside it), trimmed,
 // centered on pure white with even margins, 800×800 JPG.
-function houseFormat(box, bg) {
-  // grey/cream/colored background → make that color transparent; b_white then fills it with pure white
-  const whiten = bg ? [`co_rgb:${bg},e_make_transparent:12`] : [];
-  const tail = [...whiten, "e_trim:10", "b_white,c_pad,w_740,h_740", "b_white,c_lpad,w_800,h_800", "f_jpg,q_auto"];
-  if (!box) return tail.join("/");            // no badge: just trim the white and re-center (never cuts the product)
+//
+// Grey/cream/colored backgrounds: AI background removal (separates the product from the background), never
+// a color key. The old color key (e_make_transparent) also erased every product pixel near the background
+// color — pale pink bottles and white tubes came out washed-out and "eaten". If background removal is
+// unavailable (quota), the fallback keeps the photo's own background and pads with that same color, so the
+// product is never touched.
+function houseFormat(box, mode) {
+  const lead = mode === "remove_bg" ? ["e_background_removal"] : [];          // must be first in the chain
+  const fill = mode === "keep_bg" ? "b_auto:border" : "b_white";
+  const tail = ["e_trim:10", `${fill},c_pad,w_740,h_740`, `${fill},c_lpad,w_800,h_800`, "f_jpg,q_auto"];
+  if (!box) return [...lead, ...tail].join("/");   // no badge/swatch: just trim and re-center (never cuts the product)
   const clamp = (v) => Math.min(1, Math.max(0, Number(v) || 0));
   let [x0, y0, x1, y1] = box.map(clamp);
-  const padX = (x1 - x0) * 0.12, padY = (y1 - y0) * 0.12;                 // generous margin; e_trim removes the extra white
+  const padX = (x1 - x0) * 0.12, padY = (y1 - y0) * 0.12;                 // generous margin; e_trim removes the extra
   x0 = clamp(x0 - padX); y0 = clamp(y0 - padY); x1 = clamp(x1 + padX); y1 = clamp(y1 + padY);
   const f = (v) => Math.max(0.01, v).toFixed(3);
-  return [
-    `c_crop,x_${f(x0)},y_${f(y0)},w_${f(x1 - x0)},h_${f(y1 - y0)}`,
-    ...tail,                          // product fits a 740 box, centered on 800×800 white (lpad = no re-upscaling)
-  ].join("/");
+  return [...lead, `c_crop,x_${f(x0)},y_${f(y0)},w_${f(x1 - x0)},h_${f(y1 - y0)}`, ...tail].join("/");
 }
 
-async function toCloudinary(imageUrl, productId, box, bg) {
+async function uploadOnce(imageUrl, productId, transformation) {
   const timestamp = Math.floor(Date.now() / 1000);
-  const params = { folder: "cabinet-products", format: "jpg", invalidate: "true", overwrite: "true", public_id: `auto-${productId}`, timestamp: String(timestamp), transformation: houseFormat(box, bg) };
+  const params = { folder: "cabinet-products", format: "jpg", invalidate: "true", overwrite: "true", public_id: `auto-${productId}`, timestamp: String(timestamp), transformation };
   const toSign = Object.keys(params).sort().map(k => `${k}=${params[k]}`).join("&");
   const signature = crypto.createHash("sha1").update(toSign + CLD_SECRET).digest("hex");
   const body = new URLSearchParams({ ...params, file: imageUrl, api_key: CLD_KEY, signature });
-  const r = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD}/image/upload`, { method: "POST", body, signal: withTimeout(15000) });
+  const r = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD}/image/upload`, { method: "POST", body, signal: withTimeout(30000) });
   if (!r.ok) return null;
   const j = await r.json();
-  if (!j.secure_url) return null;
-  return j.secure_url;
+  return j.secure_url || null;
+}
+
+// Returns { url, treatment } — treatment: "clean" (white already), "bg_removed", or "kept_bg" (fallback)
+async function toCloudinary(imageUrl, productId, box, needsWhite) {
+  if (!needsWhite) { const url = await uploadOnce(imageUrl, productId, houseFormat(box, "white")); return url ? { url, treatment: "clean" } : null; }
+  const removed = await uploadOnce(imageUrl, productId, houseFormat(box, "remove_bg")).catch(() => null);
+  if (removed) return { url: removed, treatment: "bg_removed" };
+  const kept = await uploadOnce(imageUrl, productId, houseFormat(box, "keep_bg")).catch(() => null);
+  return kept ? { url: kept, treatment: "kept_bg" } : null;
 }
 
 export default async function handler(req, res) {
@@ -276,15 +287,16 @@ export default async function handler(req, res) {
     if (!best) best = await bestFrom(await findProductPage(brand, name, 2, errors), brand, name, trail, seen, errors);   // alternative search
     let stored = null;
     if (best) {
-      stored = await toCloudinary(best.url, productId, best.box, best.bg).catch(() => null);
+      stored = await toCloudinary(best.url, productId, best.box, best.needsWhite).catch(() => null);
       if (!stored) errors.push("cloudinary upload failed");
     }
     if (stored) {
       await patch({
-        image_url: stored,
-        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_needs_review: true, image_status: best.bg ? "whitened" : "clean", image_trail: record() },
+        image_url: stored.url,
+        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_original_url: best.url,
+          image_needs_review: true, image_status: stored.treatment, image_redo: false, image_trail: record() },
       });
-      return res.status(200).json({ image_url: stored, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail, errors } : {}) });
+      return res.status(200).json({ image_url: stored.url, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail, errors } : {}) });
     }
     // Something broke (rate limit, timeout, upload): say so, and keep any photo it already has
     if (errors.some(e => !e.startsWith("page "))) {   // a page that times out is just a dead end, not an error
@@ -292,7 +304,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ found: false, error: "Couldn't look for a photo right now — try again", ...(caller.isAdmin ? { trail, errors } : {}) });
     }
     // Everything worked but no photo meets the rules: show none rather than an off-format one (an old auto photo is removed too)
-    const wasAuto = product.metadata?.image_source === "auto";
+    const wasAuto = product.metadata?.image_source === "auto" && !product.metadata?.image_redo;   // a redo keeps its old photo until a better one is found
     await patch({
       ...(wasAuto ? { image_url: null } : {}),
       metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "no_clean_photo", image_trail: record() },
