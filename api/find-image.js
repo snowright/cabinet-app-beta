@@ -35,11 +35,14 @@ export const config = { maxDuration: 60 };
 // Badges or award seals NEXT TO the product are fine: the crop removes them.
 // Grey, cream or any solid-color background is fine too: it gets turned white (houseFormat).
 // Compacts, pots and palettes (blush, powder, eyeshadow) are usually shot open from above: a straight-on
-// top view passes for them, and the name may sit on the lid out of view. A swatch NEXT TO the product is
-// fine too (the crop removes it); a swatch touching the product is not.
+// top view passes for them. An angled shot (three-quarter packshot) passes for any product.
+// Lipsticks, compacts, pots and palettes often carry the name where the camera can't read it (lid, side of
+// the tube), so a readable name isn't required for them. A swatch NEXT TO the product is fine (the crop
+// removes it); a swatch touching the product is not.
 const FLAT_PACKS = ["compact", "pot", "palette"];
-const viewOk = (j) => j.view === "front" || (j.view === "top" && FLAT_PACKS.includes(j.packaging));
-const nameOk = (j) => j.name_readable || (j.view === "top" && FLAT_PACKS.includes(j.packaging));
+const NAME_OPTIONAL = [...FLAT_PACKS, "stick"];
+const viewOk = (j) => j.view === "front" || j.view === "angled" || (j.view === "top" && FLAT_PACKS.includes(j.packaging));
+const nameOk = (j) => j.name_readable || NAME_OPTIONAL.includes(j.packaging);
 const PASSES = (j) => j && j.single_product && viewOk(j) && nameOk(j) &&
   ["pure_white", "transparent", "off_white", "solid_color"].includes(j.background) && !j.person_or_hands && !j.props_or_scene &&
   !j.overlay_on_product && !j.swatch_on_product && Array.isArray(j.product_box) && j.product_box.length === 4;
@@ -101,7 +104,7 @@ async function findProductPage(brand, name, pass = 1, errors = []) {
       messages: [{ role: "user", content: (pass === 1
         ? `Find the official product page for the beauty product "${brand} ${name}". Prefer the brand's own website. `
         : `Find web pages that show a clean front-facing packshot of the beauty product "${brand} ${name}" on a plain white background: ` +
-          `the brand's other regional websites, the brand's press or media page, or authorized online beauty retailers. `) +
+          `the product's Ulta.com page if Ulta sells it, Bluemercury, the brand's other regional websites, the brand's press or media page, or other authorized online beauty retailers. `) +
         `Ulta is fine as a backup. Do not use Sephora, Amazon, Walmart or Target. Reply with ONLY JSON: {"urls":["best page url","backup url","third url"]}. If not found: {"urls":[]}` }],
   }, 25000, errors, `search${pass}`);
   if (!out) return [];
@@ -116,7 +119,7 @@ async function findProductPage(brand, name, pass = 1, errors = []) {
 // Collect every likely product image on a page (not just the first one)
 async function candidatesFromPage(url) {
   const r = await fetch(url, { signal: withTimeout(8000), redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 (compatible; cabinetbot/1.0; +https://my-cabinet.app)", Accept: "text/html" } });
-  if (!r.ok) return [];
+  if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.httpStatus = r.status; throw e; }
   const html = (await r.text()).slice(0, 800000);
   const found = [];
   for (const m of html.matchAll(/<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image)["'][^>]*>/gi)) {
@@ -162,7 +165,7 @@ async function judge(brand, name, imgs, errors = []) {
   imgs.forEach((im, i) => { content.push({ type: "text", text: `Image ${i}:` }, { type: "image", source: { type: "base64", media_type: im.type, data: im.data } }); });
   content.push({ type: "text", text:
     `These are candidate catalog photos for the beauty product "${brand} ${name}". For EACH image reply with one JSON object:\n` +
-    `{"i":index,"is_this_product":bool,"single_product":bool (exactly one item, not a set, not box+product),` +
+    `{"i":index,"is_this_product":bool,"single_product":bool (exactly one item, not a set, not box+product; one product shown with its own cap or lid beside it still counts as single),` +
     `"view":"front"|"angled"|"side"|"back"|"top"|"texture"|"other" (back = ingredient/label side; top = straight down from above, e.g. an open compact showing its pan),` +
     `"packaging":"compact"|"pot"|"palette"|"tube"|"bottle"|"stick"|"jar"|"other",` +
     `"name_readable":bool (brand or product name legible on the front),` +
@@ -186,9 +189,10 @@ async function judge(brand, name, imgs, errors = []) {
 async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors = []) {
   for (const page of pages) {
     if (seen.has(page)) continue; seen.add(page);
-    const urls = await candidatesFromPage(page).catch((e) => { errors.push(`page ${hostOf(page)}: ${e?.name === "AbortError" ? "timeout" : "fetch failed"}`); return []; });
+    let blocked = null;
+    const urls = await candidatesFromPage(page).catch((e) => { blocked = e?.httpStatus ? `HTTP ${e.httpStatus}` : e?.name === "AbortError" ? "timeout" : "fetch failed"; errors.push(`page ${hostOf(page)}: ${blocked}`); return []; });
     const imgs = (await Promise.all(urls.map(u => loadImage(u).catch(() => null)))).filter(Boolean);
-    const step = { page: hostOf(page), candidates: urls.length, readable: imgs.length };
+    const step = { page: hostOf(page), candidates: urls.length, readable: imgs.length, ...(blocked ? { blocked } : {}) };
     trail.push(step);
     if (!imgs.length) continue;
     // judge 3 at a time (big batches time out), in parallel; indexes mapped back to imgs
