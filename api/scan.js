@@ -20,7 +20,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const PROMPTS = {
   shelf: "This is a photo of someone's beauty shelf, vanity, or bathroom cabinet. List every distinct beauty, skincare, haircare, fragrance, or body product you can identify.",
   product: "This is a photo of a single beauty product. Identify it.",
-  order: "This is a screenshot of a beauty order, receipt, or purchase history (e.g. Sephora, Ulta, Amazon). List every beauty product purchased. Ignore prices, addresses, payment details, and order numbers.",
+  order: "This is a screenshot of a beauty order, receipt, or purchase history (e.g. Sephora, Ulta, Amazon). List every beauty product purchased. Ignore prices, addresses, payment details, and order numbers. " +
+    "Retailers pad listing titles with ingredients, benefits and sizes (\"Faded Tranexamic Acid Dark Spot Patches for Hyperpigmentation\" is the brand's \"Faded Dark Spot Patches\"): " +
+    "give the product's name the way the BRAND sells it, without those add-ons; put the shade in \"shade\".",
 };
 const FORMAT = `Reply with ONLY a JSON object, no prose:
 {"items":[{"visible_text":"every word you can actually read on this item, verbatim, in reading order (logo text included)","packaging":"shape and look, e.g. copper squeeze tube with pink label, round compact with clear window","brand":"Brand name","product":"Product name, without size or shade (empty if you truly can't tell)","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible anywhere (side, cap, or the small sticker on the bottom), else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
@@ -81,8 +83,8 @@ async function verifyItem(i) {
         messages: [{ role: "user", content:
           `A photo of a beauty product was read as:\n` +
           `- words printed on it: "${i.visible_text || ""}"\n- packaging: "${i.packaging || ""}"\n- guessed brand: "${i.brand}"\n- guessed product: "${i.product}" (${i.type || "beauty product"})\n` +
-          `The guessed brand may be a misread logo or a product-line name. Search the web and find the real product. ` +
-          `Reply with ONLY JSON: {"brand":"the company's usual name","product":"the product's official name without size/shade","confidence":"high|medium|low"}. ` +
+          `The guessed brand may be a misread logo or a product-line name, and the name may be a retailer\'s padded listing title. Search the web, prefer the brand\'s own website, and find the real product. ` +
+          `Reply with ONLY JSON: {"brand":"the company's usual name","product":"the product's name exactly as the brand's own site titles it, without size/shade or retailer add-ons","confidence":"high|medium|low"}. ` +
           `If you can't confirm it, reply {"brand":"","product":"","confidence":"low"}.` }],
       }),
     });
@@ -172,7 +174,7 @@ export default async function handler(req, res) {
   let matched = await Promise.all(items.map(i => matchOne(i).catch(() => ({ ...i, candidates: [] }))));
 
   const unsure = matched.map((m, k) => ({ m, k }))
-    .filter(({ m }) => !m.partial && !(m.candidates[0]?.score >= 0.8) && (!m.known_brand || m.confidence !== "high"))
+    .filter(({ m }) => !m.partial && !(m.candidates[0]?.score >= 0.8) && (mode === "order" || !m.known_brand || m.confidence !== "high"))
     .slice(0, MAX_VERIFY);
   await Promise.all(unsure.map(async ({ m, k }) => {
     const v = await verifyItem(m);
