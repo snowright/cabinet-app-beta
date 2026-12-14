@@ -280,8 +280,18 @@ function useViewportSync() {
     const onFocus = (e) => {
       const el = e.target;
       if (!el?.matches?.("input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea, select")) return;
-      // Wait for the keyboard animation, then bring the field into view
-      setTimeout(() => { try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch {} }, 320);
+      // Wait for the keyboard animation, then bring the field into view ONLY if the keyboard hides it.
+      // Scrolling every focused field made screens jump back and forth (e.g. the 6 code boxes on
+      // Verify your email, where focus hops box to box and each hop scrolled the page again).
+      setTimeout(() => {
+        try {
+          const vv = window.visualViewport;
+          const top = vv ? vv.offsetTop : 0, h = vv ? vv.height : window.innerHeight;
+          const r = el.getBoundingClientRect();
+          if (r.top >= top + 8 && r.bottom <= top + h - 8) return;   // already visible: leave the page still
+          el.scrollIntoView({ block: "center", behavior: "smooth" });
+        } catch {}
+      }, 320);
     };
     document.addEventListener("focusin", onFocus);
     return () => {
@@ -3928,7 +3938,8 @@ function VerifyEmailScreen({ user, onVerified }) {
         <div style={{ fontSize: 14, color: "#AAA", textAlign: "center", lineHeight: 1.7, marginBottom: 40 }}>We sent a 6-digit code to<br /><strong style={{ color: "#1A1A1A" }}>{user?.email}</strong></div>
         <div style={{ display: "flex", gap: 10, justifyContent: "center", marginBottom: 16 }}>
           {code.map((digit, i) => (
-            <input key={i} ref={el => inputRefs.current[i] = el} value={digit} onChange={e => handleDigit(e.target.value, i)} onKeyDown={e => handleKey(e, i)} maxLength={6} style={{ width: 46, height: 56, textAlign: "center", fontSize: 22, fontWeight: 700, fontFamily: "'DM Mono', monospace", background: "#FFF", border: `2px solid ${digit ? "#1A1A1A" : "#E5E0D8"}`, borderRadius: 12, color: "#1A1A1A", outline: "none", transition: "border-color 0.2s" }} />
+            <input key={i} ref={el => inputRefs.current[i] = el} value={digit} onChange={e => handleDigit(e.target.value, i)} onKeyDown={e => handleKey(e, i)} maxLength={6}
+              inputMode="numeric" autoComplete={i === 0 ? "one-time-code" : "off"} aria-label={`Digit ${i + 1}`} onFocus={e => e.target.select()} style={{ width: 46, height: 56, textAlign: "center", fontSize: 22, fontWeight: 700, fontFamily: "'DM Mono', monospace", background: "#FFF", border: `2px solid ${digit ? "#1A1A1A" : "#E5E0D8"}`, borderRadius: 12, color: "#1A1A1A", outline: "none", transition: "border-color 0.2s" }} />
           ))}
         </div>
         {error && <div style={{ textAlign: "center", fontSize: 12, color: "#E07070", fontFamily: "'DM Mono', monospace", marginBottom: 12 }}>{error}</div>}
