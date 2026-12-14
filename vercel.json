@@ -41,6 +41,10 @@
     {
       "path": "/api/find-shade",
       "schedule": "30 6 * * *"
+    },
+    {
+      "path": "/api/audit-photos",
+      "schedule": "0 7 * * *"
     }
   ]
 }

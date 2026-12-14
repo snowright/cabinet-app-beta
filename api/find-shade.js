@@ -12,7 +12,7 @@
 // Callers: a signed-in user for a shade in their own cabinet, an admin (one shade, or {all:true} backfill),
 // or Vercel cron (GET, Bearer CRON_SECRET) for the nightly backfill.
 
-import { sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout } from "./find-image.js";
+import { nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout } from "./find-image.js";
 
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -94,6 +94,7 @@ async function findShade(p, trail, errors) {
     const url = it.original, from = it.link || url;
     if (typeof url !== "string" || !url.startsWith("https://") || isBlocked(url) || isBlocked(from)) continue;
     if (!namesShade(it.title, p.shade)) continue;                    // the listing must name this exact shade
+    if (nameMismatch(url, p.brand, p.name, p.shade)) continue;
     if (it.original_width && it.original_width < 500) continue;
     if (!picks.some(x => x.url === url)) picks.push({ url, from });
     if (picks.length >= 6) break;

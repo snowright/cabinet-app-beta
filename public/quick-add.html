@@ -529,6 +529,7 @@
 
     // Batch photo finder: runs "Find photo" for every product still missing one (2 at a time)
     const finder = filter === "missing" ? `<div class="rcard" style="display:block">
+        <button class="btn" id="auditPhotos">Audit all photos</button>
         <button class="btn" id="findShades">Find shade photos</button>
         <button class="btn primary" id="findAll" ${batch.running ? "disabled" : ""}>${batch.running ? `Finding… ${batch.done}/${batch.total}` : `Find photos for all ${missingCount}`}</button>
         <span class="meta" style="margin-left:10px">${batch.running ? `${batch.found} found · ${batch.missed} not found · keep this tab open` : batch.total ? `Last run: ${batch.found} found, ${batch.missed} not found. Found photos are marked "auto photo, check it" in Needs review.` : "Looks each product up by name and saves a full-size photo. About 30 seconds each; keep this tab open."}</span>
@@ -553,6 +554,24 @@
 
     const fa = document.getElementById("findAll");
     if (fa) fa.onclick = () => findAllMissing();
+    const ap = document.getElementById("auditPhotos");
+    if (ap) ap.onclick = async () => {   // AI looks at every stored photo; wrong ones come down (label card) and go back in the queue
+      ap.disabled = true; const removed = []; let total = 0, ok = 0, flagged = 0, rounds = 0;
+      try {
+        while (rounds++ < 40) {
+          ap.textContent = `Auditing… ${total} checked · ${removed.length} wrong taken down · keep this tab open`;
+          const r = await authedFetch("/api/audit-photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || "failed");
+          total += d.checked; ok += d.ok; flagged += d.flagged; removed.push(...(d.taken_down || []));
+          if (!d.checked || d.checked === d.errors || d.remaining === 0) break;
+        }
+        toast(`Audit: ${total} checked · ${ok} right · ${removed.length} wrong taken down · ${flagged} flagged to redo`);
+        if (removed.length) console.log("[audit] taken down:\n" + removed.join("\n"));
+        await load();
+      } catch (e) { toast("Audit stopped: " + e.message, true); }
+      ap.disabled = false; ap.textContent = "Audit all photos";
+    };
     const fs = document.getElementById("findShades");
     if (fs) fs.onclick = async () => {   // shades people have in cabinets with no photo yet (12 per tap; also nightly)
       fs.disabled = true; fs.textContent = "Finding shade photos… (a few minutes)";

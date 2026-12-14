@@ -16,7 +16,7 @@ import crypto from "crypto";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
-const MODEL = process.env.FIND_IMAGE_MODEL || process.env.SCAN_MODEL || "claude-haiku-5-5";
+const MODEL = process.env.FIND_IMAGE_MODEL || "claude-sonnet-5-5";   // Haiku let other products through (Dec 14: a Shake N Play tube as Hot Cheeks)
 const CLOUD = process.env.CLOUDINARY_CLOUD_NAME || "dp2r3kmwk";
 const CLD_KEY = process.env.CLOUDINARY_API_KEY;
 const CLD_SECRET = process.env.CLOUDINARY_API_SECRET;
@@ -69,6 +69,31 @@ async function getCaller(req) {
 
 const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
 const isBlocked = (u) => BLOCKED_HOSTS.some(h => hostOf(u) === h || hostOf(u).endsWith("." + h));
+// A photo's file name often says what it is ("SHAKE-N-PLAY_BLUSH_VIOLET-VICES.jpg", "replica_jazz_club_candle.png").
+// Reject it when the name clearly describes a DIFFERENT product, or a different kind of item (candle, kit, refill…).
+const GENERIC = new Set(("the and with for from makeup beauty cosmetics cosmetic liquid cream powder blush lips lip eyes face skin serum balm mask " +
+  "stick pencil liner color colour matte glow product products shade shades main hero front back image images photo ecomm files file shop " +
+  "large zoom primary default final retina thumb thumbnail carousel silo white background packshot ppage page square full size alt edit " +
+  "spring summer fall winter holiday new launch").split(" "));
+const WRONG_TYPE = ["candle", "refill", "kit", "bundle", "duo", "trio", "minis", "mini", "travel", "gift", "sample", "infographic", "swatches", "texture"];
+const wordsOf = (s) => String(s || "").toLowerCase()
+  .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, " ")   // uuids
+  .replace(/\b(?=[a-z]*\d)[a-z0-9]{6,}\b/g, " ")                                    // hash-like runs with digits
+  .split(/[^a-z]+/).filter(w => w.length >= 4);
+function nameMismatch(imgUrl, brand, name, extra = "") {
+  let file = ""; try { file = decodeURIComponent(new URL(imgUrl).pathname.split("/").pop().replace(/\.[a-z0-9]+$/i, "")); } catch { return null; }
+  const brandW = new Set(wordsOf(brand));
+  const want = wordsOf(`${name} ${extra}`).filter(w => !GENERIC.has(w) && !brandW.has(w));
+  const words = wordsOf(file).filter(w => !brandW.has(w));
+  const wrongType = WRONG_TYPE.find(t => words.includes(t) && !wordsOf(`${name} ${extra}`).includes(t));
+  if (wrongType) return `file says "${wrongType}"`;
+  const meaningful = words.filter(w => !GENERIC.has(w));
+  if (meaningful.length < 3 || !want.length) return null;                           // not descriptive enough to judge
+  const overlaps = meaningful.some(w => want.some(t => w.includes(t) || t.includes(w)));
+  return overlaps ? null : `file names another product (${meaningful.slice(0, 4).join(" ")})`;
+}
+const tooSmall = (u) => { try { const q = new URL(u).searchParams; const w = +q.get("width") || 0, h = +q.get("height") || 0; return (w && w < 600) || (h && h < 600); } catch { return false; } };
+
 const withTimeout = (ms) => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
 
 // Claude API call with ONE retry on overload / rate limit (429, 5xx, 529). Failures are recorded in `errors`
@@ -119,11 +144,11 @@ async function findProductPage(brand, name, pass = 1, errors = []) {
 }
 
 // Collect every likely product image on a page (not just the first one)
-async function candidatesFromPage(url) {
+async function candidatesFromPage(url, brand = "", name = "", extra = "") {
   const r = await fetch(url, { signal: withTimeout(8000), redirect: "follow", headers: { "User-Agent": "Mozilla/5.0 (compatible; cabinetbot/1.0; +https://my-cabinet.app)", Accept: "text/html" } });
   if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.httpStatus = r.status; throw e; }
   const html = (await r.text()).slice(0, 800000);
-  const found = [];
+  let found = [];
   for (const m of html.matchAll(/<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image)["'][^>]*>/gi)) {
     const c = m[0].match(/content=["']([^"']+)["']/i); if (c) found.push(c[1]);
   }
@@ -135,8 +160,9 @@ async function candidatesFromPage(url) {
   if (/cdn\.shopify\.com|Shopify\.theme/i.test(html) && /\/products\/[^/?#]+/.test(path)) {
     const handle = path.match(/\/products\/([^/?#]+)/)[1];
     const j = await fetch(new URL(`/products/${handle}.json`, url).href, { signal: withTimeout(6000) }).then(x => x.ok ? x.json() : null).catch(() => null);
-    // gallery first (usually the packshot), resized so judging stays fast
-    found.unshift(...(j?.product?.images || []).filter(im => im?.src).map(im => im.src + (im.src.includes("?") ? "&" : "?") + "width=1000"));
+    // The product's OWN gallery only: the page's other images include "pairs well with" products
+    const gallery = (j?.product?.images || []).filter(im => im?.src).map(im => im.src + (im.src.includes("?") ? "&" : "?") + "width=1000");
+    if (gallery.length) found = gallery;
   }
   const out = [];
   for (let img of found) {
@@ -146,6 +172,7 @@ async function candidatesFromPage(url) {
     if (!img.startsWith("https://") || isBlocked(img)) continue;
     if (/\.(gif|svg|mp4|webm|mov)(\?|$)/i.test(img)) continue;           // no animations or videos
     if (/logo|icon|favicon|badge|banner|sprite/i.test(img)) continue;
+    if (tooSmall(img) || nameMismatch(img, brand, name, extra)) continue;
     if (!out.includes(img)) out.push(img);
   }
   return out.slice(0, MAX_CANDIDATES);
@@ -167,7 +194,7 @@ async function judge(brand, name, imgs, errors = []) {
   imgs.forEach((im, i) => { content.push({ type: "text", text: `Image ${i}:` }, { type: "image", source: { type: "base64", media_type: im.type, data: im.data } }); });
   content.push({ type: "text", text:
     `These are candidate catalog photos for the beauty product "${brand} ${name}". For EACH image reply with one JSON object:\n` +
-    `{"i":index,"is_this_product":bool,"single_product":bool (exactly one item, not a set, not box+product; one product shown with its own cap or lid beside it still counts as single),` +
+    `{"i":index,"is_this_product":bool (true ONLY if it is clearly this exact product: same product line AND same kind of item — a blush compact is not a liquid blush tube, a perfume is not a candle; read any printed name; unsure → false),"single_product":bool (exactly one item, not a set, not box+product; one product shown with its own cap or lid beside it still counts as single),` +
     `"view":"front"|"angled"|"side"|"back"|"top"|"texture"|"other" (back = ingredient/label side; top = straight down from above, e.g. an open compact showing its pan),` +
     `"packaging":"compact"|"pot"|"palette"|"tube"|"bottle"|"stick"|"jar"|"other",` +
     `"name_readable":bool (brand or product name legible on the front),` +
@@ -209,7 +236,7 @@ async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors
   for (const page of pages) {
     if (seen.has(page)) continue; seen.add(page);
     let blocked = null;
-    const urls = await candidatesFromPage(page).catch((e) => { blocked = e?.httpStatus ? `HTTP ${e.httpStatus}` : e?.name === "AbortError" ? "timeout" : "fetch failed"; errors.push(`page ${hostOf(page)}: ${blocked}`); return []; });
+    const urls = await candidatesFromPage(page, brand, name).catch((e) => { blocked = e?.httpStatus ? `HTTP ${e.httpStatus}` : e?.name === "AbortError" ? "timeout" : "fetch failed"; errors.push(`page ${hostOf(page)}: ${blocked}`); return []; });
     const imgs = (await Promise.all(urls.map(u => loadImage(u).catch(() => null)))).filter(Boolean);
     const step = { page: hostOf(page), candidates: urls.length, readable: imgs.length, ...(blocked ? { blocked } : {}) };
     trail.push(step);
@@ -240,6 +267,7 @@ async function bestFromGoogleImages(brand, name, trail, errors) {
     if (typeof url !== "string" || !url.startsWith("https://") || isBlocked(url) || isBlocked(from)) continue;
     if (/\.(gif|svg)(\?|$)/i.test(url)) continue;
     if (it.original_width && it.original_width < 500) continue;           // too small for an 800×800 card
+    if (nameMismatch(url, brand, name)) continue;
     if (!picks.some(p => p.url === url)) picks.push({ url, from });
     if (picks.length >= 9) break;
   }
@@ -362,4 +390,4 @@ export default async function handler(req, res) {
 }
 
 // Shared with api/find-shade.js (same rules, same house format)
-export { sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout, PASSES };
+export { nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout, PASSES };
