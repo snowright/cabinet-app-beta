@@ -3,7 +3,7 @@
 // 1. Claude (web search) finds the product's official page, brand site preferred.
 // 2. We collect EVERY product image on that page (og/twitter/JSON-LD, Shopify product gallery).
 // 3. Claude looks at the candidates and applies the cabinet. photo rules (PHOTO RULES below).
-//    Nothing passes? A second search looks for a clean packshot elsewhere. Still nothing → no photo.
+//    Nothing passes? Google Images (via SerpApi), then a second web search for a clean packshot. Still nothing → no photo.
 // 4. The winner is cropped to the product (scrubs badges/award seals beside it), trimmed, and
 //    centered on pure white, 800×800 — the same format as the catalog — and stored that way in Cloudinary.
 // 5. products.image_url is set and marked image_source = "auto" for admin review.
@@ -20,6 +20,7 @@ const MODEL = process.env.FIND_IMAGE_MODEL || process.env.SCAN_MODEL || "claude-
 const CLOUD = process.env.CLOUDINARY_CLOUD_NAME || "dp2r3kmwk";
 const CLD_KEY = process.env.CLOUDINARY_API_KEY;
 const CLD_SECRET = process.env.CLOUDINARY_API_SECRET;
+const SERPAPI_KEY = process.env.SERPAPI_KEY;   // optional: Google Images step
 
 const ALLOWED_ORIGINS = ["https://cabinetappbeta.vercel.app", "https://my-cabinet.app", "https://www.my-cabinet.app"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -185,6 +186,21 @@ async function judge(brand, name, imgs, errors = []) {
   try { return JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)); } catch { return []; }
 }
 
+// Judge loaded images against the house format; the best passing one, or null.
+// `pageOf(img)` says which page an image came from (for the record).
+async function pickBest(imgs, brand, name, errors, step, pageOf) {
+  // judge 3 at a time (big batches time out), in parallel; indexes mapped back to imgs
+  const chunks = []; for (let k = 0; k < imgs.length; k += 3) chunks.push(k);
+  const verdicts = (await Promise.all(chunks.map(k => judge(brand, name, imgs.slice(k, k + 3), errors).catch(() => [])
+    .then(vs => vs.filter(v => v && Number.isInteger(v.i)).map(v => ({ ...v, i: v.i + k })))))).flat();
+  step.verdicts = verdicts.map(v => v && `${v.i}: ${v.packaging || "?"}/${v.view}/${v.background}${v.is_this_product ? "" : "/not-this"}${v.single_product ? "" : "/multi"}${v.name_readable ? "" : "/no-name"}${v.person_or_hands ? "/person" : ""}${v.props_or_scene ? "/props" : ""}${v.swatch_beside ? "/swatch-beside" : ""}${v.swatch_on_product ? "/swatch-on-product" : ""}${v.overlay_on_product ? "/badge-on-product" : ""}${PASSES(v) ? " PASS" : ""}`);
+  const rank = (v) => (v.score || 0) + (["pure_white", "transparent"].includes(v.background) ? 2 : 0) + (v.view === "front" ? 1 : 0);
+  const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i]).sort((a, b) => rank(b) - rank(a))[0];
+  if (!winner) return null;
+  return { url: imgs[winner.i].url, box: (winner.overlay || winner.swatch_beside) ? winner.product_box : null, page: pageOf(imgs[winner.i]),
+    needsWhite: ["off_white", "solid_color"].includes(winner.background) };
+}
+
 // Best passing photo from a list of pages, or null
 async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors = []) {
   for (const page of pages) {
@@ -195,17 +211,40 @@ async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors
     const step = { page: hostOf(page), candidates: urls.length, readable: imgs.length, ...(blocked ? { blocked } : {}) };
     trail.push(step);
     if (!imgs.length) continue;
-    // judge 3 at a time (big batches time out), in parallel; indexes mapped back to imgs
-    const chunks = []; for (let k = 0; k < imgs.length; k += 3) chunks.push(k);
-    const verdicts = (await Promise.all(chunks.map(k => judge(brand, name, imgs.slice(k, k + 3), errors).catch(() => [])
-      .then(vs => vs.filter(v => v && Number.isInteger(v.i)).map(v => ({ ...v, i: v.i + k })))))).flat();
-    step.verdicts = verdicts.map(v => v && `${v.i}: ${v.packaging || "?"}/${v.view}/${v.background}${v.is_this_product ? "" : "/not-this"}${v.single_product ? "" : "/multi"}${v.name_readable ? "" : "/no-name"}${v.person_or_hands ? "/person" : ""}${v.props_or_scene ? "/props" : ""}${v.swatch_beside ? "/swatch-beside" : ""}${v.swatch_on_product ? "/swatch-on-product" : ""}${v.overlay_on_product ? "/badge-on-product" : ""}${PASSES(v) ? " PASS" : ""}`);
-    const rank = (v) => (v.score || 0) + (["pure_white", "transparent"].includes(v.background) ? 2 : 0) + (v.view === "front" ? 1 : 0);
-    const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i]).sort((a, b) => rank(b) - rank(a))[0];
-    if (winner) return { url: imgs[winner.i].url, box: (winner.overlay || winner.swatch_beside) ? winner.product_box : null, page,
-      needsWhite: ["off_white", "solid_color"].includes(winner.background) };
+    const best = await pickBest(imgs, brand, name, errors, step, () => page);
+    if (best) return best;
   }
   return null;
+}
+
+// Google Images, the way a shopper would look: search "brand product", take the top results' full-size
+// images from sites that let us load them (Sephora/Amazon/resale/social stay excluded), judge them by the
+// same house rules. Uses SerpApi (the key Lens already uses); one search per call.
+async function bestFromGoogleImages(brand, name, trail, errors) {
+  if (!SERPAPI_KEY) return null;
+  const step = { page: "google images", candidates: 0, readable: 0 };
+  trail.push(step);
+  let results = [];
+  try {
+    const q = new URLSearchParams({ engine: "google_images", q: `${brand} ${name}`.trim(), hl: "en", gl: "us", api_key: SERPAPI_KEY });
+    const r = await fetch(`https://serpapi.com/search.json?${q}`, { signal: withTimeout(20000) });
+    if (!r.ok) { errors.push(`google images: HTTP ${r.status}`); return null; }
+    results = (await r.json()).images_results || [];
+  } catch (e) { errors.push(`google images: ${e?.name === "AbortError" ? "timeout" : "failed"}`); return null; }
+  const picks = [];
+  for (const it of results) {
+    const url = it.original, from = it.link || url;
+    if (typeof url !== "string" || !url.startsWith("https://") || isBlocked(url) || isBlocked(from)) continue;
+    if (/\.(gif|svg)(\?|$)/i.test(url)) continue;
+    if (it.original_width && it.original_width < 500) continue;           // too small for an 800×800 card
+    if (!picks.some(p => p.url === url)) picks.push({ url, from });
+    if (picks.length >= 9) break;
+  }
+  step.candidates = picks.length;
+  const imgs = (await Promise.all(picks.map(p => loadImage(p.url).then(im => im && { ...im, from: p.from }).catch(() => null)))).filter(Boolean);
+  step.readable = imgs.length;
+  if (!imgs.length) return null;
+  return pickBest(imgs, brand, name, errors, step, (im) => im.from);
 }
 
 // Copy the image into our Cloudinary (signed upload)
@@ -284,6 +323,7 @@ export default async function handler(req, res) {
   try {
     const seen = new Set();
     let best = await bestFrom(await findProductPage(brand, name, 1, errors), brand, name, trail, seen, errors);
+    if (!best) best = await bestFromGoogleImages(brand, name, trail, errors);                                          // Google Images
     if (!best) best = await bestFrom(await findProductPage(brand, name, 2, errors), brand, name, trail, seen, errors);   // alternative search
     let stored = null;
     if (best) {
