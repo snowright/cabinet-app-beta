@@ -34,9 +34,15 @@ export const config = { maxDuration: 60 };
 // no person, hands, props or scenery · no badge/sticker/text overlapping the product.
 // Badges or award seals NEXT TO the product are fine: the crop removes them.
 // Grey, cream or any solid-color background is fine too: it gets turned white (houseFormat).
-const PASSES = (j) => j && j.single_product && j.view === "front" && j.name_readable &&
+// Compacts, pots and palettes (blush, powder, eyeshadow) are usually shot open from above: a straight-on
+// top view passes for them, and the name may sit on the lid out of view. A swatch NEXT TO the product is
+// fine too (the crop removes it); a swatch touching the product is not.
+const FLAT_PACKS = ["compact", "pot", "palette"];
+const viewOk = (j) => j.view === "front" || (j.view === "top" && FLAT_PACKS.includes(j.packaging));
+const nameOk = (j) => j.name_readable || (j.view === "top" && FLAT_PACKS.includes(j.packaging));
+const PASSES = (j) => j && j.single_product && viewOk(j) && nameOk(j) &&
   ["pure_white", "transparent", "off_white", "solid_color"].includes(j.background) && !j.person_or_hands && !j.props_or_scene &&
-  !j.overlay_on_product && Array.isArray(j.product_box) && j.product_box.length === 4;
+  !j.overlay_on_product && !j.swatch_on_product && Array.isArray(j.product_box) && j.product_box.length === 4;
 const MAX_CANDIDATES = 8;
 const IMG_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
@@ -60,13 +66,36 @@ const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); 
 const isBlocked = (u) => BLOCKED_HOSTS.some(h => hostOf(u) === h || hostOf(u).endsWith("." + h));
 const withTimeout = (ms) => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
 
+// Claude API call with ONE retry on overload / rate limit (429, 5xx, 529). Failures are recorded in `errors`
+// so a real error is never mistaken for "no photo passed the rules".
+async function claude(body, timeoutMs, errors, label) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let r;
+    try {
+      r = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST", signal: withTimeout(timeoutMs),
+        headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (e) {
+      if (attempt === 0) continue;
+      errors.push(`${label}: ${e?.name === "AbortError" ? "timeout" : "network"}`); return null;
+    }
+    if (r.ok) return r.json();
+    const retryable = r.status === 429 || r.status >= 500;
+    if (attempt === 0 && retryable) {
+      const wait = Math.min(3000, (Number(r.headers.get("retry-after")) || 1.5) * 1000);
+      await new Promise(ok => setTimeout(ok, wait));
+      continue;
+    }
+    errors.push(`${label}: HTTP ${r.status}`); return null;
+  }
+  return null;
+}
+
 // Ask Claude to find the official product page
-async function findProductPage(brand, name, pass = 1) {
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    signal: withTimeout(25000),
-    headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({
+async function findProductPage(brand, name, pass = 1, errors = []) {
+  const out = await claude({
       model: MODEL, max_tokens: 600,
       tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 3 }],
       messages: [{ role: "user", content: (pass === 1
@@ -74,10 +103,8 @@ async function findProductPage(brand, name, pass = 1) {
         : `Find web pages that show a clean front-facing packshot of the beauty product "${brand} ${name}" on a plain white background: ` +
           `the brand's other regional websites, the brand's press or media page, or authorized online beauty retailers. `) +
         `Ulta is fine as a backup. Do not use Sephora, Amazon, Walmart or Target. Reply with ONLY JSON: {"urls":["best page url","backup url","third url"]}. If not found: {"urls":[]}` }],
-    }),
-  });
-  if (!r.ok) throw new Error("search failed");
-  const out = await r.json();
+  }, 25000, errors, `search${pass}`);
+  if (!out) return [];
   const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
   let urls = [];
   try { urls = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)).urls || []; } catch {}
@@ -130,50 +157,48 @@ async function loadImage(url) {
 }
 
 // Claude judges every candidate against the house format in ONE call
-async function judge(brand, name, imgs) {
+async function judge(brand, name, imgs, errors = []) {
   const content = [];
   imgs.forEach((im, i) => { content.push({ type: "text", text: `Image ${i}:` }, { type: "image", source: { type: "base64", media_type: im.type, data: im.data } }); });
   content.push({ type: "text", text:
     `These are candidate catalog photos for the beauty product "${brand} ${name}". For EACH image reply with one JSON object:\n` +
     `{"i":index,"is_this_product":bool,"single_product":bool (exactly one item, not a set, not box+product),` +
-    `"view":"front"|"angled"|"side"|"back"|"top"|"texture"|"other" (back = ingredient/label side),` +
+    `"view":"front"|"angled"|"side"|"back"|"top"|"texture"|"other" (back = ingredient/label side; top = straight down from above, e.g. an open compact showing its pan),` +
+    `"packaging":"compact"|"pot"|"palette"|"tube"|"bottle"|"stick"|"jar"|"other",` +
     `"name_readable":bool (brand or product name legible on the front),` +
     `"background":"pure_white"|"transparent"|"off_white"|"solid_color"|"scene" (off_white = visibly grey, cream or tinted; solid_color = one plain color; scene = gradients, surfaces, settings),` +
     `"bg_hex":"#rrggbb" the background color at the image corners,` +
-    `"person_or_hands":bool,"props_or_scene":bool (flowers, water, podiums, shadows of props, swatches),` +
+    `"person_or_hands":bool,"props_or_scene":bool (flowers, water, podiums, shadows of props; NOT swatches),` +
+    `"swatch_beside":bool (a swatch or smear of the product's color/texture next to it, not touching it),` +
+    `"swatch_on_product":bool (a swatch or smear touching or covering the product),` +
     `"overlay":bool (award seal, badge, sticker, "new", price, text banner or watermark anywhere),` +
     `"overlay_on_product":bool (any overlay touching the product itself),` +
     `"product_box":[x0,y0,x1,y1] tight box around the product only, as fractions 0-1 of width/height,` +
     `"score":0-10 (how close to a clean e-commerce packshot)}\n` +
     `Reply with ONLY a JSON array.` });
-  const r = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST", signal: withTimeout(25000),
-    headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({ model: MODEL, max_tokens: 1500, messages: [{ role: "user", content }] }),
-  });
-  if (!r.ok) return [];
-  const out = await r.json();
+  const out = await claude({ model: MODEL, max_tokens: 1800, messages: [{ role: "user", content }] }, 25000, errors, "judge");
+  if (!out) return [];
   const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
   try { return JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)); } catch { return []; }
 }
 
 // Best passing photo from a list of pages, or null
-async function bestFrom(pages, brand, name, trail = [], seen = new Set()) {
+async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors = []) {
   for (const page of pages) {
     if (seen.has(page)) continue; seen.add(page);
-    const urls = await candidatesFromPage(page).catch(() => []);
+    const urls = await candidatesFromPage(page).catch((e) => { errors.push(`page ${hostOf(page)}: ${e?.name === "AbortError" ? "timeout" : "fetch failed"}`); return []; });
     const imgs = (await Promise.all(urls.map(u => loadImage(u).catch(() => null)))).filter(Boolean);
     const step = { page: hostOf(page), candidates: urls.length, readable: imgs.length };
     trail.push(step);
     if (!imgs.length) continue;
     // judge 3 at a time (big batches time out), in parallel; indexes mapped back to imgs
     const chunks = []; for (let k = 0; k < imgs.length; k += 3) chunks.push(k);
-    const verdicts = (await Promise.all(chunks.map(k => judge(brand, name, imgs.slice(k, k + 3)).catch(() => [])
+    const verdicts = (await Promise.all(chunks.map(k => judge(brand, name, imgs.slice(k, k + 3), errors).catch(() => [])
       .then(vs => vs.filter(v => v && Number.isInteger(v.i)).map(v => ({ ...v, i: v.i + k })))))).flat();
-    step.verdicts = verdicts.map(v => v && `${v.i}: ${v.view}/${v.background}${v.single_product ? "" : "/multi"}${v.name_readable ? "" : "/no-name"}${v.person_or_hands ? "/person" : ""}${v.props_or_scene ? "/props" : ""}${v.overlay_on_product ? "/badge-on-product" : ""}${PASSES(v) ? " PASS" : ""}`);
-    const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i])
-      .sort((a, b) => ((b.score || 0) + (["pure_white", "transparent"].includes(b.background) ? 2 : 0)) - ((a.score || 0) + (["pure_white", "transparent"].includes(a.background) ? 2 : 0)))[0];
-    if (winner) return { url: imgs[winner.i].url, box: winner.overlay ? winner.product_box : null, page,
+    step.verdicts = verdicts.map(v => v && `${v.i}: ${v.packaging || "?"}/${v.view}/${v.background}${v.is_this_product ? "" : "/not-this"}${v.single_product ? "" : "/multi"}${v.name_readable ? "" : "/no-name"}${v.person_or_hands ? "/person" : ""}${v.props_or_scene ? "/props" : ""}${v.swatch_beside ? "/swatch-beside" : ""}${v.swatch_on_product ? "/swatch-on-product" : ""}${v.overlay_on_product ? "/badge-on-product" : ""}${PASSES(v) ? " PASS" : ""}`);
+    const rank = (v) => (v.score || 0) + (["pure_white", "transparent"].includes(v.background) ? 2 : 0) + (v.view === "front" ? 1 : 0);
+    const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i]).sort((a, b) => rank(b) - rank(a))[0];
+    if (winner) return { url: imgs[winner.i].url, box: (winner.overlay || winner.swatch_beside) ? winner.product_box : null, page,
       bg: ["off_white", "solid_color"].includes(winner.background) && /^#?[0-9a-f]{6}$/i.test(winner.bg_hex || "") ? winner.bg_hex.replace("#", "") : null };
   }
   return null;
@@ -236,28 +261,43 @@ export default async function handler(req, res) {
 
   const brand = product.product_lines?.brands?.name || "";
   const name = product.product_lines?.name || "";
+  // What happened, saved on the product so a miss can be diagnosed later (Vercel keeps logs for 1 hour)
+  const trail = [];
+  const errors = [];
+  const record = (extra = {}) => ({ at: new Date().toISOString(), query: `${brand} ${name}`.trim(), trail: trail.slice(0, 8), errors: errors.slice(0, 10), ...extra });
+  const patch = (fields) => sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...fields, updated_at: new Date().toISOString() }) });
   try {
-    const trail = [];
     const seen = new Set();
-    let best = await bestFrom(await findProductPage(brand, name, 1), brand, name, trail, seen);
-    if (!best) best = await bestFrom(await findProductPage(brand, name, 2), brand, name, trail, seen);   // alternative search
-    const stored = best ? await toCloudinary(best.url, productId, best.box, best.bg).catch(() => null) : null;
-    if (stored) {
-      await sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
-        image_url: stored, updated_at: new Date().toISOString(),
-        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_needs_review: true, image_status: best.bg ? "whitened" : "clean" },
-      }) });
-      return res.status(200).json({ image_url: stored, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail } : {}) });
+    let best = await bestFrom(await findProductPage(brand, name, 1, errors), brand, name, trail, seen, errors);
+    if (!best) best = await bestFrom(await findProductPage(brand, name, 2, errors), brand, name, trail, seen, errors);   // alternative search
+    let stored = null;
+    if (best) {
+      stored = await toCloudinary(best.url, productId, best.box, best.bg).catch(() => null);
+      if (!stored) errors.push("cloudinary upload failed");
     }
-    // No photo meets the rules: show none rather than an off-format one (an old auto photo is removed too)
+    if (stored) {
+      await patch({
+        image_url: stored,
+        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_needs_review: true, image_status: best.bg ? "whitened" : "clean", image_trail: record() },
+      });
+      return res.status(200).json({ image_url: stored, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail, errors } : {}) });
+    }
+    // Something broke (rate limit, timeout, upload): say so, and keep any photo it already has
+    if (errors.some(e => !e.startsWith("page "))) {   // a page that times out is just a dead end, not an error
+      await patch({ metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "error", image_trail: record() } });
+      return res.status(200).json({ found: false, error: "Couldn't look for a photo right now — try again", ...(caller.isAdmin ? { trail, errors } : {}) });
+    }
+    // Everything worked but no photo meets the rules: show none rather than an off-format one (an old auto photo is removed too)
     const wasAuto = product.metadata?.image_source === "auto";
-    await sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
-      ...(wasAuto ? { image_url: null } : {}), updated_at: new Date().toISOString(),
-      metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "no_clean_photo" },
-    }) });
+    await patch({
+      ...(wasAuto ? { image_url: null } : {}),
+      metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "no_clean_photo", image_trail: record() },
+    });
     return res.status(200).json({ found: false, error: "No photo matched the house format — upload one", ...(caller.isAdmin ? { trail } : {}) });
   } catch (e) {
     console.error("[find-image]", e?.message);
-    return res.status(200).json({ found: false });
+    errors.push(`crash: ${String(e?.message || e).slice(0, 120)}`);
+    await patch({ metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "error", image_trail: record() } }).catch(() => {});
+    return res.status(200).json({ found: false, error: "Couldn't look for a photo right now — try again" });
   }
 }
