@@ -25,7 +25,8 @@ const SERPAPI_KEY = process.env.SERPAPI_KEY;   // optional: Google Images step
 const ALLOWED_ORIGINS = ["https://cabinetappbeta.vercel.app", "https://my-cabinet.app", "https://www.my-cabinet.app"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Retailers that block server fetches or that we shouldn't copy from
-const BLOCKED_HOSTS = ["sephora.com", "amazon.com", "walmart.com", "target.com", "pinterest.com", "instagram.com", "tiktok.com", "facebook.com",
+const BLOCKED_HOSTS = ["amazon.com",   // sephora.com allowed (test, Dec 14): we fetch as ourselves; if it blocks us, the trail shows it
+   "walmart.com", "target.com", "pinterest.com", "instagram.com", "tiktok.com", "facebook.com",
   "ebay.com", "poshmark.com", "mercari.com", "etsy.com", "depop.com", "influenster.com", "reddit.com"];   // + resale/UGC sites (user photos)
 
 export const config = { maxDuration: 120 };   // AI background removal can take a while on upload
@@ -106,7 +107,7 @@ async function findProductPage(brand, name, pass = 1, errors = []) {
         ? `Find the official product page for the beauty product "${brand} ${name}". Prefer the brand's own website. `
         : `Find web pages that show a clean front-facing packshot of the beauty product "${brand} ${name}" on a plain white background: ` +
           `the product's Ulta.com page if Ulta sells it, Bluemercury, the brand's other regional websites, the brand's press or media page, or other authorized online beauty retailers. `) +
-        `Ulta is fine as a backup. Do not use Sephora, Amazon, Walmart or Target. Reply with ONLY JSON: {"urls":["best page url","backup url","third url"]}. If not found: {"urls":[]}` }],
+        `Ulta and Sephora are fine as backups. Do not use Amazon, Walmart or Target. Reply with ONLY JSON: {"urls":["best page url","backup url","third url"]}. If not found: {"urls":[]}` }],
   }, 25000, errors, `search${pass}`);
   if (!out) return [];
   const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
@@ -197,7 +198,7 @@ async function pickBest(imgs, brand, name, errors, step, pageOf) {
   const rank = (v) => (v.score || 0) + (["pure_white", "transparent"].includes(v.background) ? 2 : 0) + (v.view === "front" ? 1 : 0);
   const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i]).sort((a, b) => rank(b) - rank(a))[0];
   if (!winner) return null;
-  return { url: imgs[winner.i].url, box: (winner.overlay || winner.swatch_beside) ? winner.product_box : null, page: pageOf(imgs[winner.i]),
+  return { url: imgs[winner.i].url, dataUri: `data:${imgs[winner.i].type};base64,${imgs[winner.i].data}`, box: (winner.overlay || winner.swatch_beside) ? winner.product_box : null, page: pageOf(imgs[winner.i]),
     needsWhite: ["off_white", "solid_color"].includes(winner.background) };
 }
 
@@ -327,7 +328,7 @@ export default async function handler(req, res) {
     if (!best) best = await bestFrom(await findProductPage(brand, name, 2, errors), brand, name, trail, seen, errors);   // alternative search
     let stored = null;
     if (best) {
-      stored = await toCloudinary(best.url, productId, best.box, best.needsWhite).catch(() => null);
+      stored = await toCloudinary(best.dataUri || best.url, productId, best.box, best.needsWhite).catch(() => null);
       if (!stored) errors.push("cloudinary upload failed");
     }
     if (stored) {

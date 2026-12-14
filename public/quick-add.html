@@ -261,7 +261,7 @@
         try {
           const r = await authedFetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: id }) });
           const d = await r.json().catch(() => ({}));
-          if (d.found && d.image_url) { batch.found++; const p = products.find(x => x.id === id); if (p) p.image_url = d.image_url; } else batch.missed++;
+          if (d.found && d.image_url) { batch.found++; const p = products.find(x => x.id === id); if (p) { p.image_url = d.image_url; p.redo = false; } } else batch.missed++;   // clear redo too, or a fixed photo stays under "needs image"
         } catch { batch.missed++; }
         batch.done++;
         if (filter === "missing") render();
@@ -528,7 +528,7 @@
             <div class="line">${esc(p.line || p.name)}</div>
             <div class="cat">${esc(p.category)}</div>
           </div>
-          <span class="status ${missing ? "missing" : "has"}">${missing ? "needs image" : "has image"}</span>
+          <span class="status ${missing ? "missing" : "has"}">${!missing ? "has image" : (p.redo && p.image_url ? "photo needs redo" : "needs image")}</span>
           <button class="upload" data-id="${esc(p.id)}">Upload</button>
         </div>`;
     }).join("");
