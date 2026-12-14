@@ -32,5 +32,11 @@
       "destination": "https://my-cabinet.app/:path*",
       "permanent": false
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/verify-names",
+      "schedule": "0 6 * * *"
+    }
   ]
 }
