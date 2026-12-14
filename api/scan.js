@@ -10,6 +10,8 @@ const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
 const MODEL = process.env.SCAN_MODEL || "claude-haiku-5-5";
 const DAILY_LIMIT = 40;
+const MAX_VERIFY = 6;      // second looks (web search) per scan, for the items we are unsure of
+export const config = { maxDuration: 60 };
 const MAX_IMAGE_CHARS = 6_000_000; // ~4.4 MB of base64; the app sends ~0.3–1 MB
 
 const ALLOWED_ORIGINS = ["https://cabinetappbeta.vercel.app", "https://my-cabinet.app", "https://www.my-cabinet.app"];
@@ -21,8 +23,10 @@ const PROMPTS = {
   order: "This is a screenshot of a beauty order, receipt, or purchase history (e.g. Sephora, Ulta, Amazon). List every beauty product purchased. Ignore prices, addresses, payment details, and order numbers.",
 };
 const FORMAT = `Reply with ONLY a JSON object, no prose:
-{"items":[{"brand":"Brand name","product":"Product name, without size or shade (empty if you truly can't tell)","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible anywhere (side, cap, or the small sticker on the bottom), else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
-Rules: one entry per distinct product (no duplicates). Identify products the way someone who knows beauty would: from printed text AND from the packaging itself (shape, cap, color, logo, finish). Many products (lipsticks, compacts, palettes) only print the brand: if you can tell the brand but not the product name, still include it with "product" empty and "type" filled in. Skip only things you can't identify at all. If nothing is identifiable, return {"items":[]}.`;
+{"items":[{"visible_text":"every word you can actually read on this item, verbatim, in reading order (logo text included)","packaging":"shape and look, e.g. copper squeeze tube with pink label, round compact with clear window","brand":"Brand name","product":"Product name, without size or shade (empty if you truly can't tell)","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible anywhere (side, cap, or the small sticker on the bottom), else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
+Rules: one entry per distinct product (no duplicates). Fill visible_text FIRST, then identify the product from that text AND from the packaging itself (shape, cap, color, logo, finish), the way someone who knows beauty would.
+Brands: the brand is the company (Fenty Beauty, Danessa Myricks Beauty, Makeup by Mario), never a product line. Big words on the front are often the product line, not the brand ("Yummy Skin", "Hot Cheeks", "Soft Pop", "Gloss Bomb", "Super Serum"): put those in "product". If the brand is only a monogram or a logo you can't read with certainty, give your best guess with confidence "low" — never invent a brand name from letters you half-read.
+Many products (lipsticks, compacts, palettes) only print the brand: if you can tell the brand but not the product name, still include it with "product" empty and "type" filled in. Skip only things you can't identify at all. If nothing is identifiable, return {"items":[]}.`;
 
 const sb = (path, init = {}) =>
   fetch(`${SUPABASE_URL}${path}`, {
@@ -41,6 +45,55 @@ async function getUserId(req) {
 }
 
 const clean = (v, max = 120) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+// Our catalog's brand spellings, given to the model as a reference (cached per warm instance for 10 min)
+let brandCache = { at: 0, names: [] };
+async function catalogBrands() {
+  if (Date.now() - brandCache.at < 600000 && brandCache.names.length) return brandCache.names;
+  const r = await sb(`/rest/v1/brands?deleted_at=is.null&select=name&order=name&limit=1000`).catch(() => null);
+  const names = r?.ok ? (await r.json()).map(b => b.name) : [];
+  if (names.length) brandCache = { at: Date.now(), names };
+  return names;
+}
+
+async function resolveBrand(brand) {
+  if (!brand) return null;
+  const r = await sb(`/rest/v1/rpc/resolve_brand`, { method: "POST", body: JSON.stringify({ p_brand: brand }) }).catch(() => null);
+  const [hit] = r?.ok ? await r.json() : [];
+  return hit || null;
+}
+
+async function matchCatalog(brand, name) {
+  const r = await sb(`/rest/v1/rpc/match_catalog`, { method: "POST", body: JSON.stringify({ p_brand: brand, p_name: name, p_limit: 3 }) }).catch(() => null);
+  return r?.ok ? await r.json() : [];
+}
+
+// Second look for an item we're unsure of: web search on what's printed on it → the real brand + product name.
+// Never stores the photo; sends only the text the first read found.
+async function verifyItem(i) {
+  try {
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST", signal: AbortSignal.timeout(25000),
+      headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: process.env.VERIFY_MODEL || "claude-haiku-5-5", max_tokens: 500,
+        tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2 }],
+        messages: [{ role: "user", content:
+          `A photo of a beauty product was read as:\n` +
+          `- words printed on it: "${i.visible_text || ""}"\n- packaging: "${i.packaging || ""}"\n- guessed brand: "${i.brand}"\n- guessed product: "${i.product}" (${i.type || "beauty product"})\n` +
+          `The guessed brand may be a misread logo or a product-line name. Search the web and find the real product. ` +
+          `Reply with ONLY JSON: {"brand":"the company's usual name","product":"the product's official name without size/shade","confidence":"high|medium|low"}. ` +
+          `If you can't confirm it, reply {"brand":"","product":"","confidence":"low"}.` }],
+      }),
+    });
+    if (!r.ok) return null;
+    const out = await r.json();
+    const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+    const j = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+    if (!j.brand || !j.product || j.confidence === "low") return null;
+    return { brand: clean(j.brand, 80), product: clean(j.product), confidence: j.confidence === "high" ? "high" : "medium" };
+  } catch { return null; }
+}
 
 export default async function handler(req, res) {
   const origin = req.headers.origin;
@@ -71,6 +124,8 @@ export default async function handler(req, res) {
 
   // 1. Read the photo
   let items = [];
+  const brandList = await catalogBrands().catch(() => []);
+  const brandHint = brandList.length ? `\n\nBrands already in our catalog (use these exact spellings when it's one of them; other real brands are fine too): ${brandList.join(", ")}` : "";
   try {
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -80,7 +135,7 @@ export default async function handler(req, res) {
         max_tokens: 2000,
         messages: [{ role: "user", content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
-          { type: "text", text: `${PROMPTS[mode]}\n\n${FORMAT}` },
+          { type: "text", text: `${PROMPTS[mode]}\n\n${FORMAT}${brandHint}` },
         ] }],
       }),
     });
@@ -91,6 +146,7 @@ export default async function handler(req, res) {
     const seen = new Set();
     items = (Array.isArray(json.items) ? json.items : []).map(i => ({
       brand: clean(i.brand, 80), product: clean(i.product), type: clean(i.type, 40), shade: clean(i.shade, 60),
+      visible_text: clean(i.visible_text, 300), packaging: clean(i.packaging, 120),
       category: clean(i.category, 20), confidence: ["high", "medium", "low"].includes(i.confidence) ? i.confidence : "low",
     })).map(i => ({ ...i, partial: !i.product }))   // brand-only ("Milani · lipstick"): the app looks it up by photo
       .filter(i => (i.product || i.brand) && !seen.has((i.brand + "|" + (i.product || i.type)).toLowerCase()) && seen.add((i.brand + "|" + (i.product || i.type)).toLowerCase())).slice(0, 30);
@@ -99,14 +155,34 @@ export default async function handler(req, res) {
   }
 
   // 2. Match each against the catalog (fuzzy, typo-tolerant)
-  const matched = await Promise.all(items.map(async (i) => {
+  //    a. brand → our spelling ("Fenty Beauty by Rihanna" → "Fenty Beauty")
+  //    b. match brand + name, AND name alone (a misread brand can't hide a product we already have)
+  //    c. still unmatched and (unknown brand or not high confidence) → second look with web search, then match again
+  const matchOne = async (i) => {
+    const hit = await resolveBrand(i.brand);
+    if (hit) i = { ...i, brand: hit.name, known_brand: true };
     if (i.partial) return { ...i, candidates: [] };
-    try {
-      const r = await sb(`/rest/v1/rpc/match_catalog`, { method: "POST", body: JSON.stringify({ p_brand: i.brand, p_name: i.product, p_limit: 3 }) });
-      const candidates = r.ok ? await r.json() : [];
-      return { ...i, candidates };
-    } catch { return { ...i, candidates: [] }; }
+    const [byBoth, byName] = await Promise.all([matchCatalog(i.brand, i.product), matchCatalog("", i.product)]);
+    const seen = new Set(); const candidates = [];
+    for (const c of [...byBoth, ...byName.filter(c => c.score >= 0.6 && c.brand.toLowerCase() !== (i.brand || "").toLowerCase()).map(c => ({ ...c, score: Math.min(c.score, 0.79), brand_differs: true }))])   // a different brand is always a "Did you mean…?", never an auto-match
+      if (!seen.has(c.product_id) && seen.add(c.product_id)) candidates.push(c);
+    candidates.sort((a, b) => b.score - a.score);
+    return { ...i, candidates: candidates.slice(0, 3) };
+  };
+  let matched = await Promise.all(items.map(i => matchOne(i).catch(() => ({ ...i, candidates: [] }))));
+
+  const unsure = matched.map((m, k) => ({ m, k }))
+    .filter(({ m }) => !m.partial && !(m.candidates[0]?.score >= 0.8) && (!m.known_brand || m.confidence !== "high"))
+    .slice(0, MAX_VERIFY);
+  await Promise.all(unsure.map(async ({ m, k }) => {
+    const v = await verifyItem(m);
+    if (!v) { matched[k] = { ...m, verified: false }; return; }
+    const changed = v.brand.toLowerCase() !== m.brand.toLowerCase() || v.product.toLowerCase() !== m.product.toLowerCase();
+    const redo = await matchOne({ ...m, brand: v.brand, product: v.product, partial: false }).catch(() => null);
+    matched[k] = { ...(redo || m), confidence: v.confidence, verified: true, ...(changed ? { read_as: { brand: m.brand, product: m.product } } : {}) };
   }));
+  // what the app needs (visible_text/packaging stay server-side)
+  matched = matched.map(({ visible_text, packaging, ...rest }) => rest);
 
   // 3. Log (no image, just what was found) — feeds the catalog-demand list
   const unmatched = matched.filter(m => !(m.candidates[0]?.score >= 0.5)).map(m => ({ brand: m.brand, product: m.product || m.type }));
