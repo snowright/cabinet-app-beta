@@ -37,6 +37,10 @@
     {
       "path": "/api/verify-names",
       "schedule": "0 6 * * *"
+    },
+    {
+      "path": "/api/find-shade",
+      "schedule": "30 6 * * *"
     }
   ]
 }

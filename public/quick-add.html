@@ -529,6 +529,7 @@
 
     // Batch photo finder: runs "Find photo" for every product still missing one (2 at a time)
     const finder = filter === "missing" ? `<div class="rcard" style="display:block">
+        <button class="btn" id="findShades">Find shade photos</button>
         <button class="btn primary" id="findAll" ${batch.running ? "disabled" : ""}>${batch.running ? `Finding… ${batch.done}/${batch.total}` : `Find photos for all ${missingCount}`}</button>
         <span class="meta" style="margin-left:10px">${batch.running ? `${batch.found} found · ${batch.missed} not found · keep this tab open` : batch.total ? `Last run: ${batch.found} found, ${batch.missed} not found. Found photos are marked "auto photo, check it" in Needs review.` : "Looks each product up by name and saves a full-size photo. About 30 seconds each; keep this tab open."}</span>
       </div>` : "";
@@ -552,6 +553,17 @@
 
     const fa = document.getElementById("findAll");
     if (fa) fa.onclick = () => findAllMissing();
+    const fs = document.getElementById("findShades");
+    if (fs) fs.onclick = async () => {   // shades people have in cabinets with no photo yet (12 per tap; also nightly)
+      fs.disabled = true; fs.textContent = "Finding shade photos… (a few minutes)";
+      try {
+        const r = await authedFetch("/api/find-shade", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "failed");
+        toast(`Shades: ${d.found} found · ${d.not_found} not found of ${d.checked}`);
+      } catch (e) { toast("Shade photos failed: " + e.message, true); }
+      fs.disabled = false; fs.textContent = "Find shade photos";
+    };
     document.querySelectorAll("button.upload").forEach(btn => {
       btn.onclick = () => openWidget(btn.dataset.id);
     });

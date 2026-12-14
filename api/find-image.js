@@ -179,6 +179,7 @@ async function judge(brand, name, imgs, errors = []) {
     `"overlay":bool (award seal, badge, sticker, "new", price, text banner or watermark anywhere),` +
     `"overlay_on_product":bool (any overlay touching the product itself),` +
     `"product_box":[x0,y0,x1,y1] tight box around the product only, as fractions 0-1 of width/height,` +
+    `"product_color_hex":"#rrggbb" the color of the makeup itself (bullet, pan, liquid, swatch) if visible, else "",` +
     `"score":0-10 (how close to a clean e-commerce packshot)}\n` +
     `Reply with ONLY a JSON array.` });
   const out = await claude({ model: MODEL, max_tokens: 1800, messages: [{ role: "user", content }] }, 25000, errors, "judge");
@@ -199,7 +200,8 @@ async function pickBest(imgs, brand, name, errors, step, pageOf) {
   const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i]).sort((a, b) => rank(b) - rank(a))[0];
   if (!winner) return null;
   return { url: imgs[winner.i].url, dataUri: `data:${imgs[winner.i].type};base64,${imgs[winner.i].data}`, box: (winner.overlay || winner.swatch_beside) ? winner.product_box : null, page: pageOf(imgs[winner.i]),
-    needsWhite: ["off_white", "solid_color"].includes(winner.background) };
+    needsWhite: ["off_white", "solid_color"].includes(winner.background),
+    hex: /^#[0-9a-f]{6}$/i.test(winner.product_color_hex || "") ? winner.product_color_hex.toUpperCase() : null };
 }
 
 // Best passing photo from a list of pages, or null
@@ -358,3 +360,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ found: false, error: "Couldn't look for a photo right now — try again" });
   }
 }
+
+// Shared with api/find-shade.js (same rules, same house format)
+export { sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout, PASSES };

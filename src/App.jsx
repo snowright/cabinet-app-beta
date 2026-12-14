@@ -342,19 +342,71 @@ function BottomSheet({ onClose, children, footer = null, keepFooter = false, max
 const friendAvatarsFor  = (_id) => [];
 const repurchaseRateFor = (_id) => null;
 
+// ─── SHADE PHOTOS ────────────────────────────────────────────────────────────
+// A cabinet entry with a shade ("Colorfix · Nude 8") shows THAT shade's photo and color, from
+// product_shades (filled by api/find-shade.js). Lookups are batched and cached; no row / no photo yet →
+// the product photo, as before. requestShadePhoto() asks the server to find one (fire-and-forget).
+const shadeKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+const shadeStore = {
+  rows: new Map(),            // `${productId}|${key}` → { image_url, hex, family } | null (checked, none)
+  loaded: new Set(),          // productIds already fetched
+  queue: new Set(), timer: null, listeners: new Set(),
+  get(productId, shade) { return this.rows.get(`${productId}|${shadeKey(shade)}`); },
+  emit() { this.listeners.forEach(fn => fn()); },
+  want(productId) {
+    if (!productId || this.loaded.has(productId) || this.queue.has(productId)) return;
+    this.queue.add(productId);
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), 40);        // one query for every thumb on screen
+  },
+  async flush() {
+    const ids = [...this.queue].filter(id => /^[0-9a-f-]{36}$/.test(id)); this.queue.clear();
+    if (!ids.length) return;
+    ids.forEach(id => this.loaded.add(id));
+    const { data } = await supabase.from("product_shades").select("product_id, key, image_url, hex, family, status").in("product_id", ids);
+    (data || []).forEach(r => this.rows.set(`${r.product_id}|${r.key}`, r.status === "found" ? { image_url: r.image_url, hex: r.hex, family: r.family } : null));
+    this.emit();
+  },
+  set(productId, shade, row) { this.rows.set(`${productId}|${shadeKey(shade)}`, row); this.emit(); },
+};
+function useShadePhoto(productId, shade) {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    if (!productId || !shade) return;
+    const fn = () => bump(n => n + 1);
+    shadeStore.listeners.add(fn); shadeStore.want(productId);
+    return () => shadeStore.listeners.delete(fn);
+  }, [productId, shade]);
+  return productId && shade ? shadeStore.get(productId, shade) || null : null;
+}
+const shadeRequested = new Set();
+async function requestShadePhoto(productId, shade) {
+  const k = `${productId}|${shadeKey(shade)}`;
+  if (!productId || !shade || !String(shade).trim() || shadeRequested.has(k)) return;
+  shadeRequested.add(k);
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    const r = await fetch("/api/find-shade", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ productId, shade: String(shade).trim() }) });
+    const d = await r.json().catch(() => ({}));
+    if (d.found && d.image_url) shadeStore.set(productId, shade, { image_url: d.image_url, hex: d.hex || null });
+  } catch {}
+}
+
 // ─── PRODUCT THUMB ───────────────────────────────────────────────────────────
 // One source of truth for product imagery. Real image → white background
 // (transparent PNGs no longer show the colored placeholder through them).
 // No image, or image fails to load → colored gradient + category emoji.
 function ProductThumb({ product, width = "100%", height = "100%", radius = 0, fontSize = 28, fit = "contain", style = {} }) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [product.image_url]);
-  const showImg = product.image_url && !failed;
+  const shadePhoto = useShadePhoto(product.id, product.shade);
+  const src = shadePhoto?.image_url || product.image_url;
+  useEffect(() => { setFailed(false); }, [src]);
+  const showImg = src && !failed;
   return (
     <div style={{ width, height, borderRadius: radius, flexShrink: 0, position: "relative", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center",
       background: showImg ? "#FFFFFF" : `linear-gradient(145deg, ${product.color}FF, ${product.color}88)`, ...style }}>
       {showImg
-        ? <img src={product.image_url} alt={product.name} loading="lazy" onError={() => setFailed(true)} style={{ width: "100%", height: "100%", objectFit: fit, position: "absolute", inset: 0 }} />
+        ? <img src={src} alt={product.shade ? `${product.name}, ${product.shade}` : product.name} loading="lazy" onError={() => setFailed(true)} style={{ width: "100%", height: "100%", objectFit: fit, position: "absolute", inset: 0 }} />
         : <>
             <div style={{ position: "absolute", top: 0, left: "12%", width: "28%", height: "55%", background: "linear-gradient(180deg,rgba(255,255,255,0.45),transparent)", borderRadius: "50%", transform: "skewX(-10deg)", pointerEvents: "none" }} />
             <span style={{ fontSize, position: "relative", zIndex: 1 }}>{product.emoji}</span>
@@ -374,6 +426,12 @@ function ShadeDot({ hex, size = 10, ring = false }) {
 function ShadeChip({ shade, hex }) {
   if (!shade) return null;
   return <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, background: "#F5EEE4", borderRadius: 12, padding: "3px 10px", color: "#1A1A1A" }}><ShadeDot hex={hex} />{shade}</span>;
+}
+
+function CardShadeDot({ product }) {
+  const shadePhoto = useShadePhoto(product.id, product.shade);
+  const hex = product.shadeHex || shadePhoto?.hex;
+  return hex ? <span style={{ position: "absolute", right: 6, bottom: 6, display: "flex" }}><ShadeDot hex={hex} size={14} ring /></span> : null;
 }
 
 function CompactCard({ product, onClick, isOwn, repurchaseStatus, badge = null }) {
@@ -397,7 +455,7 @@ function CompactCard({ product, onClick, isOwn, repurchaseStatus, badge = null }
         {isOwn && (!repurchaseStatus || repurchaseStatus === "using") && (
           <div style={{ position: "absolute", top: 6, right: 6, width: 20, height: 20, borderRadius: "50%", background: "rgba(160,140,128,0.06)", border: "1px dashed rgba(160,140,128,0.25)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9, color: "#C8C0B8", opacity: 0.5 }}>?</div>
         )}
-        {product.shadeHex && <span style={{ position: "absolute", right: 6, bottom: 6, display: "flex" }}><ShadeDot hex={product.shadeHex} size={14} ring /></span>}
+        <CardShadeDot product={product} />
       </div>
       <div style={{ padding: "6px 8px 8px", height: 52, boxSizing: "border-box", overflow: "hidden" }}>
         <div style={{ fontSize: 8.5, letterSpacing: "0.06em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{product.brand}</div>
@@ -469,6 +527,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
   const [shadeHex, setShadeHex] = useState(product?.shadeHex || "");
   const [shadeDraft, setShadeDraft] = useState(product?.shade || "");
   const [editingShade, setEditingShade] = useState(false);
+  const sheetShade = useShadePhoto(product?.id, shade);
   const saveShade = async (name, hex) => {
     const n = (name || "").trim().slice(0, 60), h = hex || "";
     if (n === shade && h === shadeHex) { setEditingShade(false); return; }
@@ -549,13 +608,13 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             </div>
           )}
 
-          <ProductThumb product={product} height="20vh" radius={18} fontSize={64} style={{ minHeight: 130, maxHeight: 180, marginBottom: 12, filter: isArchived ? "saturate(0.4)" : "none" }} />
+          <ProductThumb product={{ ...product, shade }} height="20vh" radius={18} fontSize={64} style={{ minHeight: 130, maxHeight: 180, marginBottom: 12, filter: isArchived ? "saturate(0.4)" : "none" }} />
 
           <div style={{ marginBottom: 14, borderBottom: "0.5px solid #F0EDE8", paddingBottom: 14 }}>
             <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 3 }}>{product.brand}</div>
             <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: isArchived ? "#888" : "#1A1A1A", lineHeight: 1.2, marginBottom: 4, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{product.name}</div>
             <div style={{ fontSize: 12, color: "#AAA" }}>{categoryLabel}{product.price ? ` · ${product.price}` : ""}</div>
-            {shade && <div style={{ marginTop: 8 }}><ShadeChip shade={shade} hex={shadeHex} /></div>}
+            {shade && <div style={{ marginTop: 8 }}><ShadeChip shade={shade} hex={shadeHex || sheetShade?.hex} /></div>}
             {ownerId && <div style={{ marginTop: 12 }}><SocialBar ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} productName={product.name} /></div>}
           </div>
 
@@ -1285,7 +1344,9 @@ function FeedPostCard({ post, index, owned = false }) {
   const [imgFailed, setImgFailed] = useState(false);
   const goProfile = () => post.ownerId && openProfile(post.ownerId);
   const goProduct = () => post.ownerId && openProfile(post.ownerId, { productId: post.product.id });
-  const showImg = post.product.image_url && !imgFailed;
+  const postShade = useShadePhoto(post.product.id, post.product.shade);
+  const postImg = postShade?.image_url || post.product.image_url;
+  const showImg = postImg && !imgFailed;
   return (
     <div className="fade-up" style={{ background: "#FFF", borderRadius: 20, border: "1.5px solid #EDE9E3", padding: "18px", marginBottom: 12, animationDelay: `${index * 0.07}s`, opacity: 0 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
@@ -1299,7 +1360,7 @@ function FeedPostCard({ post, index, owned = false }) {
       <div onClick={goProduct} style={{ display: "flex", alignItems: "center", gap: 14, background: "#F7F4F0", borderRadius: 14, padding: "14px", marginBottom: 14, cursor: "pointer" }}>
         <div style={{ width: 54, height: 76, background: showImg ? "#FFFFFF" : `linear-gradient(145deg, ${post.product.color}FF, ${post.product.color}88)`, borderRadius: 10, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 26, flexShrink: 0, position: "relative", overflow: "hidden", boxShadow: showImg ? "0 2px 8px rgba(0,0,0,0.06)" : `0 4px 12px ${post.product.color}44` }}>
           {showImg
-            ? <img src={post.product.image_url} alt={post.product.name} loading="lazy" onError={() => setImgFailed(true)} style={{ width: "100%", height: "100%", objectFit: "contain", position: "absolute", inset: 0 }} />
+            ? <img src={postImg} alt={post.product.name} loading="lazy" onError={() => setImgFailed(true)} style={{ width: "100%", height: "100%", objectFit: "contain", position: "absolute", inset: 0 }} />
             : post.product.emoji}
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -4035,7 +4096,7 @@ function OnboardingScreen({ user, onComplete }) {
   const insertOne = async (p) => {
     if (!p?.id || !user?.id) return "failed";
     const { error } = await supabase.from("user_products").insert({ user_id: user.id, product_id: p.id, status: "using", ...(p.shade ? { shade: String(p.shade).slice(0, 60) } : {}) });
-    if (!error) return "added";
+    if (!error) { if (p.shade) requestShadePhoto(p.id, p.shade); return "added"; }
     if (error.code === "23505") return "already";
     console.warn("[onboarding add]", error.message); return "failed";
   };
@@ -4668,7 +4729,7 @@ export default function App() {
       if (!p?.id) { failed++; continue; }
       if (myProducts.some(m => m.id === p.id)) { already++; continue; }
       const { error } = await supabase.from("user_products").insert({ user_id: authedUser.id, product_id: p.id, status: "using", ...(p.shade ? { shade: String(p.shade).slice(0, 60) } : {}) });
-      if (!error) added++;
+      if (!error) { added++; if (p.shade) requestShadePhoto(p.id, p.shade); }
       else if (error.code === "23505") already++;
       else { failed++; console.warn("[bulkAdd]", error.message); }
     }
@@ -4698,6 +4759,7 @@ export default function App() {
       .insert({ user_id: authedUser.id, product_id: product.id, status: "using", added_from_user_id: product.addedFrom || null, ...(product.shade ? { shade: String(product.shade).slice(0, 60) } : {}) })
       .select("id")
       .single();
+    if (!error && product.shade) requestShadePhoto(product.id, product.shade);
 
     if (error?.code === "23505") {
       // Unique index user_products_one_live_per_product: it's already in the cabinet.
@@ -4761,6 +4823,7 @@ export default function App() {
     const { error } = product.user_product_id ? await q.eq("id", product.user_product_id) : await q.eq("user_id", authedUser.id).eq("product_id", product.id);
     if (error) { console.warn("[handleSaveShade]", error.message); return false; }
     setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, shade: shade || "", shadeHex: hex || "" } : p));
+    if (shade) requestShadePhoto(product.id, shade);
     return true;
   };
 
