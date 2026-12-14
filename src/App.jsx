@@ -993,6 +993,54 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
 }
 
 // ─── SCAN FLOW — reading → review → add ──────────────────────────────────────
+// One list: every product the scan saw appears once. Rows that need the person show ONE next step in place:
+// "Is this…?" (confirm), "Add it" (new to the catalog) or "Flip it" (brand-only: read the back label).
+function scanRow(it, key, ownedIds, seen) {
+  const top = it.candidates?.[0];
+  const base = { key, brand: it.brand, product: it.product, category: it.category, type: it.type, shade: it.shade || "" };
+  if (it.partial) return it.candidates?.length
+    ? { ...base, kind: "confirm", flippable: true, options: it.candidates.slice(0, 2).map(toCardProduct) }   // a guess from its look
+    : { ...base, kind: "partial" };
+  if (top && top.score >= 0.8) {
+    if (seen?.has(top.product_id)) return null; seen?.add(top.product_id);
+    const owned = ownedIds.has(top.product_id);
+    return { ...base, kind: owned ? "owned" : "ready", checked: !owned, chosen: { ...toCardProduct(top), shade: it.shade || "", shadeFromScan: !!it.shade } };
+  }
+  if (top && top.score >= 0.5) return { ...base, kind: "confirm", flippable: true, options: it.candidates.filter(c => c.score >= 0.45).slice(0, 2).map(toCardProduct) };
+  return { ...base, kind: "new" };
+}
+
+function FlipOverScreen({ row, onShoot, onType, onClose }) {
+  return createPortal(
+    <div style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 10002, background: "#0F0D0B", color: "#FDFAF7", display: "flex", flexDirection: "column", fontFamily: "'Jost', sans-serif", animation: "fadeUp 0.2s ease" }}>
+      <div style={{ width: "100%", maxWidth: 480, margin: "0 auto", flex: 1, minHeight: 0, display: "flex", flexDirection: "column", boxSizing: "border-box" }}>
+        <div style={{ padding: "calc(16px + env(safe-area-inset-top)) 20px 0", display: "flex", alignItems: "center", gap: 12 }}>
+          <button onClick={onClose} aria-label="Back to the list" style={{ width: 44, height: 44, borderRadius: "50%", background: "rgba(255,255,255,0.12)", border: "none", color: "#FDFAF7", fontSize: 18, flexShrink: 0 }}>←</button>
+          <span style={{ fontSize: 12, color: "#E9DCC8", background: "rgba(255,255,255,0.1)", borderRadius: 12, padding: "8px 12px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{[row.brand, row.type].filter(Boolean).join(" · ") || "This product"}</span>
+        </div>
+        <div style={{ padding: "18px 24px 0" }}>
+          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1 }}>Flip it over</div>
+          <div style={{ fontSize: 14.5, lineHeight: 1.45, color: "#D8D2CA", marginTop: 8 }}>The name and shade are usually on the back or the sticker underneath. Fit the label in the photo.</div>
+        </div>
+        <div aria-hidden="true" style={{ flex: 1, minHeight: 0, margin: "20px 24px 0", borderRadius: 22, background: "#2C241E", display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div style={{ width: 70, height: 170, borderRadius: "10px 10px 18px 18px", background: "#3A3029", border: "2px dashed #C8B8A2", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6 }}>
+            {[46, 38, 42, 30].map((w, i) => <span key={i} style={{ width: w, height: i ? 4 : 5, borderRadius: 2, background: i ? "#8F8274" : "#E9DCC8" }} />)}
+          </div>
+        </div>
+        <div style={{ padding: "18px 24px calc(24px + env(safe-area-inset-bottom))", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+          <button onClick={onShoot} aria-label="Take a photo of the label" style={{ width: 74, height: 74, borderRadius: "50%", border: "4px solid #FDFAF7", background: "transparent", display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }}>
+            <span style={{ width: 56, height: 56, borderRadius: "50%", background: "#FDFAF7", display: "block" }} />
+          </button>
+          <div style={{ fontSize: 12, color: "#A89A8A" }}>Only used to read the label. Not saved.</div>
+          <div style={{ display: "flex", gap: 24 }}>
+            <button onClick={onType} style={{ background: "none", border: "none", color: "#E9DCC8", fontSize: 14, minHeight: 44, fontFamily: "'Jost', sans-serif" }}>Type the name</button>
+            <button onClick={onClose} style={{ background: "none", border: "none", color: "#E9DCC8", fontSize: 14, minHeight: 44, fontFamily: "'Jost', sans-serif" }}>Not now</button>
+          </div>
+        </div>
+      </div>
+    </div>, document.body);
+}
+
 function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
   const [phase, setPhase]   = useState("reading");   // reading | lens | pick | review | error
   const [lensHint, setLensHint] = useState(null);    // { brand, type } from the label
@@ -1017,18 +1065,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
         if (!r.ok) throw new Error(data.error || "Scan failed — try again");
         if (cancelled) return;
         const seen = new Set();
-        const built = (data.items || []).map((it, i) => {
-          const top = it.candidates?.[0];
-          const base = { key: i, brand: it.brand, product: it.product, category: it.category, type: it.type, shade: it.shade || "" };
-          if (it.partial) return { ...base, kind: "partial" };
-          if (top && top.score >= 0.8) {
-            if (seen.has(top.product_id)) return null; seen.add(top.product_id);
-            const owned = ownedIds.has(top.product_id);
-            return { ...base, kind: owned ? "owned" : "ready", checked: !owned, chosen: { ...toCardProduct(top), shade: it.shade || "", shadeFromScan: !!it.shade } };
-          }
-          if (top && top.score >= 0.5) return { ...base, kind: "confirm", options: it.candidates.filter(c => c.score >= 0.45).slice(0, 2).map(toCardProduct) };
-          return { ...base, kind: "new" };
-        }).filter(Boolean);
+        const built = (data.items || []).map((it, i) => scanRow(it, i, ownedIds, seen)).filter(Boolean);
         // One product and the label didn't name it (lipsticks, compacts…): look it up by photo
         if (mode === "product" && (!built.length || built.every(b => b.kind === "partial"))) {
           const hint = { brand: built[0]?.brand || "", type: built[0]?.type || "" };
@@ -1052,7 +1089,8 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
   const update = (key, patch) => setRows(rs => rs.map(r => r.key === key ? { ...r, ...patch } : r));
   const pick = (row, product) => {
     const owned = ownedIds.has(product.id);
-    update(row.key, { kind: owned ? "owned" : "ready", checked: !owned, chosen: { ...product, shade: product.shade || row.shade || "" } });
+    // a row resolved from "Check these" stays where it is (green), so the list doesn't jump
+    update(row.key, { kind: owned ? "owned" : "ready", checked: !owned, stay: row.stay || !["ready", "owned"].includes(row.kind), chosen: { ...product, shade: product.shade || row.shade || "" } });
   };
   const addNew = async (row) => {
     update(row.key, { busy: true });
@@ -1065,8 +1103,33 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
     if (!card.image_url) findImageFor(card.id);   // background: the row updates itself when the photo lands
   };
   const photoPending = useImageUpdates((id, url) => setRows(rs => rs.map(r => r.chosen?.id === id && !r.chosen.image_url ? { ...r, chosen: { ...r.chosen, image_url: url } } : r)));
+  const [showReady, setShowReady] = useState(false);
+  const [flipRow, setFlipRow]     = useState(null);   // the row whose back label we're photographing
+  const [typeRow, setTypeRow]     = useState(null);   // the row being typed in by hand
+  const flipPick = useRef(null);
+  // "Flip it over": read the back label of ONE row and resolve that row where it sits
+  const flipShot = async (e) => {
+    const f = e.target.files?.[0]; e.target.value = "";
+    const row = flipRow; setFlipRow(null);
+    if (!f || !row) return;
+    update(row.key, { reading: true });
+    try {
+      const image = await photoToBase64(f);
+      const { data: { session } } = await supabase.auth.getSession();
+      const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ mode: "product", image, hint: { brand: row.brand || "", type: row.type || "" } }) });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "Couldn't read that — try again");
+      const it = data.items?.[0];
+      const next = it && scanRow({ ...it, brand: it.brand || row.brand }, row.key, ownedIds, null);
+      if (!next || next.kind === "partial") { update(row.key, { reading: false, tried: true }); toast("Still couldn't read the name — try typing it"); return; }
+      setRows(rs => rs.map(x => x.key === row.key ? { ...next, fromBack: true, stay: true } : x));
+    } catch (err) { update(row.key, { reading: false }); toastError(err.message); }
+  };
   const ready = rows.filter(r => r.kind === "ready" && r.checked);
-  const counts = { ready: rows.filter(r => r.kind === "ready").length, owned: rows.filter(r => r.kind === "owned").length, look: rows.filter(r => r.kind === "confirm" || r.kind === "new").length };
+  const toCheck = rows.filter(r => ["partial", "confirm", "new"].includes(r.kind) || (r.stay && r.kind !== "skipped"));
+  const readyRows = rows.filter(r => (r.kind === "ready" || r.kind === "owned") && !r.stay);
+  const counts = { ready: rows.filter(r => r.kind === "ready").length, owned: rows.filter(r => r.kind === "owned").length, look: rows.filter(r => ["partial", "confirm", "new"].includes(r.kind)).length };
+  const readyOpen = showReady || !counts.look;   // nothing to check: just show the list
 
   if (manual) return <AddItYourselfSheet initialBrand={manual.brand} initialName={manual.name} initialCat={manual.cat} onClose={onClose} onAdded={(p) => onDone([p])} />;
   if (phase === "lens" || phase === "pick") return <LensSheet phase={phase} hint={lensHint} picks={lensPicks} preview={preview} ownedIds={ownedIds}
@@ -1088,69 +1151,106 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
       </div>
     </div>, document.body);
 
-  return (
+  const card = { background: "#F7F4F0", borderRadius: 16, padding: 12, marginBottom: 8 };
+  const mono = { fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#6B5636" };
+  const label = (t) => <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#767676", margin: "14px 0 8px" }}>{t}</div>;
+  const solid = { height: 40, padding: "0 14px", borderRadius: 20, border: "none", background: "#1A1A1A", color: "#FDFAF7", fontSize: 13, fontFamily: "'Jost', sans-serif", flexShrink: 0 };
+  const ghost = { height: 40, padding: "0 14px", borderRadius: 20, border: "1.5px solid #D8D2CA", background: "#FFF", color: "#1A1A1A", fontSize: 13, fontFamily: "'Jost', sans-serif", flexShrink: 0 };
+  const skip = (r) => <button onClick={() => update(r.key, { kind: "skipped" })} aria-label="Skip this one" style={{ background: "none", border: "none", color: "#999", fontSize: 14, width: 32, height: 40, flexShrink: 0 }}>✕</button>;
+  const head = (r, sub) => (
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={mono}>{[r.brand, r.kind === "partial" || r.flippable ? r.type : ""].filter(Boolean).join(" · ") || "A product"}</div>
+      <div style={{ fontSize: 14, lineHeight: 1.3, color: "#1A1A1A", marginTop: 2 }}>{sub}</div>
+    </div>
+  );
+  const readyRow = (r) => {
+    const askShade = r.kind === "ready" && r.checked && !r.chosen.shadeFromScan && SHADE_CATS.includes(r.chosen.category || r.category);
+    return (<Fragment key={r.key}>
+      <button onClick={() => r.kind === "ready" && update(r.key, { checked: !r.checked })} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "8px 0", border: "none", borderBottom: askShade ? "none" : "0.5px solid #F0EDE8", background: "none", textAlign: "left", opacity: r.kind === "owned" ? 0.55 : 1, cursor: r.kind === "ready" ? "pointer" : "default", fontFamily: "'Jost', sans-serif" }}>
+        <span style={{ position: "relative", flexShrink: 0 }}>
+          <ProductThumb product={r.chosen} width={40} height={52} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3" }} />
+          {photoPending(r.chosen.id) && <PhotoPendingOverlay />}
+        </span>
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888" }}>{r.chosen.brand}</span>
+          <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}{r.chosen.shade && !askShade ? <span style={{ color: "#8B6F47" }}> · {r.chosen.shade}</span> : null}</span>
+          {r.fromBack && <span style={{ display: "block", fontSize: 11, color: "#3F6B4C", marginTop: 2 }}>Read from the back label</span>}
+          {photoPending(r.chosen.id) && <span style={{ display: "block", fontSize: 10, color: "#8B6F47", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Photo on the way · you can keep going</span>}
+        </span>
+        {r.kind === "owned"
+          ? <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#4A7C59" }}>✓ owned</span>
+          : <span aria-label={r.checked ? "Selected" : "Not selected"} style={{ width: 24, height: 24, borderRadius: 7, background: r.checked ? "#1A1A1A" : "#FFF", border: r.checked ? "none" : "1.5px solid #D8D2CA", color: "#FFF", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{r.checked ? "✓" : ""}</span>}
+      </button>
+      {askShade && (
+        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "0 0 10px 52px", borderBottom: "0.5px solid #F0EDE8" }}>
+          <input value={r.chosen.shade || ""} maxLength={60} placeholder="What shade? (optional)" aria-label={`Shade for ${r.chosen.name}`}
+            onChange={e => update(r.key, { chosen: { ...r.chosen, shade: e.target.value } })}
+            style={{ flex: 1, minWidth: 0, height: 34, border: "1px solid #E5E0D8", borderRadius: 10, padding: "0 10px", fontSize: 16, fontFamily: "'Jost', sans-serif", background: "#FFF", color: "#1A1A1A", outline: "none" }} />
+        </div>
+      )}
+    </Fragment>);
+  };
+  const checkCard = (r) => {
+    if (r.stay && (r.kind === "ready" || r.kind === "owned")) return <div key={r.key} style={{ ...card, padding: "2px 12px", background: "#EEF4EF", border: "1.5px solid #9DBFA6", animation: "fadeUp 0.25s ease" }}>{readyRow(r)}</div>;
+    if (r.reading) return (
+      <div key={r.key} style={{ ...card, display: "flex", alignItems: "center", gap: 12 }}>
+        {head(r, "Reading the label…")}<span className="skeleton" style={{ width: 60, height: 10, borderRadius: 5 }} />
+      </div>);
+    if (r.kind === "confirm") return (
+      <div key={r.key} style={card}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {head(r, r.options.length === 1 ? `Is this ${r.options[0].name}?` : "Which one is it?")}{skip(r)}
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+          {r.options.length === 1
+            ? <button onClick={() => pick(r, r.options[0])} style={{ ...solid, flex: 1 }}>Yes, add it</button>
+            : r.options.map(o => <button key={o.id} onClick={() => pick(r, o)} style={{ ...ghost, height: 36, fontSize: 12, border: "1.5px solid #E5E0D8" }}>{o.name}</button>)}
+          <button onClick={() => setFlipRow(r)} style={r.options.length === 1 ? { ...ghost, flex: 1 } : { background: "none", border: "none", color: "#6B5636", fontSize: 12, height: 36, padding: "0 6px" }}>{r.options.length === 1 ? "No, flip it over" : "Neither · flip it"}</button>
+        </div>
+      </div>);
+    if (r.kind === "partial") return (
+      <div key={r.key} style={{ ...card, display: "flex", alignItems: "center", gap: 8 }}>
+        {head(r, <span style={{ color: "#555", fontSize: 13 }}>{r.tried ? "Still couldn't read it" : "The name isn't on the front"}</span>)}
+        {r.tried
+          ? <button onClick={() => setTypeRow(r)} style={solid}>Type it</button>
+          : <button onClick={() => setFlipRow(r)} style={solid}>Flip it</button>}
+        {skip(r)}
+      </div>);
+    return (   // new to the catalog
+      <div key={r.key} style={{ ...card, display: "flex", alignItems: "center", gap: 8 }}>
+        {head(r, <>{r.product}<span style={{ display: "block", fontSize: 11, color: "#767676" }}>New to cabinet.</span></>)}
+        <button disabled={r.busy} onClick={() => addNew(r)} style={{ ...ghost, border: "1.5px solid #1A1A1A" }}>Add it</button>
+        {skip(r)}
+      </div>);
+  };
+
+  return (<>
     <BottomSheet onClose={onClose} maxHeight="94dvh" padding="4px 20px 20px" footer={
       <button disabled={!ready.length} onClick={() => onDone(ready.map(r => ({ ...r.chosen, shade: (r.chosen.shade || "").trim() })))} style={{ width: "100%", height: 52, background: ready.length ? "#1A1A1A" : "#D8D2CA", color: "#FFF", border: "none", borderRadius: 14, fontSize: 15, fontWeight: 500 }}>
-        {ready.length ? `Add ${ready.length} to my cabinet` : "Nothing selected"}
+        {ready.length ? `Add ${ready.length} to my cabinet` : counts.look ? "Check the ones above" : "Nothing selected"}
       </button>}>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A" }}>{rows.length ? `We found ${rows.length} ${rows.length === 1 ? "product" : "products"}` : "No products found"}</div>
-      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#888", margin: "4px 0 12px" }}>
-        {rows.length ? [counts.ready && `${counts.ready} ready`, counts.owned && `${counts.owned} owned`, counts.look && `${counts.look} need a look`].filter(Boolean).join(" · ") : "Try a closer photo with the labels facing you."}
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#767676", margin: "4px 0 4px" }}>
+        {rows.length ? [counts.ready && `${counts.ready} ready`, counts.owned && `${counts.owned} owned`, counts.look && `${counts.look} to check`].filter(Boolean).join(" · ") : "Try a closer photo with the labels facing you."}
       </div>
 
-      {rows.filter(r => r.kind === "ready" || r.kind === "owned").map(r => {
-        const askShade = r.kind === "ready" && r.checked && !r.chosen.shadeFromScan && SHADE_CATS.includes(r.chosen.category || r.category);
-        return (<Fragment key={r.key}>
-        <button onClick={() => r.kind === "ready" && update(r.key, { checked: !r.checked })} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "8px 0", border: "none", borderBottom: askShade ? "none" : "0.5px solid #F0EDE8", background: "none", textAlign: "left", opacity: r.kind === "owned" ? 0.55 : 1, cursor: r.kind === "ready" ? "pointer" : "default", fontFamily: "'Jost', sans-serif" }}>
-          <span style={{ position: "relative", flexShrink: 0 }}>
-            <ProductThumb product={r.chosen} width={40} height={52} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3" }} />
-            {photoPending(r.chosen.id) && <PhotoPendingOverlay />}
-          </span>
-          <span style={{ flex: 1, minWidth: 0 }}>
-            <span style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888" }}>{r.chosen.brand}</span>
-            <span style={{ display: "block", fontSize: 13, lineHeight: 1.3, color: "#1A1A1A" }}>{r.chosen.name}{r.chosen.shade && !askShade ? <span style={{ color: "#8B6F47" }}> · {r.chosen.shade}</span> : null}</span>
-            {photoPending(r.chosen.id) && <span style={{ display: "block", fontSize: 10, color: "#8B6F47", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Photo on the way · you can keep going</span>}
-          </span>
-          {r.kind === "owned"
-            ? <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#4A7C59" }}>✓ owned</span>
-            : <span aria-label={r.checked ? "Selected" : "Not selected"} style={{ width: 24, height: 24, borderRadius: 7, background: r.checked ? "#1A1A1A" : "#FFF", border: r.checked ? "none" : "1.5px solid #D8D2CA", color: "#FFF", fontSize: 13, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{r.checked ? "✓" : ""}</span>}
-        </button>
-        {askShade && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "0 0 10px 52px", borderBottom: "0.5px solid #F0EDE8" }}>
-            <input value={r.chosen.shade || ""} maxLength={60} placeholder="What shade? (optional)" aria-label={`Shade for ${r.chosen.name}`}
-              onChange={e => update(r.key, { chosen: { ...r.chosen, shade: e.target.value } })}
-              style={{ flex: 1, minWidth: 0, height: 34, border: "1px solid #E5E0D8", borderRadius: 10, padding: "0 10px", fontSize: 16, fontFamily: "'Jost', sans-serif", background: "#FFF", color: "#1A1A1A", outline: "none" }} />
-          </div>
-        )}
-        </Fragment>);
-      })}
+      {toCheck.length > 0 && label(counts.look ? `Check these · ${counts.look}` : "Checked ✓")}
+      {toCheck.map(checkCard)}
 
-      {rows.filter(r => r.kind === "partial").map(r => (
-        <div key={r.key} style={{ background: "#F7F4F0", borderRadius: 14, padding: 12, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}>
-          <div style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: "#1A1A1A" }}>{[r.brand, r.type].filter(Boolean).join(" · ") || "A product"}<span style={{ display: "block", fontSize: 12, color: "#888" }}>No name on the label. Snap it on its own and we'll match it by photo.</span></div>
-          <button onClick={() => update(r.key, { kind: "skipped" })} aria-label="Dismiss" style={{ background: "none", border: "none", color: "#AAA", fontSize: 14, padding: 4 }}>✕</button>
-        </div>
-      ))}
-      {rows.some(r => r.kind === "confirm" || r.kind === "new") && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", margin: "16px 0 8px" }}>Need a look</div>}
-      {rows.filter(r => r.kind === "confirm").map(r => (
-        <div key={r.key} style={{ background: "#F7F4F0", borderRadius: 14, padding: 12, marginBottom: 8 }}>
-          <div style={{ fontSize: 13, marginBottom: 8, color: "#1A1A1A" }}>Is this {r.brand ? `${r.brand} ` : ""}{r.product}?</div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {r.options.map(o => <button key={o.id} onClick={() => pick(r, o)} style={{ background: "#FFF", color: "#1A1A1A", border: "1.5px solid #E5E0D8", borderRadius: 20, padding: "8px 12px", fontSize: 12 }}>{o.name}</button>)}
-            <button onClick={() => update(r.key, { kind: "new" })} style={{ background: "none", color: "#8B6F47", border: "none", padding: "8px 4px", fontSize: 12 }}>None of these</button>
-            <button onClick={() => update(r.key, { kind: "skipped" })} style={{ background: "none", color: "#888", border: "none", padding: "8px 4px", fontSize: 12 }}>Skip</button>
-          </div>
-        </div>
-      ))}
-      {rows.filter(r => r.kind === "new").map(r => (
-        <div key={r.key} style={{ background: "#F7F4F0", borderRadius: 14, padding: 12, marginBottom: 8, display: "flex", alignItems: "center", gap: 10 }}>
-          <div style={{ flex: 1, fontSize: 13, lineHeight: 1.4, color: "#1A1A1A" }}>Not in our catalog yet<span style={{ display: "block", fontSize: 12, color: "#888" }}>Looks like: {r.brand} {r.product}</span></div>
-          <button disabled={r.busy} onClick={() => addNew(r)} style={{ background: "#FFF", border: "1.5px solid #1A1A1A", color: "#1A1A1A", borderRadius: 20, padding: "8px 14px", fontSize: 12, fontWeight: 500, flexShrink: 0 }}>{r.busy ? "…" : "Add it"}</button>
-          <button onClick={() => update(r.key, { kind: "skipped" })} aria-label="Skip" style={{ background: "none", border: "none", color: "#AAA", fontSize: 14, padding: 4 }}>✕</button>
-        </div>
-      ))}
+      {readyRows.length > 0 && (counts.look ? label(`Ready · ${readyRows.length}`) : <div style={{ height: 8 }} />)}
+      {readyRows.length > 0 && !readyOpen && (
+        <button onClick={() => setShowReady(true)} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 56, padding: "8px 12px", borderRadius: 16, border: "1px solid #E5E0D8", background: "#FFF", fontFamily: "'Jost', sans-serif", textAlign: "left" }}>
+          <span style={{ display: "flex", gap: 4 }}>{readyRows.slice(0, 3).map(r => <ProductThumb key={r.key} product={r.chosen} width={28} height={34} radius={6} fontSize={12} style={{ border: "1px solid #EDE9E3" }} />)}</span>
+          <span style={{ flex: 1, fontSize: 13, color: "#1A1A1A" }}>{counts.ready ? `${ready.length} matched and selected` : "Already in your cabinet"}</span>
+          <span style={{ fontSize: 13, color: "#6B5636" }}>Review</span>
+        </button>
+      )}
+      {readyOpen && readyRows.map(readyRow)}
     </BottomSheet>
-  );
+    <input ref={flipPick} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={flipShot} />
+    {flipRow && <FlipOverScreen row={flipRow} onShoot={() => flipPick.current?.click()} onClose={() => setFlipRow(null)} onType={() => { setTypeRow(flipRow); setFlipRow(null); }} />}
+    {typeRow && <AddItYourselfSheet initialBrand={typeRow.brand || ""} initialName={typeRow.product || ""} initialCat={typeRow.category || "makeup"} onClose={() => setTypeRow(null)} onAdded={(p) => pick(typeRow, p)} />}
+  </>);
 }
 
 // ─── PHOTO LOOKUP (Google Lens) ───────────────────────────────────────────────

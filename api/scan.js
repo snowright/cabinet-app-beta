@@ -25,8 +25,8 @@ const PROMPTS = {
     "give the product's name the way the BRAND sells it, without those add-ons; put the shade in \"shade\".",
 };
 const FORMAT = `Reply with ONLY a JSON object, no prose:
-{"items":[{"visible_text":"every word you can actually read on this item, verbatim, in reading order (logo text included)","packaging":"shape and look, e.g. copper squeeze tube with pink label, round compact with clear window","brand":"Brand name","product":"Product name, without size or shade (empty if you truly can't tell)","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible anywhere (side, cap, or the small sticker on the bottom), else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
-Rules: one entry per distinct product (no duplicates). Fill visible_text FIRST, then identify the product from that text AND from the packaging itself (shape, cap, color, logo, finish), the way someone who knows beauty would.
+{"items":[{"visible_text":"every word you can actually read on this item, verbatim, in reading order (logo text included)","packaging":"shape and look, e.g. copper squeeze tube with pink label, round compact with clear window","brand":"Brand name","product":"Product name, without size or shade (empty if it isn't printed or you truly can't tell)","guess":"ONLY when product is empty: your best guess at the product name from the packaging, else empty","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible anywhere (side, cap, or the small sticker on the bottom), else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
+Rules: one entry per PHYSICAL item in the photo, never two entries for the same bottle or tube (if you can only guess its name from its look, that guess goes in "guess" on its one entry). Fill visible_text FIRST, then identify the product from that text AND from the packaging itself (shape, cap, color, logo, finish), the way someone who knows beauty would.
 Brands: the brand is the company (Fenty Beauty, Danessa Myricks Beauty, Makeup by Mario), never a product line. Big words on the front are often the product line, not the brand ("Yummy Skin", "Hot Cheeks", "Soft Pop", "Gloss Bomb", "Super Serum"): put those in "product". If the brand is only a monogram or a logo you can't read with certainty, give your best guess with confidence "low" — never invent a brand name from letters you half-read.
 Many products (lipsticks, compacts, palettes) only print the brand: if you can tell the brand but not the product name, still include it with "product" empty and "type" filled in. Skip only things you can't identify at all. If nothing is identifiable, return {"items":[]}.`;
 
@@ -97,6 +97,15 @@ async function verifyItem(i) {
   } catch { return null; }
 }
 
+// The model sometimes lists one bottle twice: brand-only ("Crown Affair · frosted bottle") AND as a guessed product.
+// Same brand + mostly the same packaging words = the same item: keep the named one.
+const words = (t) => new Set((t || "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 && !["with", "and", "the", "partially", "visible"].includes(w)));
+const overlap = (a, b) => { const A = words(a), B = words(b); if (!A.size || !B.size) return 0; let n = 0; A.forEach(w => B.has(w) && n++); return n / Math.min(A.size, B.size); };
+function dropTwins(items) {
+  return items.filter(p => !(p.partial && items.some(q => q !== p && !q.partial && q.brand && q.brand.toLowerCase() === (p.brand || "").toLowerCase()
+    && overlap(`${p.packaging} ${p.type}`, `${q.packaging} ${q.type}`) >= 0.6)));
+}
+
 export default async function handler(req, res) {
   const origin = req.headers.origin;
   if (origin && ALLOWED_ORIGINS.includes(origin)) { res.setHeader("Access-Control-Allow-Origin", origin); res.setHeader("Vary", "Origin"); }
@@ -110,7 +119,11 @@ export default async function handler(req, res) {
   const userId = await getUserId(req).catch(() => null);
   if (!userId) return res.status(401).json({ error: "Please sign in again" });
 
-  const { mode, image } = req.body || {};
+  const { mode, image, hint } = req.body || {};
+  // "Flip it over": a photo of the back/bottom of one product we already know the brand + look of
+  const back = mode === "product" && hint && typeof hint === "object"
+    ? `\n\nThis photo shows the BACK, side or bottom label of ${clean(hint.brand, 80) || "a beauty product"}${hint.type ? ` (${clean(hint.type, 60)})` : ""}. Read the product name and shade from the label text; the front only showed the logo.`
+    : "";
   if (!PROMPTS[mode]) return res.status(400).json({ error: "Unknown scan type" });
   if (typeof image !== "string" || image.length < 1000 || image.length > MAX_IMAGE_CHARS || !/^[A-Za-z0-9+/=]+$/.test(image)) {
     return res.status(400).json({ error: "That photo couldn't be read — try another" });
@@ -137,7 +150,7 @@ export default async function handler(req, res) {
         max_tokens: 2000,
         messages: [{ role: "user", content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
-          { type: "text", text: `${PROMPTS[mode]}\n\n${FORMAT}${brandHint}` },
+          { type: "text", text: `${PROMPTS[mode]}${back}\n\n${FORMAT}${brandHint}` },
         ] }],
       }),
     });
@@ -149,12 +162,13 @@ export default async function handler(req, res) {
     items = (Array.isArray(json.items) ? json.items : []).map(i => ({
       brand: clean(i.brand, 80), product: clean(i.product), type: clean(i.type, 40), shade: clean(i.shade, 60),
       visible_text: clean(i.visible_text, 300), packaging: clean(i.packaging, 120),
-      category: clean(i.category, 20), confidence: ["high", "medium", "low"].includes(i.confidence) ? i.confidence : "low",
+      category: clean(i.category, 20), guess: clean(i.guess), confidence: ["high", "medium", "low"].includes(i.confidence) ? i.confidence : "low",
     })).map(i => ({ ...i, partial: !i.product }))   // brand-only ("Milani · lipstick"): the app looks it up by photo
       .filter(i => (i.product || i.brand) && !seen.has((i.brand + "|" + (i.product || i.type)).toLowerCase()) && seen.add((i.brand + "|" + (i.product || i.type)).toLowerCase())).slice(0, 30);
   } catch {
     return res.status(502).json({ error: "We couldn't read that photo — try again with better light" });
   }
+  items = dropTwins(items);
 
   // 2. Match each against the catalog (fuzzy, typo-tolerant)
   //    a. brand → our spelling ("Fenty Beauty by Rihanna" → "Fenty Beauty")
@@ -163,7 +177,11 @@ export default async function handler(req, res) {
   const matchOne = async (i) => {
     const hit = await resolveBrand(i.brand);
     if (hit) i = { ...i, brand: hit.name, known_brand: true };
-    if (i.partial) return { ...i, candidates: [] };
+    if (i.partial) {
+      if (!i.guess) return { ...i, candidates: [] };
+      const c = await matchCatalog(i.brand, i.guess);
+      return { ...i, candidates: c.filter(x => x.score >= 0.5).slice(0, 2) };   // shown as "Is this …?", never auto-added
+    }
     const [byBoth, byName] = await Promise.all([matchCatalog(i.brand, i.product), matchCatalog("", i.product)]);
     const seen = new Set(); const candidates = [];
     for (const c of [...byBoth, ...byName.filter(c => c.score >= 0.6 && c.brand.toLowerCase() !== (i.brand || "").toLowerCase()).map(c => ({ ...c, score: Math.min(c.score, 0.79), brand_differs: true }))])   // a different brand is always a "Did you mean…?", never an auto-match
