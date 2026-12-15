@@ -202,12 +202,19 @@ export default async function handler(req, res) {
     matched[k] = { ...(redo || m), confidence: v.confidence, verified: true, ...(changed ? { read_as: { brand: m.brand, product: m.product } } : {}) };
   }));
   // what the app needs (visible_text/packaging stay server-side)
+  // What the scan saw, as text (never the photo): the words it read, the packaging, its first read and any
+  // correction, and the best catalog match — so a wrong add can be traced back in quick-add.
+  const recall = matched.map(m => ({
+    visible_text: m.visible_text || "", packaging: m.packaging || "", type: m.type || "", shade: m.shade || "",
+    read_as: m.read_as || null, brand: m.brand, product: m.product, confidence: m.confidence, verified: !!m.verified,
+    best_match: m.candidates?.[0] ? { brand: m.candidates[0].brand, name: m.candidates[0].line_name, score: Math.round(m.candidates[0].score * 100) / 100 } : null,
+  }));
   matched = matched.map(({ visible_text, packaging, ...rest }) => rest);
 
-  // 3. Log (no image, just what was found) — feeds the catalog-demand list
+  // 3. Log (no image, just what was found, as text) — feeds the catalog-demand list and quick-add's "From the scan"
   const unmatched = matched.filter(m => !(m.candidates[0]?.score >= 0.5)).map(m => ({ brand: m.brand, product: m.product || m.type }));
   sb(`/rest/v1/scan_log`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
-    user_id: userId, mode, found: matched.length, matched: matched.length - unmatched.length, unmatched,
+    user_id: userId, mode, found: matched.length, matched: matched.length - unmatched.length, unmatched, items: recall,
   }) }).catch(() => {});
 
   return res.status(200).json({ items: matched });

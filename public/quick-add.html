@@ -81,6 +81,7 @@
   .btn.primary { background: var(--good); color: #fff; border-color: var(--good); }
   .btn.danger { color: #C0392B; border-color: #EBC1BB; }
   .btn:disabled { opacity: .5; cursor: default; }
+  .rcard .scanrec { font-size: 12px; color: #5E5A55; background: #F7F4F0; border-radius: 6px; padding: 8px 10px; line-height: 1.45; }
   .rcard .namefix { font-size: 12px; background: #EEF3FB; border: 1px solid #C9D8EE; border-radius: 6px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .rcard .namefix a { color: #34558B; }
   .pill { font-size: 10px; padding: 2px 6px; border-radius: 4px; background: #EEF3FB; color: #34558B; }
@@ -194,9 +195,10 @@
   let review = [];
   const CATS = ["skincare","makeup","haircare","bodycare","fragrance","tools","supplements","other"];
   async function loadReview() {
-    const { data, error } = await sb.rpc("admin_review_queue");
+    const [{ data, error }, rec] = await Promise.all([sb.rpc("admin_review_queue"), sb.rpc("admin_scan_recollections")]);
     if (error) { console.warn(error.message); return; }
-    review = data || [];
+    const scanOf = Object.fromEntries((rec.data || []).map(x => [x.product_id, x]));
+    review = (data || []).map(r => ({ ...r, scan: scanOf[r.product_id] || null }));
     document.getElementById("reviewCount").textContent = review.length ? `(${review.length})` : "";
   }
   async function act(fn, args, okMsg) {
@@ -225,6 +227,10 @@
           <select data-k="category" aria-label="Category">${CATS.map(c => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select>
           <div class="meta">@${esc(r.submitted_by)} · ${new Date(r.submitted_at).toLocaleDateString()} · in ${r.in_cabinets} cabinet${r.in_cabinets == 1 ? "" : "s"}
             ${r.image_source === "auto" ? ' · <span class="pill">auto photo, check it</span>' : ""}${!r.brand_verified ? ' · <span class="pill">new brand</span>' : ""}${r.is_verified ? ' · <span class="pill">approved earlier, name check</span>' : ""}</div>
+          ${r.scan ? `<div class="scanrec"><b>From the scan</b> (${esc(r.scan.mode)}, ${new Date(r.scan.scanned_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}):
+            ${r.scan.item.visible_text ? `read “${esc(r.scan.item.visible_text)}”` : "no readable text"}${r.scan.item.packaging ? ` on ${esc(r.scan.item.packaging)}` : ""}.
+            ${r.scan.item.read_as ? `First guess <s>${esc(r.scan.item.read_as.brand)} ${esc(r.scan.item.read_as.product)}</s> → checked online: ${esc(r.scan.item.brand)} ${esc(r.scan.item.product)}.` : `Guessed ${esc(r.scan.item.brand)} ${esc(r.scan.item.product || r.scan.item.type)} (${esc(r.scan.item.confidence || "?")} confidence${r.scan.item.verified ? ", checked online" : ""}).`}
+            ${r.scan.item.shade ? ` Shade: ${esc(r.scan.item.shade)}.` : ""}</div>` : ""}
           ${r.name_check && r.name_check.status === "suggested" ? `<div class="namefix">Brand site calls it <b>${esc(r.name_check.brand)} · ${esc(r.name_check.name)}</b>
             ${r.name_check.note ? `<span>(${esc(r.name_check.note)})</span>` : ""}${r.name_check.url ? ` <a href="${esc(r.name_check.url)}" target="_blank" rel="noopener">source</a>` : ""}
             <button class="btn" data-act="usename">Use this</button></div>` : ""}
