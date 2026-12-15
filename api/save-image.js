@@ -80,7 +80,7 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     try {
       const r = await sb(
-        `/rest/v1/products?select=id,name,image_url,metadata,product_lines(name,category,brands(name))&deleted_at=is.null&order=id&limit=2000`
+        `/rest/v1/products?select=id,name,image_url,updated_at,metadata,product_lines(name,category,brands(name)),product_shades(name,image_url,status,updated_at)&deleted_at=is.null&order=id&limit=2000`
       );
       if (!r.ok) throw new Error("Catalog read failed");
       const data = await r.json();
@@ -88,6 +88,8 @@ export default async function handler(req, res) {
         id: p.id,
         name: p.name,
         image_url: p.image_url,
+        updated_at: p.updated_at,   // the thumbnails' cache key: a photo replaced under the same address still shows anew
+        shades: (p.product_shades || []).filter(sh => sh.image_url).map(sh => ({ name: sh.name, image_url: sh.image_url, updated_at: sh.updated_at })),
         redo: p.metadata?.image_redo === true,   // photo flagged to be found again (e.g. damaged by the old whitening)
         brand: p.product_lines?.brands?.name || "",
         line: p.product_lines?.name || "",

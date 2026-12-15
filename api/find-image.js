@@ -211,6 +211,50 @@ async function findProductPage(brand, name, pass = 1, errors = []) {
   return urls.filter(u => typeof u === "string" && u.startsWith("https://") && !isBlocked(u)).slice(0, 3);
 }
 
+// Shopify galleries hold EVERY variant's photos (a trio's five sets, a lipstick's 20 shades) and start with the
+// default variant, which is often not ours: Morphe's ChromaPlus Trio page opens on "Tulle Order", so a
+// "Jean Spirited" trio got the Tulle Order photo. Files usually carry the variant's name
+// ("M_ChromaPlusEyeshadows_3Pan_Silo_Open_JeanSpirited.jpg"), and Shopify links some photos to variants.
+// When the product name or shade names a variant: that variant's photos only. Otherwise: the gallery minus
+// photos that name another variant only if one variant is clearly wanted (else the whole gallery, as before).
+const squash = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+const fileKey = (src) => { try { return squash(decodeURIComponent(new URL(src, "https://x").pathname.split("/").pop().replace(/\.[a-z0-9]+$/i, ""))); } catch { return squash(src); } };
+function shopifyVariants(prod) {
+  return (prod?.variants || []).filter(v => v && v.id && v.title && !/^default title$/i.test(v.title))
+    .map(v => ({ v, k: squash(v.option1 || v.title) })).filter(x => x.k.length >= 4)
+    .sort((a, b) => b.k.length - a.k.length);   // "Nude 18" is tried before "Nude 1"
+}
+// The variant that `text` names ("Jean Spirited Eyeshadow Trio", "Colorfix Nude 8"), or null
+function variantNamedIn(prod, text) {
+  const t = squash(text);
+  return t ? (shopifyVariants(prod).find(x => t.includes(x.k))?.v || null) : null;
+}
+// One variant's photos: its featured image, images Shopify links to it, and images whose file name or alt text names it
+function photosOfVariant(prod, variant) {
+  const k = squash(variant.option1 || variant.title);
+  const others = shopifyVariants(prod).filter(x => x.v.id !== variant.id && !k.includes(x.k));
+  const namesOther = (im) => others.some(x => fileKey(im.src).includes(x.k) || squash(im.alt).includes(x.k));
+  const out = [];
+  if (variant.featured_image?.src) out.push(variant.featured_image.src);
+  for (const im of prod.images || []) {
+    if (!im?.src || out.includes(im.src)) continue;
+    const linked = (im.variant_ids || []).includes(variant.id);
+    const named = k.length >= 4 && (fileKey(im.src).includes(k) || squash(im.alt).includes(k));
+    if ((linked || named) && !(named === false && namesOther(im))) out.push(im.src);
+  }
+  return out;
+}
+function galleryFor(prod, text) {
+  const all = (prod?.images || []).filter(im => im?.src);
+  const variant = variantNamedIn(prod, text);
+  if (!variant) return { variant: null, srcs: all.map(im => im.src) };
+  const mine = photosOfVariant(prod, variant);
+  if (mine.length) return { variant: variant.title, srcs: mine };
+  const k = squash(variant.option1 || variant.title);   // no photo of its own: never fall back to ANOTHER variant's photo
+  const others = shopifyVariants(prod).filter(x => x.v.id !== variant.id && !k.includes(x.k));
+  return { variant: variant.title, srcs: all.filter(im => !others.some(x => fileKey(im.src).includes(x.k) || squash(im.alt).includes(x.k))).map(im => im.src) };
+}
+
 // Collect every likely product image on a page (not just the first one)
 async function candidatesFromPage(url, brand = "", name = "", extra = "") {
   const r = await fetch(url, { signal: withTimeout(8000), redirect: "follow", headers: { "User-Agent": UA, Accept: "text/html" } });
@@ -229,8 +273,11 @@ async function candidatesFromPage(url, brand = "", name = "", extra = "") {
     const handle = path.match(/\/products\/([^/?#]+)/)[1];
     const j = await fetch(new URL(`/products/${handle}.json`, url).href, { signal: withTimeout(6000) }).then(x => x.ok ? x.json() : null).catch(() => null);
     // The product's OWN gallery only: the page's other images include "pairs well with" products
-    const gallery = (j?.product?.images || []).filter(im => im?.src).map(im => im.src + (im.src.includes("?") ? "&" : "?") + "width=1000");
+    // …and only the photos of the variant the name or shade asks for, when it names one
+    const { srcs } = galleryFor(j?.product, `${name} ${extra}`);
+    const gallery = srcs.map(src => src + (src.includes("?") ? "&" : "?") + "width=1000");
     if (gallery.length) found = gallery;
+    else if (j?.product?.images?.length) found = [];   // the variant has no photo here: no other variant's photo either
   }
   const out = [];
   for (let img of found) {
@@ -496,4 +543,4 @@ export default async function handler(req, res) {
 }
 
 // Shared with api/find-shade.js (same rules, same house format)
-export { shopifySearch, nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout, PASSES };
+export { galleryFor, variantNamedIn, photosOfVariant, shopifySearch, nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout, PASSES };

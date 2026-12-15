@@ -52,6 +52,9 @@
   .brand { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
   .line { font-size: 14px; font-weight: 500; }
   .cat { font-size: 11px; color: var(--muted); }
+  .shades { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .shade { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+  .shade img { width: 28px; height: 28px; object-fit: contain; background: #fff; border-radius: 4px; }
   .status { font-size: 11px; padding: 2px 8px; border-radius: 4px; flex-shrink: 0; }
   .status.has { background: #F2F8F4; color: var(--good); }
   .status.missing { background: #FDF2F0; color: #C0392B; }
@@ -381,9 +384,34 @@
     if (filter === "missing") render();
     toast(`Done: ${batch.found} photos found, ${batch.missed} still need one`);
   }
+  // A photo replaced in the database (finder, audit, shade finder, a fix by hand) can keep the same address,
+  // and the browser would keep showing the old file. The row's last update time makes each version its own URL.
+  function imgSrc(url, updatedAt) {
+    if (!url) return "";
+    const v = updatedAt ? new Date(updatedAt).getTime() : 0;
+    return v ? url + (url.includes("?") ? "&" : "?") + "cv=" + v : url;
+  }
+  const photoSig = (list) => list.map(p => `${p.id}:${p.image_url}:${p.updated_at}:${(p.shades || []).map(sh => sh.image_url + sh.updated_at).join(",")}`).join("|");
   function isMissing(p) {
     return !p.image_url || p.redo || p.image_url === "NEEDS_MANUAL_IMAGE" || p.image_url.includes("sephora.com");
   }
+
+  // Photos change in the database without this page knowing (nightly finder and audit, shade photos, fixes by
+  // hand): check again whenever the tab comes back into view, and every minute while it's open on a photo list.
+  let refreshing = false, widgetOpen = false;
+  async function refreshPhotos() {
+    if (refreshing || widgetOpen || batch.running || document.hidden || !(filter === "all" || filter === "missing")) return;
+    refreshing = true;
+    try {
+      const r = await authedFetch(API);
+      const data = await r.json().catch(() => ({}));
+      if (r.ok && Array.isArray(data.products) && photoSig(data.products) !== photoSig(products)) {
+        const y = window.scrollY; products = data.products; render(); window.scrollTo(0, y);
+      }
+    } catch {} finally { refreshing = false; }
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshPhotos(); });
+  setInterval(refreshPhotos, 60000);
 
   async function load() {
     document.getElementById("list").innerHTML = '<div class="loading">Loading products…</div>';
@@ -628,8 +656,9 @@
     list.innerHTML = finder + shown.map(p => {
       const missing = isMissing(p);
       const thumb = (p.image_url && !missing)
-        ? `<img class="thumb" src="${esc(p.image_url)}" alt="" />`
+        ? `<img class="thumb" src="${esc(imgSrc(p.image_url, p.updated_at))}" alt="" />`
         : `<div class="thumb">no img</div>`;
+      const shades = (p.shades || []).map(sh => `<span class="shade"><img src="${esc(imgSrc(sh.image_url, sh.updated_at))}" alt="" />${esc(sh.name)}</span>`).join("");
       return `
         <div class="row" data-id="${esc(p.id)}">
           ${thumb}
@@ -637,6 +666,7 @@
             <div class="brand">${esc(p.brand)}</div>
             <div class="line">${esc(p.line || p.name)}</div>
             <div class="cat">${esc(p.category)}</div>
+            ${shades ? `<div class="shades">${shades}</div>` : ""}
           </div>
           <span class="status ${missing ? "missing" : "has"}">${!missing ? "has image" : (p.redo && p.image_url ? "photo needs redo" : "needs image")}</span>
           <button class="upload" data-id="${esc(p.id)}">Upload</button>
@@ -689,6 +719,7 @@
       cropping: false,
       maxImageWidth: 800,
     }, async (error, result) => {
+      if (result?.event === "close") widgetOpen = false;
       if (error || !result || result.event !== "success") return;
       const imageUrl = result.info.secure_url;
       try {
@@ -700,7 +731,7 @@
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.error || "Save failed");
         const p = products.find(x => x.id === productId);
-        if (p) p.image_url = imageUrl;
+        if (p) { p.image_url = imageUrl; p.updated_at = new Date().toISOString(); p.redo = false; }
         if (fromReview) await loadReview();
         render();
         toast("Image saved ✓");
@@ -708,6 +739,7 @@
         if (err.message !== "Unauthorized" && err.message !== "Not signed in") toast("Not saved: " + err.message, true);
       }
     });
+    widgetOpen = true;
     widget.open();
   }
 

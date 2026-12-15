@@ -29,6 +29,7 @@ const FORMAT = `Reply with ONLY a JSON object, no prose:
 {"items":[{"visible_text":"every word you can actually read on this item, verbatim, in reading order (logo text included)","packaging":"shape and look, e.g. copper squeeze tube with pink label, round compact with clear window","brand":"Brand name","product":"Product name, without size or shade (empty if it isn't printed or you truly can't tell)","guess":"ONLY when product is empty: your best guess at the product name from the packaging, else empty","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible anywhere (side, cap, or the small sticker on the bottom), else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
 Rules: one entry per PHYSICAL item in the photo, never two entries for the same bottle or tube (if you can only guess its name from its look, that guess goes in "guess" on its one entry). Fill visible_text FIRST, then identify the product from that text AND from the packaging itself (shape, cap, color, logo, finish), the way someone who knows beauty would.
 Brands: the brand is the company (Fenty Beauty, Danessa Myricks Beauty, Makeup by Mario), never a product line. Big words on the front are often the product line, not the brand ("Yummy Skin", "Hot Cheeks", "Soft Pop", "Gloss Bomb", "Super Serum"): put those in "product". If the brand is only a monogram or a logo you can't read with certainty, give your best guess with confidence "low" — never invent a brand name from letters you half-read.
+Sets of colors (palettes, duos, trios, quads): the set's own name is the SHADE, never part of the product, and the names of the single pans inside are NOT the shade. A Morphe trio whose back reads "Jean Spirited · To a Tee · Zip Me Up · Midnight Blues" is product "ChromaPlus Eyeshadow Trio", shade "Jean Spirited".
 Many products (lipsticks, compacts, palettes) only print the brand: if you can tell the brand but not the product name, still include it with "product" empty and "type" filled in. Skip only things you can't identify at all. If nothing is identifiable, return {"items":[]}.`;
 
 const sb = (path, init = {}) =>
@@ -83,9 +84,10 @@ async function verifyItem(i) {
         tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2 }],
         messages: [{ role: "user", content:
           `A photo of a beauty product was read as:\n` +
-          `- words printed on it: "${i.visible_text || ""}"\n- packaging: "${i.packaging || ""}"\n- guessed brand: "${i.brand}"\n- guessed product: "${i.product}" (${i.type || "beauty product"})\n` +
+          `- words printed on it: "${i.visible_text || ""}"\n- packaging: "${i.packaging || ""}"\n- guessed brand: "${i.brand}"\n- guessed product: "${i.product}" (${i.type || "beauty product"})\n- guessed shade: "${i.shade || ""}"\n` +
           `The guessed brand may be a misread logo or a product-line name, and the name may be a retailer\'s padded listing title. Search the web, prefer the brand\'s own website, and find the real product. ` +
-          `Reply with ONLY JSON: {"brand":"the company's usual name","product":"the product's name exactly as the brand's own site titles it, without size/shade or retailer add-ons","confidence":"high|medium|low"}. ` +
+          `A shade or set name (a palette's or trio's own name, like "Jean Spirited") is never part of the product name: it goes in "shade". ` +
+          `Reply with ONLY JSON: {"brand":"the company's usual name","product":"the product's name exactly as the brand's own site titles it, without size/shade or retailer add-ons","shade":"the shade or set name exactly as the brand's site lists it among the product's options, or empty","confidence":"high|medium|low"}. ` +
           `If you can't confirm it, reply {"brand":"","product":"","confidence":"low"}.` }],
       }),
     });
@@ -95,7 +97,7 @@ async function verifyItem(i) {
     const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
     const j = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
     if (!j.brand || !j.product || j.confidence === "low") return null;
-    return { brand: clean(j.brand, 80), product: clean(j.product), confidence: j.confidence === "high" ? "high" : "medium" };
+    return { brand: clean(j.brand, 80), product: clean(j.product), shade: clean(j.shade, 60), confidence: j.confidence === "high" ? "high" : "medium" };
   } catch { return null; }
 }
 
@@ -201,7 +203,8 @@ export default async function handler(req, res) {
     const v = await verifyItem(m);
     if (!v) { matched[k] = { ...m, verified: false }; return; }
     const changed = v.brand.toLowerCase() !== m.brand.toLowerCase() || v.product.toLowerCase() !== m.product.toLowerCase();
-    const redo = await matchOne({ ...m, brand: v.brand, product: v.product, partial: false }).catch(() => null);
+    const shade = v.shade || m.shade;   // the brand's own option name wins over pan names read off the back
+    const redo = await matchOne({ ...m, brand: v.brand, product: v.product, shade, partial: false }).catch(() => null);
     matched[k] = { ...(redo || m), confidence: v.confidence, verified: true, ...(changed ? { read_as: { brand: m.brand, product: m.product } } : {}) };
   }));
   // what the app needs (visible_text/packaging stay server-side)

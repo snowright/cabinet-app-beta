@@ -13,7 +13,7 @@
 // or Vercel cron (GET, Bearer CRON_SECRET) for the nightly backfill.
 
 import { overBudget } from "./_usage.js";
-import { shopifySearch, nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout } from "./find-image.js";
+import { galleryFor, photosOfVariant, shopifySearch, nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout } from "./find-image.js";
 
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -58,9 +58,9 @@ async function shopifyShadePhotos(pageUrl, shade) {
   const variant = prod.variants.find(v => [v.title, v.option1, v.option2, v.option3].some(o => o && key(o) === key(shade)))
     || prod.variants.find(v => namesShade(v.title, shade));
   if (!variant) return { family: prod.title, urls: [] };            // right product page, shade not sold here
-  const urls = [];
-  if (variant.featured_image?.src) urls.push(variant.featured_image.src);
-  for (const im of prod.images || []) if ((im.variant_ids || []).includes(variant.id) && im.src && !urls.includes(im.src)) urls.push(im.src);
+  // Its featured image, photos Shopify links to it, and photos whose FILE NAME names it (many stores never link
+  // photos to variants: Morphe's trio files end in "_JeanSpirited.jpg"). Never another variant's photo.
+  const urls = photosOfVariant(prod, variant);
   return { family: prod.title, variant: variant.title, urls: urls.slice(0, 4).map(s => s + (s.includes("?") ? "&" : "?") + "width=1000") };
 }
 
