@@ -17,6 +17,8 @@ const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
 const CRON_SECRET = process.env.CRON_SECRET;
+import { logUsage, overBudget } from "./_usage.js";
+
 const MODEL = process.env.AUDIT_MODEL || "claude-sonnet-5-5";
 const BATCH = 25, PARALLEL = 5;
 const ALLOWED_ORIGINS = ["https://cabinetappbeta.vercel.app", "https://my-cabinet.app", "https://www.my-cabinet.app"];
@@ -68,6 +70,7 @@ async function look(item) {
   });
   if (!res.ok) throw new Error(`model HTTP ${res.status}`);
   const out = await res.json();
+  await logUsage("audit-photos", item.kind, { model: MODEL, messages: [{ content: [{ type: "image" }] }] }, out, item.product_id);
   const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
   const j = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
   return {
@@ -104,6 +107,17 @@ async function apply(item, a) {
   return redo ? "flagged" : "ok";
 }
 
+// A failed check is written down with a count: the queue retries it on later runs, up to 3 tries, then leaves it.
+async function recordError(item, e) {
+  const table = item.kind === "shade" ? "product_shades" : "products";
+  const cur = await sb(`/rest/v1/${table}?id=eq.${item.id}&select=metadata&limit=1`).then(r => r.ok ? r.json() : []);
+  const md = cur[0]?.metadata || {};
+  const prev = md.photo_audit?.image_url === item.image_url && md.photo_audit?.verdict === "error" ? (md.photo_audit.attempts || 1) : 0;
+  await sb(`/rest/v1/${table}?id=eq.${item.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
+    metadata: { ...md, photo_audit: { at: new Date().toISOString(), image_url: item.image_url, verdict: "error", attempts: prev + 1, error: String(e?.message || e).slice(0, 120) } },
+  }) });
+}
+
 export default async function handler(req, res) {
   const origin = req.headers.origin;
   if (origin && ALLOWED_ORIGINS.includes(origin)) { res.setHeader("Access-Control-Allow-Origin", origin); res.setHeader("Vary", "Origin"); }
@@ -115,6 +129,8 @@ export default async function handler(req, res) {
   const fromCron = req.method === "GET" && CRON_SECRET && req.headers.authorization === `Bearer ${CRON_SECRET}`;
   if (!fromCron && !(req.method === "POST" && await isAdmin(req).catch(() => false))) return res.status(401).json({ error: "Not allowed" });
 
+  const spent = await overBudget();
+  if (spent) return res.status(200).json({ checked: 0, skipped: "daily AI budget reached", spent });
   const q = await sb(`/rest/v1/rpc/photo_audit_queue`, { method: "POST", body: JSON.stringify({ p_limit: BATCH }) });
   if (!q.ok) return res.status(500).json({ error: "Couldn't load photos to audit" });
   const queue = await q.json();
@@ -128,7 +144,10 @@ export default async function handler(req, res) {
         const outcome = await apply(item, a);
         tally[outcome]++;
         if (outcome === "removed") takenDown.push(`${item.brand} ${item.name}${item.shade ? " / " + item.shade : ""} — showed: ${a.shows}`);
-      } catch (e) { tally.errors++; console.error("[audit-photos]", item.id, e?.message); }
+      } catch (e) {
+        tally.errors++; console.error("[audit-photos]", item.id, e?.message);
+        await recordError(item, e).catch(() => {});   // so a photo that keeps failing isn't re-billed every night
+      }
       tally.checked++;
     }
   };

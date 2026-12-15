@@ -9,6 +9,7 @@
 
 import crypto from "crypto";
 
+import { logUsage } from "./_usage.js";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
@@ -137,6 +138,7 @@ Give up to 3 distinct products, best first. Only products that are plausibly wha
     });
     if (!r.ok) throw new Error("model " + r.status);
     const out = await r.json();
+    await logUsage("lens", "pick", { messages: [{ content: [{ type: "image" }] }] }, out);
     const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
     const json = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
     const seen = new Set();

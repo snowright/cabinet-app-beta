@@ -5,6 +5,7 @@
 // Optional: SCAN_MODEL (defaults to claude-haiku-5-5).
 // Photos are never stored: the image is sent to the model and discarded.
 
+import { logUsage } from "./_usage.js";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
@@ -90,6 +91,7 @@ async function verifyItem(i) {
     });
     if (!r.ok) return null;
     const out = await r.json();
+    await logUsage("scan", "verify", { model: process.env.VERIFY_MODEL || "claude-haiku-5-5" }, out);
     const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
     const j = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
     if (!j.brand || !j.product || j.confidence === "low") return null;
@@ -156,6 +158,7 @@ export default async function handler(req, res) {
     });
     if (!r.ok) { console.error("[scan] model error", r.status, (await r.text()).slice(0, 300)); throw new Error("model"); }
     const out = await r.json();
+    await logUsage("scan", mode, { messages: [{ content: [{ type: "image" }] }] }, out);
     const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
     const json = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
     const seen = new Set();

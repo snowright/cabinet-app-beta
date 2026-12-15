@@ -11,6 +11,7 @@
 // Who can call it: Vercel cron (Authorization: Bearer CRON_SECRET) or an admin (POST, Supabase session).
 // Env (Vercel → Production): CRON_SECRET, ANTHROPIC_API_KEY, SUPABASE_SERVICE_KEY. Optional: NAME_CHECK_MODEL.
 
+import { logUsage, overBudget } from "./_usage.js";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
@@ -60,6 +61,7 @@ async function checkOne(p) {
   });
   if (!r.ok) throw new Error(`model HTTP ${r.status}`);
   const out = await r.json();
+  await logUsage("verify-names", "check", { model: MODEL }, out, p.product_id);
   const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
   const j = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
   const found = j.brand && j.name;
@@ -87,6 +89,8 @@ export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method === "OPTIONS") return res.status(204).end();
   if (!SUPABASE_KEY || !ANTHROPIC_KEY) return res.status(500).json({ error: "Name check isn't set up yet" });
+  const spent = await overBudget();
+  if (spent) return res.status(200).json({ checked: 0, skipped: "daily AI budget reached", spent });
 
   const fromCron = req.method === "GET" && CRON_SECRET && req.headers.authorization === `Bearer ${CRON_SECRET}`;
   if (!fromCron && !(req.method === "POST" && await isAdmin(req).catch(() => false))) return res.status(401).json({ error: "Not allowed" });

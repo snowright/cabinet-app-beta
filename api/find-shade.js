@@ -12,7 +12,8 @@
 // Callers: a signed-in user for a shade in their own cabinet, an admin (one shade, or {all:true} backfill),
 // or Vercel cron (GET, Bearer CRON_SECRET) for the nightly backfill.
 
-import { nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout } from "./find-image.js";
+import { overBudget } from "./_usage.js";
+import { shopifySearch, nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout } from "./find-image.js";
 
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -66,7 +67,9 @@ async function shopifyShadePhotos(pageUrl, shade) {
 async function findShade(p, trail, errors) {
   const label = `${p.name} — shade "${p.shade}"`;
   // 1. brand page(s) for this shade → Shopify variant photos, else that page's photos that name the shade
-  const pages = await findProductPage(p.brand, `${p.name} ${p.shade}`, 1, errors).catch(() => []);
+  // the brand's own store search when we know its site (free), else one Google search
+  let pages = p.site ? await shopifySearch(p.site, p.name) : [];
+  if (!pages.length) pages = await findProductPage(p.brand, `${p.name} ${p.shade}`, 1, errors).catch(() => []);
   for (const page of pages) {
     const shop = await shopifyShadePhotos(page, p.shade);
     const step = { page: hostOf(page), shopify: !!shop, variant: shop?.variant || null, candidates: shop?.urls?.length || 0 };
@@ -113,6 +116,7 @@ const upsertShade = (row) => sb(`/rest/v1/product_shades?on_conflict=product_id,
 
 async function processOne(p) {
   const trail = [], errors = [];
+  errors.ctx = { endpoint: "find-shade", ref: p.product_id };   // cost log
   let best = null;
   try { best = await findShade(p, trail, errors); } catch (e) { errors.push("crash: " + String(e?.message || e).slice(0, 100)); }
   const now = new Date().toISOString();
@@ -121,7 +125,9 @@ async function processOne(p) {
     const publicKey = `shade-${p.product_id}-${key(p.shade).slice(0, 40)}`;
     const stored = await toCloudinary(best.dataUri || best.url, publicKey, best.box, best.needsWhite).catch(() => null);
     if (stored) return upsertShade({ ...base, status: "found", image_url: stored.url, hex: best.hex, family: best.family,
-      image_source: best.source, source_url: best.page || null, metadata: { trail, errors, original_url: best.url, treatment: stored.treatment } });
+      image_source: best.source, source_url: best.page || null, metadata: { trail, errors, original_url: best.url, treatment: stored.treatment,
+        // approved by the finder's same-product check → the photo audit skips it
+        photo_audit: { at: now, image_url: stored.url, verdict: "match", confidence: "high", by: "finder" } } });
     errors.push("cloudinary upload failed");
   }
   const hardError = errors.some(e => !e.startsWith("page "));
@@ -141,6 +147,8 @@ export default async function handler(req, res) {
   const caller = fromCron ? null : await getCaller(req).catch(() => null);
   if (!fromCron && !caller) return res.status(401).json({ error: "Please sign in again" });
   const body = req.body || {};
+  const spent = await overBudget();
+  if (spent) return res.status(200).json({ found: false, skipped: "daily AI budget reached", spent });
 
   // Backfill: shades in cabinets without a photo (cron nightly, or an admin's button)
   if (fromCron || (caller?.isAdmin && body.all)) {
@@ -166,8 +174,8 @@ export default async function handler(req, res) {
   if (existing?.status === "not_found" && !body.force && existing.checked_at && Date.now() - Date.parse(existing.checked_at) < RETRY_AFTER_DAYS * 864e5)
     return res.status(200).json({ found: false });
 
-  const pr = await sb(`/rest/v1/products?id=eq.${productId}&deleted_at=is.null&select=id,product_lines(name,category,brands(name))&limit=1`).then(r => r.ok ? r.json() : []);
+  const pr = await sb(`/rest/v1/products?id=eq.${productId}&deleted_at=is.null&select=id,product_lines(name,category,brands(name,website_url))&limit=1`).then(r => r.ok ? r.json() : []);
   if (!pr[0]) return res.status(404).json({ error: "Product not found" });
-  const row = await processOne({ product_id: productId, shade: shade.trim(), brand: pr[0].product_lines?.brands?.name || "", name: pr[0].product_lines?.name || "", category: pr[0].product_lines?.category });
+  const row = await processOne({ product_id: productId, shade: shade.trim(), brand: pr[0].product_lines?.brands?.name || "", name: pr[0].product_lines?.name || "", category: pr[0].product_lines?.category, site: pr[0].product_lines?.brands?.website_url || null });
   return res.status(200).json({ found: row?.status === "found", image_url: row?.image_url || null, hex: row?.hex || null, ...(caller.isAdmin ? { trail: row?.metadata?.trail, errors: row?.metadata?.errors } : {}) });
 }
