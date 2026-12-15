@@ -75,6 +75,16 @@
   .rcard .fields { flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .rcard input, .rcard select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; width: 100%; box-sizing: border-box; background: #fff; }
   .rcard .meta { font-size: 12px; color: var(--muted); }
+  .rcard .pick { display: flex; align-items: flex-start; padding-top: 4px; }
+  .rcard .pick input { width: 20px; height: 20px; accent-color: var(--good); cursor: pointer; }
+  .rcard.selected { border-color: var(--good); box-shadow: 0 0 0 1px var(--good) inset; }
+  .rcard.failed, .rcard.selected.failed { border-color: #C0392B; box-shadow: 0 0 0 1px #C0392B inset; }
+  .rcard.gone { opacity: 0; transform: scale(.98); transition: opacity .25s, transform .25s; }
+  .bulkbar { position: sticky; top: 0; z-index: 5; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    background: var(--ivory); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; }
+  .bulkbar label { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; }
+  .bulkbar input { width: 18px; height: 18px; accent-color: var(--good); }
+  .bulkbar .count { font-size: 13px; color: var(--muted); margin-right: auto; }
   .rcard .dup { font-size: 12px; background: #FDF6EC; border: 1px solid #F0DFC4; border-radius: 6px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .rcard .actions { display: flex; gap: 8px; flex-wrap: wrap; width: 100%; }
   .btn { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; color: var(--espresso); }
@@ -201,10 +211,52 @@
     review = (data || []).map(r => ({ ...r, scan: scanOf[r.product_id] || null }));
     document.getElementById("reviewCount").textContent = review.length ? `(${review.length})` : "";
   }
+  // Actions update the list in place (no reload, you keep your place). The full catalog is
+  // refetched only when you next open another tab.
+  let catalogStale = false;
+  const selected = new Set();
   async function act(fn, args, okMsg) {
     const { error } = await sb.rpc(fn, args);
-    if (error) { toast("Failed: " + error.message, true); return false; }
-    toast(okMsg); await loadReview(); await load(); return true;
+    if (error) { if (okMsg) toast("Failed: " + error.message, true); return error; }
+    catalogStale = true; if (okMsg) toast(okMsg); return null;
+  }
+  function dropCard(id) {
+    review = review.filter(r => r.product_id !== id); selected.delete(id);
+    document.getElementById("reviewCount").textContent = review.length ? `(${review.length})` : "";
+    const card = document.querySelector(`.rcard[data-id="${CSS.escape(id)}"]`);
+    if (card) { card.classList.add("gone"); setTimeout(() => { card.remove(); if (!review.length) renderReview(); }, 250); }
+    updateBulkBar();
+  }
+  function updateBulkBar() {
+    const n = selected.size, bar = document.getElementById("bulkbar");
+    if (!bar) return;
+    bar.querySelector(".count").textContent = n ? `${n} selected` : `${review.length} to review`;
+    bar.querySelector("#bulkApprove").disabled = !n; bar.querySelector("#bulkDelete").disabled = !n;
+    bar.querySelector("#bulkApprove").textContent = n ? `Approve ${n}` : "Approve selected";
+    const all = bar.querySelector("#selAll"); all.checked = n > 0 && n === review.length; all.indeterminate = n > 0 && n < review.length;
+  }
+  // Runs one action over every selected card, 4 at a time. Each approve uses that card's
+  // fields as you left them, so edits made before selecting are kept. Failures stay, outlined red.
+  async function bulk(kind, btn) {
+    const ids = [...selected], bar = document.getElementById("bulkbar");
+    bar.querySelectorAll("button, input").forEach(el => el.disabled = true);
+    let done = 0, failed = 0;
+    const one = async (id) => {
+      const card = document.querySelector(`.rcard[data-id="${CSS.escape(id)}"]`);
+      const val = k => card?.querySelector(`[data-k="${k}"]`)?.value;
+      const err = kind === "approve"
+        ? await act("admin_approve_product", { p_product_id: id, p_brand: val("brand"), p_name: val("name"), p_category: val("category") })
+        : await act("admin_delete_product", { p_product_id: id });
+      done++; btn.textContent = `${kind === "approve" ? "Approving" : "Deleting"} ${done}/${ids.length}…`;
+      if (err) { failed++; card?.classList.add("failed"); console.warn(id, err.message); } else dropCard(id);
+    };
+    const queue = ids.slice();
+    await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await one(queue.shift()); }));
+    const ok = ids.length - failed;
+    toast(failed ? `${ok} ${kind === "approve" ? "approved" : "deleted"}, ${failed} failed (outlined in red)` : `${ok} ${kind === "approve" ? "approved" : "deleted"} ✓`, !!failed);
+    bar.querySelectorAll("button, input").forEach(el => el.disabled = false);
+    btn.dataset.armed = ""; document.getElementById("bulkDelete").textContent = "Delete selected";
+    updateBulkBar();
   }
   async function findPhoto(id, btn) {
     btn.disabled = true; btn.textContent = "Searching…";
@@ -218,8 +270,15 @@
   function renderReview() {
     const list = document.getElementById("list");
     list.innerHTML = `<div style="display:flex;gap:10px;align-items:center;margin:0 0 12px"><button class="btn" id="checkNames">Check names now</button>
-      <span class="meta">Runs nightly at midnight too: compares new products with the brand's own site. Suggestions show here; nothing is renamed without you.</span></div>` + (review.length ? "" : '<div class="loading">Nothing to review 🎉</div>') + review.map(r => `
-      <div class="rcard" data-id="${esc(r.product_id)}">
+      <span class="meta">Runs nightly at midnight too: compares new products with the brand's own site. Suggestions show here; nothing is renamed without you.</span></div>` + (review.length ? `
+      <div class="bulkbar" id="bulkbar">
+        <label><input type="checkbox" id="selAll" /> Select all</label>
+        <span class="count"></span>
+        <button class="btn primary" id="bulkApprove" disabled>Approve selected</button>
+        <button class="btn danger" id="bulkDelete" disabled>Delete selected</button>
+      </div>` : '<div class="loading">Nothing to review 🎉</div>') + review.map(r => `
+      <div class="rcard${selected.has(r.product_id) ? " selected" : ""}" data-id="${esc(r.product_id)}">
+        <label class="pick" title="Select"><input type="checkbox" data-pick ${selected.has(r.product_id) ? "checked" : ""} aria-label="Select ${esc(r.brand)} ${esc(r.name)}" /></label>
         ${r.image_url ? `<img class="thumb" src="${esc(r.image_url)}" alt="" />` : `<div class="thumb">no img</div>`}
         <div class="fields">
           <input data-k="brand" value="${esc(r.brand)}" aria-label="Brand" />
@@ -255,18 +314,44 @@
         await loadReview(); renderReview();
       } catch (e) { toast("Name check failed: " + e.message, true); cn.disabled = false; cn.textContent = "Check names now"; }
     };
+    for (const id of [...selected]) if (!review.some(r => r.product_id === id)) selected.delete(id);
+    const bar = document.getElementById("bulkbar");
+    if (bar) {
+      bar.querySelector("#selAll").onchange = (e) => {
+        list.querySelectorAll(".rcard").forEach(card => {
+          card.querySelector("[data-pick]").checked = e.target.checked; card.classList.toggle("selected", e.target.checked);
+          e.target.checked ? selected.add(card.dataset.id) : selected.delete(card.dataset.id);
+        });
+        updateBulkBar();
+      };
+      bar.querySelector("#bulkApprove").onclick = (e) => bulk("approve", e.currentTarget);
+      bar.querySelector("#bulkDelete").onclick = (e) => {
+        const b = e.currentTarget;
+        if (b.dataset.armed) return bulk("delete", b);
+        b.dataset.armed = "1"; b.textContent = `Tap again to delete ${selected.size}`;
+        setTimeout(() => { if (b.dataset.armed) { b.dataset.armed = ""; updateBulkBar(); b.textContent = "Delete selected"; } }, 3000);
+      };
+      updateBulkBar();
+    }
+    let lastPicked = null;   // shift-click selects a range
     list.querySelectorAll(".rcard").forEach(card => {
       const id = card.dataset.id;
+      card.querySelector("[data-pick]").onclick = (e) => {
+        const cards = [...list.querySelectorAll(".rcard")], on = e.target.checked;
+        const range = e.shiftKey && lastPicked ? cards.slice(Math.min(cards.indexOf(lastPicked), cards.indexOf(card)), Math.max(cards.indexOf(lastPicked), cards.indexOf(card)) + 1) : [card];
+        range.forEach(c => { c.querySelector("[data-pick]").checked = on; c.classList.toggle("selected", on); on ? selected.add(c.dataset.id) : selected.delete(c.dataset.id); });
+        lastPicked = card; updateBulkBar();
+      };
       const val = k => card.querySelector(`[data-k="${k}"]`).value;
       card.querySelectorAll("button[data-act]").forEach(btn => btn.onclick = async () => {
         const a = btn.dataset.act;
-        if (a === "approve") { if (await act("admin_approve_product", { p_product_id: id, p_brand: val("brand"), p_name: val("name"), p_category: val("category") }, "Approved ✓")) renderReview(); }
-        if (a === "merge")   { if (await act("admin_merge_product", { p_dup: id, p_keep: btn.dataset.keep }, "Merged — cabinets moved over ✓")) renderReview(); }
+        if (a === "approve") { btn.disabled = true; if (!await act("admin_approve_product", { p_product_id: id, p_brand: val("brand"), p_name: val("name"), p_category: val("category") }, "Approved ✓")) dropCard(id); else btn.disabled = false; }
+        if (a === "merge")   { btn.disabled = true; if (!await act("admin_merge_product", { p_dup: id, p_keep: btn.dataset.keep }, "Merged — cabinets moved over ✓")) dropCard(id); else btn.disabled = false; }
         if (a === "usename") { const r = review.find(x => x.product_id === id); card.querySelector('[data-k="brand"]').value = r.name_check.brand; card.querySelector('[data-k="name"]').value = r.name_check.name; toast("Filled in — tap Approve to save"); }
         if (a === "find")    findPhoto(id, btn);
         if (a === "upload")  openWidget(id, true);
         if (a === "delete")  {
-          if (btn.dataset.armed) { if (await act("admin_delete_product", { p_product_id: id }, "Deleted")) renderReview(); }
+          if (btn.dataset.armed) { btn.disabled = true; if (!await act("admin_delete_product", { p_product_id: id }, "Deleted")) dropCard(id); else btn.disabled = false; }
           else { btn.dataset.armed = "1"; btn.textContent = "Tap again to delete"; setTimeout(() => { btn.textContent = "Delete"; delete btn.dataset.armed; }, 3000); }
         }
       });
@@ -631,7 +716,7 @@
       filter = btn.dataset.filter;
       document.querySelectorAll("button.filter").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
-      render();
+      if (catalogStale && (filter === "all" || filter === "missing")) { catalogStale = false; load(); } else render();
     };
   });
 
