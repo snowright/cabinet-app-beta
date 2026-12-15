@@ -1,7 +1,9 @@
 {
   "rewrites": [
+    { "source": "/privacy", "destination": "/privacy.html" },
+    { "source": "/terms", "destination": "/terms.html" },
     {
-      "source": "/((?!quick-add\\.html|api/).*)",
+      "source": "/((?!quick-add\\.html|privacy\\.html|terms\\.html|privacy$|terms$|api/).*)",
       "destination": "/index.html"
     }
   ],

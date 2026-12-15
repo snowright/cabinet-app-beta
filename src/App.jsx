@@ -19,6 +19,7 @@ const GlobalStyles = () => (
     @keyframes doorOpen { from { transform: perspective(800px) rotateY(-90deg); opacity: 0; } to { transform: perspective(800px) rotateY(0deg); opacity: 1; } }
     @keyframes cabinetReveal { from { opacity: 0; transform: scaleY(0.95); } to { opacity: 1; transform: scaleY(1); } }
     @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes dnaRing { 0% { transform: scale(.8); opacity: .7; } 100% { transform: scale(1.7); opacity: 0; } }
     @keyframes segGrow { from { width: var(--seg-from, 0%); } }
     .consent-check input:focus-visible + span { outline: 2px solid #8B6F47; outline-offset: 2px; }
 
@@ -1800,6 +1801,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
     onProductOpened?.();
   }, [openProductId, products.length]);
   const [showSettings,     setShowSettings]     = useState(false);
+  const [showPrivacy,      setShowPrivacy]      = useState(false);
   const [signingOut,       setSigningOut]       = useState(false);
   const [activeFilter,     setActiveFilter]     = useState("all");
 
@@ -1870,6 +1872,9 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
         {showSettings && (
           <div style={{ background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 12, padding: "12px 14px", marginBottom: 12, animation: "fadeUp 0.2s ease" }}>
             <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, color: "#BBB", letterSpacing: "0.1em", marginBottom: 10, textTransform: "uppercase" }}>Settings</div>
+            <button onClick={() => setShowPrivacy(true)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "9px 0", minHeight: 44, background: "none", border: "none", borderBottom: "0.5px solid #EDE9E3", color: "#1A1A1A", fontSize: 13, textAlign: "left", cursor: "pointer" }}>
+              <span style={{ fontSize: 15 }}>🔒</span><span style={{ flex: 1 }}>Privacy &amp; data</span><span aria-hidden="true" style={{ color: "#BBB" }}>›</span>
+            </button>
             <button onClick={handleSignOut} disabled={signingOut} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, padding: "9px 0", background: "none", border: "none", color: "#E07070", fontSize: 13, textAlign: "left", cursor: signingOut ? "default" : "pointer" }}>
               <span style={{ fontSize: 16 }}>↪</span><span>{signingOut ? "Signing out…" : "Sign Out"}</span>
             </button>
@@ -1895,6 +1900,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
 
       {showEditProfile  && <EditProfileModal user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
+      {showPrivacy      && <PrivacySettingsSheet user={user} onClose={() => setShowPrivacy(false)} onUpdate={(patch) => onUpdateUser({ ...user, ...patch })} />}
       {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownerId={user?.id} ownerHandle={handle} />}
     </div>
   );
@@ -2233,7 +2239,22 @@ function SurveySheet({ survey, userId, preview = false, onClose, onDone }) {
 }
 
 // ─── FEED TAB ────────────────────────────────────────────────────────────────
-function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = null, onPromptOpened }) {
+function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = null, onPromptOpened, me = null, onUserPatch, onDiscover }) {
+  const [dnaSeed, setDnaSeed] = useState(null);        // the answer tapped on the card → opens the catch-up sheet
+  const [dnaSnoozed, setDnaSnoozed] = useState(null);  // { until, count } of the snooze just made (for Undo)
+  const snoozeDna = async () => {
+    const prev = { dnaSnoozedUntil: me?.dnaSnoozedUntil || null, dnaSnoozeCount: me?.dnaSnoozeCount || 0 };
+    const next = { dnaSnoozedUntil: new Date(Date.now() + 7 * 864e5).toISOString(), dnaSnoozeCount: prev.dnaSnoozeCount + 1 };
+    onUserPatch?.(next); setDnaSnoozed(prev);
+    const { error } = await supabase.from("profiles").update({ dna_snoozed_until: next.dnaSnoozedUntil, dna_snooze_count: next.dnaSnoozeCount }).eq("id", currentUserId);
+    if (error) console.warn("[dna snooze]", error.message);
+  };
+  const undoSnooze = async () => {
+    const prev = dnaSnoozed; if (!prev) return;
+    onUserPatch?.(prev); setDnaSnoozed(null);
+    const { error } = await supabase.from("profiles").update({ dna_snoozed_until: prev.dnaSnoozedUntil, dna_snooze_count: prev.dnaSnoozeCount }).eq("id", currentUserId);
+    if (error) console.warn("[dna snooze undo]", error.message);
+  };
   const [filter,   setFilter]   = useState("all");
   const [posts,    setPosts]    = useState([]);
   const [loading,  setLoading]  = useState(true);
@@ -2297,6 +2318,13 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
         ) : (<>
           {livePrompt && <PromptCard prompt={livePrompt} answers={promptData.answers} people={promptData.people} me={currentUserId}
             onOpen={(mode) => mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id)} />}
+          {showDnaCard(me) && <DNACatchUpCard me={me} onStart={(patch) => setDnaSeed(patch)} onLater={snoozeDna} />}
+          {dnaSnoozed && !showDnaCard(me) && (
+            <div role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 14px", marginBottom: 12, borderRadius: 14, background: "#F5F1EC", fontSize: 13, color: "#666", animation: "fadeUp 0.25s ease" }}>
+              <span>{(me?.dnaSnoozeCount || 0) >= 2 ? "Got it. Beauty DNA stays in Edit profile." : "We'll ask again next week. It's also in Edit profile."}</span>
+              <button onClick={undoSnooze} style={{ minHeight: 36, padding: "0 8px", border: "none", background: "none", fontSize: 13, fontWeight: 600, color: "#8B6F47", cursor: "pointer" }}>Undo</button>
+            </div>
+          )}
           {survey.due && <SurveyCard survey={survey.due} onOpen={() => setSurveyOpen({ survey: survey.due, preview: false })}
             onLater={() => { try { localStorage.setItem(surveySnoozeKey(survey.due.key), String(Date.now())); } catch {} survey.reload(); }} />}
           {stream.length === 0
@@ -2306,6 +2334,8 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
               : <FeedPostCard key={post.id} post={post} index={i} owned={ownedIds.has(post.product.id)} />)}
         </>)}
       </div>
+      {dnaSeed && me && <DNACatchUpSheet me={me} seed={dnaSeed} onSaved={(patch) => onUserPatch?.(patch)} onDiscover={onDiscover}
+        onClose={() => setDnaSeed(null)} />}
       {surveyOpen && <SurveySheet survey={surveyOpen.survey} userId={currentUserId} preview={surveyOpen.preview}
         onClose={() => setSurveyOpen(null)} onDone={() => { setSurveyOpen(null); survey.reload(); }} />}
       {promptSheet && <PromptSheet data={promptData} promptId={promptSheet} me={currentUserId} ownedIds={ownedIds} onAdd={(p) => onAddProduct?.(p)} onClose={() => setPromptSheet(null)}
@@ -3812,6 +3842,7 @@ function AuthBtn({ label, onClick, loading, secondary, disabled }) {
 }
 
 function SplashScreen({ onSignIn, onSignUp }) {
+  const [policy, setPolicy] = useState(null);
   return (
     <div style={{ flex: 1, display: "flex", flexDirection: "column", background: "#0F0D0B", padding: "0 28px", animation: "fadeUp 0.5s ease forwards" }}>
       <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", paddingTop: 40 }}>
@@ -3841,9 +3872,10 @@ function SplashScreen({ onSignIn, onSignUp }) {
           <AuthBtn label="Sign in" onClick={onSignIn} secondary />
         </div>
         <div style={{ marginTop: 24, fontSize: 11, color: "#443C35", lineHeight: 1.6 }}>
-          By continuing you agree to our <span style={{ color: "#665C52", textDecoration: "underline" }}>Terms</span> and <span style={{ color: "#665C52", textDecoration: "underline" }}>Privacy Policy</span>
+          By continuing you agree to our <PolicyLink to="terms" onOpen={setPolicy} style={{ color: "#8C8278", fontWeight: 400 }}>Terms</PolicyLink> and <PolicyLink to="privacy" onOpen={setPolicy} style={{ color: "#8C8278", fontWeight: 400 }}>Privacy Policy</PolicyLink>
         </div>
       </div>
+      {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
     </div>
   );
 }
@@ -3857,6 +3889,8 @@ function SignUpScreen({ onBack, onSuccess }) {
   const [errors, setErrors]     = useState({});
   const [loading, setLoading]   = useState(false);
   const [handleStatus, setHandleStatus] = useState("idle");   // idle | checking | available | taken
+  const [agreed, setAgreed]     = useState(false);    // 2026-12-15: 18+ and Terms + Privacy
+  const [policy, setPolicy]     = useState(null);
 
   // Live handle check (UX13): username_available() is a DB function anyone can call;
   // it only says yes/no. If it can't be reached we don't block: the post-verify check catches it.
@@ -3886,13 +3920,14 @@ function SignUpScreen({ onBack, onSuccess }) {
       if (!name.trim()) e.name = "Name is required";
       if (!handle.trim()) e.handle = "Handle is required";
       else if (!/^[a-z0-9_]+$/.test(handle)) e.handle = "Lowercase, numbers, underscores only";
+      if (!agreed) e.agree = "Please confirm you're 18+ and agree to continue";
       if (Object.keys(e).length) { setErrors(e); return; }
       setLoading(true);
       if (await checkHandle(handle) === false) { setHandleStatus("taken"); setErrors({ handle: `@${handle} is taken. Try another.` }); setLoading(false); return; }
       try {
         // Handle + inviter travel in the signup metadata; the handle_new_user DB trigger saves
         // them. (A direct profiles update here always failed: no session until the email code.)
-        const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name, display_name: name, username: handle, invited_by: readInvite()?.u || null } } });
+        const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name, display_name: name, username: handle, invited_by: readInvite()?.u || null, terms_version: CURRENT_TERMS } } });
         if (error) { setErrors({ name: error.message.includes("already registered") ? "This email is already registered. Try signing in." : error.message }); setLoading(false); return; }
         setLoading(false);
         onSuccess({ email, name, handle: "@" + handle, id: data.user?.id });
@@ -3950,10 +3985,19 @@ function SignUpScreen({ onBack, onSuccess }) {
           </div>
         </>)}
         <div style={{ marginTop: "auto", paddingBottom: 40 }}>
-          <AuthBtn label={step < 3 ? "Continue →" : "Create my cabinet"} onClick={next} loading={loading} disabled={step === 3 && handleStatus === "taken"} />
+          {step === 3 && (
+            <div style={{ marginBottom: 12 }}>
+              <ConsentCheck checked={agreed} onChange={(b) => { setAgreed(b); setErrors(er => ({ ...er, agree: null })); }}>
+                I'm 18 or older and I agree to the <PolicyLink to="terms" onOpen={setPolicy}>Terms</PolicyLink> and <PolicyLink to="privacy" onOpen={setPolicy}>Privacy Policy</PolicyLink>.
+              </ConsentCheck>
+              {errors.agree && <div role="alert" style={{ fontSize: 12, color: "#C0392B", marginTop: 6, fontFamily: "'DM Mono', monospace" }}>{errors.agree}</div>}
+            </div>
+          )}
+          <AuthBtn label={step < 3 ? "Continue →" : "Create my cabinet"} onClick={next} loading={loading} disabled={step === 3 && (handleStatus === "taken" || !agreed)} />
           {step > 1 && <button onClick={() => { setStep(s => s-1); setErrors({}); }} style={{ width: "100%", padding: "12px", background: "none", border: "none", color: "#AAA", fontSize: 14, marginTop: 8, cursor: "pointer" }}>← Back</button>}
         </div>
       </div>
+      {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
     </div>
   );
 }
@@ -4221,7 +4265,7 @@ function NotifyAskSheet({ user, onClose }) {
 // visible. Reuses the scan flow + add sheet. Cabinet name is set automatically
 // ("Symone's Cabinet", editable in Edit profile). Next: Beauty DNA (step 3) slots in here.
 const ONBOARD_GOAL = 3;
-const ONBOARD_STEPS = ["build", "skin", "hair", "people", "notify"];
+const ONBOARD_STEPS = ["promise", "build", "skin", "hair", "people", "notify"];
 // 2026-12-15: the bar shows PHASES (Account · Cabinet · Beauty DNA · Matches); the caption names the
 // step inside a phase. Account also counts sign-up, which happens before onboarding.
 const STEP_META = { signup: ["Account", "Sign up"], promise: ["Account", "Your data"], build: ["Cabinet", "Your cabinet"], skin: ["Beauty DNA", "Skin"], hair: ["Beauty DNA", "Hair"], people: ["Matches", "Cabinets like yours"], notify: ["Matches", "Notifications"] };
@@ -4283,7 +4327,7 @@ function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, 
 
 function OnboardingScreen({ user, onComplete }) {
   const [confirmLater, setConfirmLater] = useState(false);
-  const [phase, setPhase]       = useState("build");   // build → skin → hair → people → notify
+  const [phase, setPhase]       = useState("promise");   // promise → build → skin → hair → people → notify
   const [dna, setDna]           = useState(() => dnaFromUser(null));
   const [added, setAdded]       = useState([]);        // products added during onboarding
   const [scan, setScan]         = useState(null);      // { mode, file }
@@ -4344,6 +4388,7 @@ function OnboardingScreen({ user, onComplete }) {
   const tile = { height: 56, background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 14, fontSize: 14, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif" };
   const slots = Math.max(ONBOARD_GOAL, added.length);
 
+  if (phase === "promise") return <PromiseStep user={user} onDone={() => setPhase("build")} />;
   if (phase === "skin") return <SkinStep user={user} value={dna} onChange={setDna} onBack={() => setPhase("build")} onDone={() => setPhase("hair")} onSkip={() => setPhase("people")} />;
   if (phase === "hair") return <HairStep user={user} value={dna} onChange={setDna} onBack={() => setPhase("skin")} onDone={() => setPhase("people")} onSkip={() => setPhase("people")} finishing={false} />;
   const afterPeople = () => {
@@ -4360,7 +4405,7 @@ function OnboardingScreen({ user, onComplete }) {
   // A quiet "I'll add later" asks once before letting someone through.
   const laterLink = { border: "none", background: "none", fontSize: 13, color: "#999", fontFamily: "'Jost', sans-serif", padding: "10px 8px 0", cursor: "pointer" };
   return (
-    <OnboardShell step="build"
+    <OnboardShell step="build" onBack={() => setPhase("promise")}
       footer={<>
         <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => setPhase("skin")} disabled={remaining > 0} />
         {remaining > 0 && (confirmLater
@@ -4451,7 +4496,7 @@ const SectionHead = ({ title, hint }) => (
   </div>
 );
 
-// BeautyDNAStep (one screen) was split into SkinStep + HairStep on 2026-12-15 (see BEAUTY DNA: SKIN + HAIR).
+// BeautyDNAStep (one screen) was split into SkinStep + HairStep on 2026-12-15 (see CONSENT, POLICIES + BEAUTY DNA).
 
 // ─── ONBOARDING STEP 4: CABINETS LIKE YOURS (2026-12-11) ─────────────────────
 // cabinets_like_mine() ranks: inviter first (followed automatically, can unfollow), then
@@ -4526,10 +4571,14 @@ function PeopleStep({ user, onBack, onDone, finishing }) {
   );
 }
 
-// ─── BEAUTY DNA: SKIN + HAIR (2026-12-15) ────────────────────────────────────
-// Approved designs (canvas "cabinet. consent screens"): Beauty DNA split into Skin (type, undertone,
-// concerns with consent inline) and Hair (pattern, 1a–4c detail, thickness, goals). Skin concerns
-// count in matching only after consent (record_consent() stamps it; cabinets_like_mine checks it).
+// ─── CONSENT, POLICIES + BEAUTY DNA (2026-12-15) ─────────────────────────────
+// Approved designs (canvas "cabinet. consent screens"): 18+ / Terms checkbox at sign-up,
+// "Your data" onboarding step, Beauty DNA split into Skin (concerns consent inline) and Hair,
+// the next-login agree sheet, the Feed catch-up for missing Beauty DNA, Settings › Privacy & data.
+// Rules: skin concerns are used only after consent (record_consent() stamps it on the server;
+// matching + profiles_public check concerns_consent_at). Bumping CURRENT_TERMS re-shows the agree sheet.
+const CURRENT_TERMS = "1.0-beta";
+const TERMS_EFFECTIVE = "Dec 15, 2026";
 const UNDERTONES = [["Cool", "cool"], ["Neutral", "neutral"], ["Warm", "warm"], ["Olive", "olive"]];
 const UNDERTONE_DOTS = { cool: "#E8C4BE", neutral: "#E0C3A5", warm: "#D6A465", olive: "#B3A571" };
 const HAIR_PATTERNS = [
@@ -4588,6 +4637,134 @@ function ConsentCheck({ checked, onChange, children }) {
       </span>
       <span style={{ fontSize: 13.5, lineHeight: 1.45, color: "#1A1A1A" }}>{children}</span>
     </label>
+  );
+}
+
+const linkBtn = { border: "none", background: "none", padding: 0, font: "inherit", color: "#8B6F47", fontWeight: 600, textDecoration: "underline", cursor: "pointer" };
+// Inside a <label>, a tap on the link must open the policy, not tick the box
+const PolicyLink = ({ to, onOpen, children, style }) => (
+  <button type="button" onClick={(e) => { e.preventDefault(); e.stopPropagation(); onOpen(to); }} style={{ ...linkBtn, ...style }}>{children}</button>
+);
+
+function Segmented({ options, value, onChange, label }) {
+  const i = Math.max(0, options.findIndex(o => o[0] === value)), w = 100 / options.length;
+  return (
+    <div role="radiogroup" aria-label={label} style={{ position: "relative", display: "flex", padding: 4, background: "#F0EDE8", borderRadius: 22 }}>
+      <span aria-hidden="true" style={{ position: "absolute", top: 4, bottom: 4, left: `calc(${i * w}% + ${i === 0 ? 4 : 0}px)`, width: `calc(${w}% - 4px)`, background: "#FFF", borderRadius: 18, boxShadow: "0 1px 3px rgba(26,20,15,0.12)", transition: "left 0.3s cubic-bezier(.34,1.56,.64,1)" }} />
+      {options.map(([v, l]) => <button key={v} role="radio" aria-checked={v === value} onClick={() => onChange(v)} style={{ flex: 1, position: "relative", height: 40, border: "none", background: "transparent", fontSize: 14, fontWeight: 600, color: v === value ? "#1A1A1A" : "#767676", fontFamily: "'Jost', sans-serif", cursor: "pointer", transition: "color 0.2s" }}>{l}</button>)}
+    </div>
+  );
+}
+
+function Switch({ on, onChange, labelledBy, disabled = false }) {
+  return (
+    <button role="switch" aria-checked={on} aria-labelledby={labelledBy} disabled={disabled} onClick={() => onChange(!on)} style={{ width: 50, height: 30, flexShrink: 0, borderRadius: 15, border: "none", padding: 0, background: on ? "#4A7C59" : "#D8D2CA", position: "relative", cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.45 : 1, transition: "background 0.25s" }}>
+      <span style={{ position: "absolute", top: 3, left: on ? 23 : 3, width: 24, height: 24, borderRadius: 12, background: "#FFF", boxShadow: "0 1px 3px rgba(0,0,0,0.25)", transition: "left 0.25s cubic-bezier(.34,1.56,.64,1)" }} />
+    </button>
+  );
+}
+
+// ── Policies: the short versions in-app; the full text lives at /privacy and /terms ──
+const POLICY = {
+  privacy: {
+    title: "Privacy Policy", url: "/privacy",
+    summary: "You control your cabinet. We never sell your personal info for money. Brands only see anonymous trends, and your activity helps our AI unless you turn that off.",
+    sections: [
+      ["What we collect", "Your account details, the products in your cabinet, notes, rebuy signals, prompt answers, Beauty DNA, who you follow, and how you use the app."],
+      ["How we use it", "To run cabinet., match you with cabinets like yours, spot beauty trends, and build and improve our features, including AI. You can turn off AI use in Settings › Privacy & data."],
+      ["Who we share it with", "Other members, per your settings. Service providers that run the app. Retailers when you tap a shop link. A brand only when you ask (a sample, a giveaway). Brands and partners otherwise only get aggregated, de-identified trends."],
+      ["Sensitive info", "Skin concerns are optional, private, and used only for matching after you agree. We never sell or license them. We don't collect face scans."],
+      ["Your choices", "Go public or followers-only, hide items, turn off AI use and ads measurement, ask for your data, or delete your account anytime."],
+      ["Keeping and deleting", "We keep your info while your account is active and delete or de-identify it within 30 days after you delete your account."],
+      ["Changes", "We'll tell you before material changes, and ask first if we want to use data you already shared in a new way."],
+    ],
+  },
+  terms: {
+    title: "Terms of Service", url: "/terms",
+    summary: "Be real, be kind, and only post what's yours. You own your content; you let cabinet. use it to run and improve the app, including analytics and AI.",
+    sections: [
+      ["Your account", "You must be 18+. Keep your login safe. One person per account."],
+      ["Your content", "You own what you post. You give cabinet. a license to host, show, and use it to run and improve the service, including analytics and AI."],
+      ["Data and insights", "We create anonymous, aggregated insights like the Cabinet Index. We own those and may share or license them. They never identify you."],
+      ["Rules of the road", "Be real. No fake reviews, undisclosed gifting or paid posts, harassment, or scraping."],
+      ["Not medical advice", "cabinet. shares personal experiences. Patch test, and talk to a professional about skin conditions or reactions."],
+      ["Shopping links", "Some links are affiliate links, and cabinet. may earn a commission. Purchases happen under the retailer's terms."],
+      ["Disputes", "Illinois law applies, in the courts of Cook County, Illinois."],
+    ],
+  },
+};
+function PolicySheet({ tab: initial = "privacy", onClose }) {
+  const [tab, setTab] = useState(initial);
+  const [open, setOpen] = useState(0);
+  const p = POLICY[tab];
+  return (
+    <BottomSheet onClose={onClose} padding="2px 20px 32px">
+      <h2 style={{ margin: "0 0 14px", fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1, color: "#1A1A1A" }}>The fine print<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h2>
+      <Segmented label="Policy" options={[["privacy", "Privacy Policy"], ["terms", "Terms"]]} value={tab} onChange={(t) => { setTab(t); setOpen(0); }} />
+      <div style={{ margin: "16px 0 12px", fontSize: 12, color: "#767676" }}>Version {CURRENT_TERMS} · Effective {TERMS_EFFECTIVE}</div>
+      <div style={{ padding: 16, borderRadius: 16, background: "#F5F1EC", marginBottom: 16, animation: "fadeUp 0.25s ease" }} key={tab}>
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>THE SHORT VERSION</div>
+        <div style={{ fontSize: 14, lineHeight: 1.55, color: "#1A1A1A" }}>{p.summary}</div>
+      </div>
+      <div style={{ borderTop: "1px solid #EDE9E3" }}>
+        {p.sections.map(([title, body], i) => (
+          <div key={tab + i} style={{ borderBottom: "1px solid #EDE9E3" }}>
+            <button aria-expanded={open === i} onClick={() => setOpen(open === i ? -1 : i)} style={{ width: "100%", minHeight: 52, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: 0, border: "none", background: "none", fontSize: 15, fontWeight: 500, color: "#1A1A1A", textAlign: "left", fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>
+              {title}<span aria-hidden="true" style={{ color: "#767676", transition: "transform 0.25s", transform: open === i ? "rotate(180deg)" : "none" }}>⌄</span>
+            </button>
+            {open === i && <p style={{ margin: "0 0 14px", fontSize: 14, lineHeight: 1.55, color: "#555", animation: "fadeUp 0.2s ease" }}>{body}</p>}
+          </div>
+        ))}
+      </div>
+      <a href={p.url} target="_blank" rel="noopener noreferrer" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: 48, marginTop: 14, fontSize: 14, fontWeight: 600, color: "#8B6F47" }}>Read the full {p.title} ↗</a>
+      <div style={{ textAlign: "center", fontSize: 12, color: "#767676" }}>Questions? privacy@my-cabinet.app</div>
+    </BottomSheet>
+  );
+}
+
+// ── Onboarding: "Your data" (Account · 2 of 2) ──
+function PromiseStep({ user, onDone, onBack }) {
+  const [ai, setAi] = useState(!user?.aiOptOut);
+  const [busy, setBusy] = useState(false);
+  const [policy, setPolicy] = useState(null);
+  const go = async () => {
+    setBusy(true);
+    const { error } = await supabase.from("profiles").update({ ai_training_opt_out: !ai }).eq("id", user?.id);
+    setBusy(false);
+    if (error) console.warn("[ai pref]", error.message);   // never block onboarding on a preference
+    onDone({ aiOptOut: !ai });
+  };
+  const icon = (d) => (
+    <span aria-hidden="true" style={{ width: 40, height: 40, flexShrink: 0, borderRadius: 12, background: "#F5F1EC", display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#8B6F47" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">{d}</svg>
+    </span>
+  );
+  const card = { display: "flex", gap: 14, padding: 14, background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 16 };
+  const h = { margin: "0 0 2px", fontSize: 15, fontWeight: 600, color: "#1A1A1A" };
+  const b = { margin: 0, fontSize: 13.5, lineHeight: 1.45, color: "#666" };
+  return (
+    <OnboardShell step="promise" onBack={onBack} busy={busy}
+      footer={<>
+        <div style={{ textAlign: "center", fontSize: 13, color: "#767676", marginBottom: 10 }}>Change this anytime in Settings · <PolicyLink to="privacy" onOpen={setPolicy}>Privacy Policy</PolicyLink></div>
+        <AuthBtn label="Sounds good" onClick={go} loading={busy} />
+      </>}>
+      <div>
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>THE CABINET PROMISE</div>
+        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>What happens to your cabinet</h1>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <div style={card}>{icon(<><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M4 12h16M12 3v18" /></>)}<div><p style={h}>Yours to control</p><p style={b}>Public or followers-only. Edit or delete anything, anytime.</p></div></div>
+        <div style={card}>{icon(<><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" /><path d="M9 12l2 2 4-4" /></>)}<div><p style={h}>Never sold</p><p style={b}>We don't sell your personal info. Brands only see anonymous trends.</p></div></div>
+        <div style={{ ...card, flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", gap: 14 }}>{icon(<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1" />)}<div><p style={h}>Makes cabinet. smarter</p><p style={b}>Your activity helps us match you with cabinets like yours and improve our AI.</p></div></div>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 12, borderTop: "1px solid #F0EBE4" }}>
+            <span id="promise-ai" style={{ fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>Use my activity to improve cabinet. AI</span>
+            <Switch on={ai} onChange={setAi} labelledBy="promise-ai" />
+          </div>
+        </div>
+      </div>
+      {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
+    </OnboardShell>
   );
 }
 
@@ -4704,6 +4881,215 @@ function HairStep({ user, value, onChange, onBack, onDone, onSkip, finishing }) 
       {dnaTitle("Your hair", "So we can find your hair twins.")}
       <HairFields v={value} set={set} />
     </OnboardShell>
+  );
+}
+
+// ── Next login: agree to v1 (can't be dismissed without agreeing) ──
+function AgreeSheet({ user, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const [policy, setPolicy] = useState(null);
+  const oldConcerns = (user?.skinConcerns || []).length > 0 && !user?.concernsConsentAt;
+  const [keep, setKeep] = useState(false);
+  const first = (user?.name || "").includes("@") ? "" : (user?.name || "").trim().split(" ")[0];
+  const agree = async () => {
+    setBusy(true);
+    const { error } = await supabase.rpc("record_consent", { p_terms_version: CURRENT_TERMS, p_concerns: oldConcerns ? keep : null });
+    setBusy(false);
+    if (error) { console.warn("[agree]", error.message); toastError("Couldn't save — try again"); return; }
+    const now = new Date().toISOString();
+    toast(first ? `You're all set, ${first}. Welcome back.` : "You're all set. Welcome back.");
+    onDone({ termsVersion: CURRENT_TERMS, termsAgreedAt: now, ...(oldConcerns ? (keep ? { concernsConsentAt: now } : { concernsConsentAt: null, concernsPublic: false }) : {}) });
+  };
+  const row = (bold, rest) => (
+    <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+      <span aria-hidden="true" style={{ width: 24, height: 24, flexShrink: 0, borderRadius: 12, background: "#F5F1EC", display: "flex", alignItems: "center", justifyContent: "center" }}><CheckMark size={12} color="#8B6F47" /></span>
+      <span style={{ fontSize: 14, lineHeight: 1.45, color: "#1A1A1A" }}><b style={{ fontWeight: 600 }}>{bold}</b> {rest}</span>
+    </div>
+  );
+  const ghost = { flex: 1, minHeight: 44, borderRadius: 22, border: "1.5px solid #E5E0D8", background: "#FFF", fontSize: 14, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", cursor: "pointer" };
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-labelledby="agree-title" style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 9990, background: "rgba(26,20,15,0.55)", backdropFilter: "blur(6px)", display: "flex", alignItems: "flex-end" }}>
+      <div style={{ width: "100%", maxWidth: 480, margin: "0 auto", background: "#FDFAF7", borderRadius: "24px 24px 0 0", maxHeight: "calc(var(--vvh, 100dvh) - 24px)", overflowY: "auto", padding: "12px 22px calc(18px + env(safe-area-inset-bottom))", animation: "slideUp 0.45s cubic-bezier(.22,1,.36,1)" }}>
+        <div aria-hidden="true" style={{ width: 36, height: 4, borderRadius: 2, background: "#E5E0D8", margin: "0 auto 20px" }} />
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>WELCOME BACK{first ? `, ${first.toUpperCase()}` : ""}</div>
+        <h2 id="agree-title" style={{ margin: "0 0 8px", fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.05, color: "#1A1A1A" }}>We made it official<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h2>
+        <p style={{ margin: "0 0 16px", fontSize: 14.5, lineHeight: 1.5, color: "#666" }}>cabinet. now has Terms of Service and a Privacy Policy. Here's the short version:</p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 16 }}>
+          {row("You own your cabinet.", "Edit or delete anything, anytime.")}
+          {row("We never sell your personal info.", "Brands only see anonymous trends.")}
+          {row("Your activity makes cabinet. smarter,", "including our AI. Turn that off in Settings.")}
+        </div>
+        {oldConcerns && (
+          <div style={{ marginBottom: 16 }}>
+            <ConsentCheck checked={keep} onChange={setKeep}>Keep using my skin concerns ({user.skinConcerns.join(", ")}) to personalize my matches. Unchecked, they stay saved but unused.</ConsentCheck>
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+          <button onClick={() => setPolicy("terms")} style={ghost}>Read Terms</button>
+          <button onClick={() => setPolicy("privacy")} style={ghost}>Read Privacy Policy</button>
+        </div>
+        <AuthBtn label="Agree and continue" onClick={agree} loading={busy} />
+        <p style={{ margin: "10px 0 0", textAlign: "center", fontSize: 12, lineHeight: 1.5, color: "#767676" }}>By tapping, you confirm you're 18+ and agree to the Terms and Privacy Policy. Questions? hello@my-cabinet.app</p>
+      </div>
+      {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
+    </div>
+  , document.body);
+}
+
+// ── In-app: members missing Beauty DNA ──
+// Feed card asks the first missing question (hair pattern, then undertone, then skin type);
+// one tap opens the sheet with only the missing sections. Later = snooze 7 days; after 2 it
+// stops showing in Feed (Beauty DNA stays editable in Edit profile).
+const showDnaCard = (me) => !!me?.extrasLoaded && me.termsVersion === CURRENT_TERMS && (dnaGaps(me).skin || dnaGaps(me).hair)
+  && (me.dnaSnoozeCount || 0) < 2 && (!me.dnaSnoozedUntil || new Date(me.dnaSnoozedUntil) < new Date());
+
+function DNACatchUpCard({ me, onStart, onLater }) {
+  const gaps = dnaGaps(me);
+  const ask = gaps.hair ? "hair" : !realTone(me?.undertone) ? "undertone" : "skin";
+  const copy = {
+    hair:      ["NEW IN BEAUTY DNA", "What's your hair pattern?", "Tap one to find your hair twins. About 20 seconds."],
+    undertone: ["FINISH YOUR BEAUTY DNA", "What's your undertone?", "Tap one to sharpen your matches. About 20 seconds."],
+    skin:      ["FINISH YOUR BEAUTY DNA", "What's your skin type?", "Tap one to sharpen your matches. About 20 seconds."],
+  }[ask];
+  const tiles = ask === "hair" ? HAIR_PATTERNS.map(p => ({ key: p.label, label: p.label, svg: p.path, patch: { hairType: p.label } }))
+    : ask === "undertone" ? UNDERTONES.map(([l, val]) => ({ key: val, label: l, dot: UNDERTONE_DOTS[val], patch: { undertone: val } }))
+    : SKIN_TYPES.map(s => ({ key: s, label: s, patch: { skinType: s } }));
+  const tile = { minHeight: 72, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6, borderRadius: 14, border: "none", background: "#F5F1EC", color: "#1A1A1A", fontSize: 12.5, fontWeight: 500, fontFamily: "'Jost', sans-serif", cursor: "pointer", transition: "transform 0.2s" };
+  return (
+    <section aria-labelledby="dna-card-title" style={{ background: "#FFF", border: "1.5px solid #E8D5BC", borderRadius: 20, padding: 16, marginBottom: 12, boxShadow: "0 6px 24px rgba(139,111,71,0.10)", animation: "fadeUp 0.45s cubic-bezier(.22,1,.36,1)" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+        <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>{copy[0]}</span>
+        <button onClick={onLater} style={{ minHeight: 36, padding: "0 6px", border: "none", background: "none", fontSize: 13, fontWeight: 500, color: "#767676", fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>Later</button>
+      </div>
+      <h2 id="dna-card-title" style={{ margin: "0 0 4px", fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>{copy[1]}</h2>
+      <p style={{ margin: "0 0 12px", fontSize: 13.5, lineHeight: 1.45, color: "#666" }}>{copy[2]}</p>
+      <div style={{ display: "grid", gridTemplateColumns: `repeat(${tiles.length === 4 ? 4 : 3}, minmax(0, 1fr))`, gap: 8 }}>
+        {tiles.map(t => (
+          <button key={t.key} onClick={() => onStart(t.patch)} style={tile} onPointerDown={e => e.currentTarget.style.transform = "scale(0.96)"} onPointerUp={e => e.currentTarget.style.transform = ""} onPointerLeave={e => e.currentTarget.style.transform = ""}>
+            {t.svg && <svg width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="#8B6F47" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d={t.svg} /></svg>}
+            {t.dot && <span aria-hidden="true" style={{ width: 22, height: 22, borderRadius: 11, background: t.dot, border: "2px solid #FFF", boxShadow: "0 0 0 1px #E5E0D8" }} />}
+            {t.label}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function DNACatchUpSheet({ me, seed, onClose, onSaved, onDiscover }) {
+  const [sections] = useState(() => { const g = dnaGaps(me); return [g.skin && "skin", g.hair && "hair"].filter(Boolean); });
+  const [v, setV] = useState(() => ({ ...dnaFromUser(me), ...seed }));
+  const [i, setI] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [done, setDone] = useState(false);
+  const set = (patch) => setV(prev => ({ ...prev, ...patch }));
+  const sec = sections[i], last = i === sections.length - 1, n = sections.length;
+  const blocked = sec === "skin" && v.concerns.length > 0 && !v.consent;
+  const next = async () => {
+    setSaving(true);
+    const r = sec === "skin" ? await saveSkinDNA(me.id, v) : await saveHairDNA(me.id, v);
+    setSaving(false);
+    if (!r) { toastError("Couldn't save — try again"); return; }
+    onSaved(r);
+    if (last) setDone(true); else setI(i + 1);
+  };
+  const chips = [realSkin(v.skinType) && `${v.skinType} skin`, realTone(v.undertone) && `${UNDERTONES.find(u => u[1] === v.undertone)?.[0]} undertone`, v.hairType && [v.hairType, (v.hairSubtype || "").toUpperCase()].filter(Boolean).join(" ")].filter(Boolean);
+  const footer = done
+    ? <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <AuthBtn label="See cabinets like yours" onClick={() => { onClose(true); onDiscover?.(); }} />
+        <button onClick={() => onClose(true)} style={{ minHeight: 44, border: "none", background: "none", color: "#767676", fontSize: 14, fontFamily: "'Jost', sans-serif" }}>Back to Feed</button>
+      </div>
+    : <AuthBtn label={blocked ? "Check the box to save concerns" : last ? "Save to my Beauty DNA" : "Next"} onClick={next} loading={saving} disabled={blocked} />;
+  return (
+    <BottomSheet onClose={() => onClose(done)} keepFooter padding="0 20px 20px" footer={footer}>
+      {done ? (
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", padding: "20px 0 8px" }}>
+          <div style={{ position: "relative", width: 96, height: 96, marginBottom: 24 }}>
+            <span aria-hidden="true" style={{ position: "absolute", inset: 0, borderRadius: "50%", border: "2px solid #C8B8A2", animation: "dnaRing 1.4s cubic-bezier(.22,1,.36,1) .2s both" }} />
+            <span aria-hidden="true" style={{ position: "absolute", inset: 0, borderRadius: "50%", border: "2px solid #E8D5BC", animation: "dnaRing 1.4s cubic-bezier(.22,1,.36,1) .45s both" }} />
+            <span style={{ position: "absolute", inset: 0, borderRadius: "50%", background: "#1A140F", display: "flex", alignItems: "center", justifyContent: "center", animation: "popIn 0.5s cubic-bezier(.34,1.56,.64,1) both" }}><CheckMark size={40} /></span>
+          </div>
+          <h2 style={{ margin: "0 0 8px", fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.05, color: "#1A1A1A", animation: "fadeUp 0.45s ease .2s both" }}>Matches sharpened<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h2>
+          <p style={{ margin: "0 0 18px", maxWidth: 300, fontSize: 14.5, lineHeight: 1.5, color: "#666", animation: "fadeUp 0.45s ease .3s both" }}>Your Beauty DNA is complete. We'll use it to find cabinets like yours.</p>
+          <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8, animation: "fadeUp 0.45s ease .4s both" }}>
+            {chips.map(c => <span key={c} style={{ minHeight: 30, padding: "0 12px", borderRadius: 15, background: "#FFF", border: "1.5px solid #E5E0D8", display: "inline-flex", alignItems: "center", fontSize: 13, fontWeight: 500, color: "#1A1A1A" }}>{c}</span>)}
+          </div>
+        </div>
+      ) : (
+        <div key={sec} style={{ display: "flex", flexDirection: "column", gap: 16, animation: "fadeUp 0.3s ease" }}>
+          <div>
+            <div role="progressbar" aria-label={`Beauty DNA, step ${i + 1} of ${n}`} aria-valuenow={i + 1} aria-valuemin={1} aria-valuemax={n} style={{ display: "flex", gap: 4 }}>
+              {sections.map((s, k) => <span key={s} style={{ flex: 1, height: 4, borderRadius: 2, background: k <= i ? "#1A140F" : "#E5E0D8", transition: "background 0.3s" }} />)}
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginTop: 8, fontSize: 12, fontWeight: 600, color: "#767676" }}>
+              <span>Beauty DNA · <span style={{ color: "#8B6F47" }}>{sec === "skin" ? "Skin" : "Hair"}</span></span><span>{i + 1} of {n}</span>
+            </div>
+          </div>
+          {sec === "skin"
+            ? <>{dnaTitle("Your skin", "What you've already told us is filled in.")}<SkinFields v={v} set={set} /></>
+            : <>{dnaTitle("Your hair", n > 1 ? "The last piece of your Beauty DNA." : "The last piece of your Beauty DNA. Your skin answers are saved.")}<HairFields v={v} set={set} /></>}
+        </div>
+      )}
+    </BottomSheet>
+  );
+}
+
+// ── Settings › Privacy & data ──
+function PrivacySettingsSheet({ user, onClose, onUpdate }) {
+  const [policy, setPolicy] = useState(null);
+  const hasConcerns = (user?.skinConcerns || []).length > 0;
+  const consented = !!user?.concernsConsentAt;
+  // Optimistic: update the screen, write, roll back + say so on failure
+  const write = async (userPatch, prev, run, msg) => {
+    onUpdate(userPatch);
+    const { error } = await run();
+    if (error) { console.warn("[privacy settings]", error.message); onUpdate(prev); toastError("Couldn't save — try again"); return; }
+    if (msg) toast(msg);
+  };
+  const upd = (patch) => () => supabase.from("profiles").update(patch).eq("id", user.id);
+  const consent = (on) => () => supabase.rpc("record_consent", { p_terms_version: null, p_concerns: on });
+  const vis = user?.cabinetVisibility === "public" ? "public" : "followers_only";
+  const rows = [
+    { id: "ai",   label: "Improve cabinet. AI", hint: "Use my activity to train our models", on: !user?.aiOptOut,
+      set: (on) => write({ aiOptOut: !on }, { aiOptOut: !!user?.aiOptOut }, upd({ ai_training_opt_out: !on }), on ? "AI use turned on" : "AI use turned off") },
+    { id: "ads",  label: "Ads and measurement", hint: "Pixels and matched audiences, e.g. Meta", on: !user?.adsOptOut,
+      set: (on) => write({ adsOptOut: !on }, { adsOptOut: !!user?.adsOptOut }, upd({ ads_opt_out: !on }), on ? "Ads measurement on" : "Ads measurement off") },
+    { id: "skin", label: "Skin concerns for matching", hint: hasConcerns ? "Private. Never sold or shared" : "Add concerns in Edit profile", on: consented && hasConcerns, disabled: !hasConcerns,
+      set: (on) => write(on ? { concernsConsentAt: new Date().toISOString() } : { concernsConsentAt: null, concernsPublic: false }, { concernsConsentAt: user?.concernsConsentAt || null, concernsPublic: !!user?.concernsPublic }, consent(on), on ? "Skin concerns used for matching" : "Skin concerns no longer used") },
+    { id: "show", label: "Show skin concerns on profile", hint: consented ? "Off by default" : "Turn on matching first", on: !!user?.concernsPublic && consented, disabled: !consented || !hasConcerns,
+      set: (on) => write({ concernsPublic: on }, { concernsPublic: !!user?.concernsPublic }, upd({ concerns_public: on }), on ? "Concerns shown on your profile" : "Concerns hidden from your profile") },
+  ];
+  const head = { margin: "20px 0 8px", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676" };
+  const linkRow = { width: "100%", minHeight: 50, display: "flex", alignItems: "center", justifyContent: "space-between", border: "none", background: "none", padding: 0, fontSize: 14.5, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", textDecoration: "none", cursor: "pointer" };
+  const agreed = user?.termsAgreedAt ? new Date(user.termsAgreedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : null;
+  return (
+    <BottomSheet onClose={onClose} padding="0 20px 32px">
+      <h2 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1, color: "#1A1A1A" }}>Privacy &amp; data</h2>
+      <div style={{ ...head, marginTop: 18 }}>WHO SEES YOUR CABINET</div>
+      <Segmented label="Cabinet visibility" options={[["public", "Everyone"], ["followers_only", "Followers only"]]} value={vis}
+        onChange={(val) => val !== vis && write({ cabinetVisibility: val }, { cabinetVisibility: user?.cabinetVisibility || "public" }, upd({ cabinet_visibility: val }), val === "public" ? "Your cabinet is public" : "Only followers see your cabinet")} />
+      <div style={head}>HOW WE USE YOUR DATA</div>
+      <div style={{ background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: "0 14px" }}>
+        {rows.map((r, k) => (
+          <div key={r.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, minHeight: 60, borderBottom: k < rows.length - 1 ? "1px solid #F0EBE4" : "none" }}>
+            <span style={{ display: "flex", flexDirection: "column", gap: 2, opacity: r.disabled ? 0.6 : 1 }}>
+              <span id={"ps-" + r.id} style={{ fontSize: 14.5, fontWeight: 500, color: "#1A1A1A" }}>{r.label}</span>
+              <span style={{ fontSize: 12, color: "#767676" }}>{r.hint}</span>
+            </span>
+            <Switch on={r.on} onChange={r.set} labelledBy={"ps-" + r.id} disabled={r.disabled} />
+          </div>
+        ))}
+      </div>
+      <div style={head}>YOUR DATA</div>
+      <div style={{ background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: "0 14px" }}>
+        <a href="mailto:privacy@my-cabinet.app?subject=Copy%20of%20my%20cabinet.%20data" style={{ ...linkRow, borderBottom: "1px solid #F0EBE4" }}>Download my data<span aria-hidden="true" style={{ color: "#A8A097" }}>›</span></a>
+        <button onClick={() => setPolicy("privacy")} style={{ ...linkRow, borderBottom: "1px solid #F0EBE4" }}>Privacy Policy<span aria-hidden="true" style={{ color: "#A8A097" }}>›</span></button>
+        <button onClick={() => setPolicy("terms")} style={linkRow}>Terms of Service<span aria-hidden="true" style={{ color: "#A8A097" }}>›</span></button>
+      </div>
+      {agreed && <p style={{ margin: "10px 4px 0", fontSize: 12, color: "#767676" }}>You agreed to version {user.termsVersion} on {agreed}.</p>}
+      <a href="mailto:privacy@my-cabinet.app?subject=Delete%20my%20cabinet.%20account" style={{ marginTop: 20, minHeight: 48, borderRadius: 24, border: "1.5px solid #F2C9C4", background: "#FFF", color: "#B3261E", fontSize: 14.5, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", textDecoration: "none" }}>Delete my account</a>
+      {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
+    </BottomSheet>
   );
 }
 
@@ -4907,14 +5293,18 @@ export default function App() {
     }
   }, [authedUser?.id]);
 
-  // Beauty DNA + consent fields (2026-12-15), read once after sign-in, in one place
+  // Consent + Beauty DNA fields (2026-12-15), read once after sign-in. If the columns aren't there yet
+  // (migration not applied), nothing new shows and the app works as before.
   useEffect(() => {
     if (!authedUser?.id) return;
     supabase.from("profiles").select(PROFILE_EXTRAS).eq("id", authedUser.id).maybeSingle().then(({ data, error }) => {
-      if (error || !data) { console.warn("[profile extras]", error?.message || "no row"); return; }
+      if (error || !data) { console.warn("[profile extras]", error?.message || "no row"); setAuthedUser(u => u && ({ ...u, extrasFailed: true })); return; }
       setAuthedUser(u => u && ({ ...u, ...extrasToUser(data) }));
     });
   }, [authedUser?.id]);
+  const patchUser = (patch) => setAuthedUser(u => u && ({ ...u, ...patch }));
+  const needsAgree = !!authedUser?.extrasLoaded && authedUser.termsVersion !== CURRENT_TERMS;
+  const termsSettled = !!authedUser?.extrasFailed || (!!authedUser?.extrasLoaded && !needsAgree);
 
   // Activity: load on sign-in, refresh every 60s and whenever the app comes back to the foreground
   useEffect(() => {
@@ -5264,7 +5654,8 @@ export default function App() {
   if (!authedUser) return shell(<AuthGate onAuthenticated={handleAuthenticated} />);
 
   return shell(<>
-    {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)} />}
+    {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)}
+      me={authedUser} onUserPatch={patchUser} onDiscover={() => { if (profileView) closeProfile(); setActiveTab("discover"); }} />}
     {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
     {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {profileView && (
@@ -5273,7 +5664,8 @@ export default function App() {
         ownedIds={ownedIndex(myProducts)}
         onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
     )}
-    {showNotifyAsk && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {} setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
+    {needsAgree && <AgreeSheet user={authedUser} onDone={patchUser} />}
+    {showNotifyAsk && termsSettled && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {} setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={ownedIndex(myProducts)} />}
     <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);
