@@ -9,7 +9,7 @@
 
 import crypto from "crypto";
 
-import { logUsage } from "./_usage.js";
+import { logUsage, chicagoDayStart } from "./_usage.js";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
@@ -18,7 +18,7 @@ const MODEL = process.env.LENS_MODEL || "claude-sonnet-5-5";
 const CLOUD = process.env.CLOUDINARY_CLOUD_NAME || "dp2r3kmwk";
 const CLD_KEY = process.env.CLOUDINARY_API_KEY;
 const CLD_SECRET = process.env.CLOUDINARY_API_SECRET;
-const DAILY_LIMIT = 15;
+const DAILY_LIMIT = 50;   // was 15
 const MAX_IMAGE_CHARS = 6_000_000;
 const ALLOWED_ORIGINS = ["https://cabinetappbeta.vercel.app", "https://my-cabinet.app", "https://www.my-cabinet.app"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -93,9 +93,9 @@ export default async function handler(req, res) {
   const brandHint = clean(hint.brand, 80), typeHint = clean(hint.type, 40);
 
   try {
-    const since = new Date(Date.now() - 86400000).toISOString();
+    const since = chicagoDayStart();
     const c = await sb(`/rest/v1/scan_log?user_id=eq.${userId}&mode=eq.lens&created_at=gte.${since}&select=id`, { headers: { Prefer: "count=exact", Range: "0-0" } });
-    if (Number((c.headers.get("content-range") || "").split("/")[1] || 0) >= DAILY_LIMIT) return res.status(429).json({ error: "You've hit today's photo lookups — add this one yourself" });
+    if (Number((c.headers.get("content-range") || "").split("/")[1] || 0) >= DAILY_LIMIT) return res.status(429).json({ error: "You've hit today's photo lookups (they reset at midnight) — add this one yourself" });
   } catch { /* don't block on a count failure */ }
 
   // 1. Temporary upload → Google Lens → delete

@@ -228,6 +228,9 @@ function toast(message, opts = {}) {
   toastListeners.forEach(fn => fn(t));
 }
 const toastError = (msg = "Couldn't save — try again") => toast(msg, { error: true });
+// submit_product errors: say when it's the daily limit instead of a generic failure
+const addErrorMsg = (e, fallback = "Couldn't add that one — try again") =>
+  /limit/i.test(e?.message || "") ? "You've added a lot today 🫶 New products open again at midnight" : fallback;
 
 function ToastHost() {
   const [t, setT] = useState(null);
@@ -442,7 +445,15 @@ function ProductThumb({ product, width = "100%", height = "100%", radius = 0, fo
 // ─── COMPACT PRODUCT CARD ────────────────────────────────────────────────────
 // Shades (beta): saved on the cabinet item, not the catalog. 6 quick colors; the name is what matters.
 const SHADE_DOTS = ["#F1D3C0", "#D9A47E", "#8A5A3C", "#E8A0A8", "#B5475B", "#7A2E3E"];
-const SHADE_CATS = ["makeup", "haircare"];
+// Shades: all makeup, but only hair COLOR products in haircare (a mousse or shampoo has no shade)
+const HAIR_COLOR = /\b(dye|hair colou?r|root (touch|cover)|toner|colou?ring|henna|bleach|lightener|tint|semi-permanent|demi-permanent|colou?r[- ]depositing|hair gloss|gloss\+)\b/i;
+const HAIR_CARE_FOR_COLOR = /\bcolou?r[- ]?(safe|protect|care|treated)|for colou?r/i;   // shampoo FOR colored hair has no shade
+const needsShade = (p) => {
+  const cat = p?.category;
+  if (cat === "makeup") return true;
+  const text = `${p?.name || ""} ${p?.product || ""} ${p?.type || ""}`;
+  return cat === "haircare" && HAIR_COLOR.test(text) && !HAIR_CARE_FOR_COLOR.test(text);
+};
 function ShadeDot({ hex, size = 10, ring = false }) {
   if (!hex) return null;
   return <span aria-hidden="true" style={{ width: size, height: size, borderRadius: "50%", background: hex, flexShrink: 0, display: "inline-block", boxShadow: ring ? "0 0 0 2px #FFF, 0 0 0 3px #E5E0D8" : "none" }} />;
@@ -644,7 +655,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             {ownerId && <div style={{ marginTop: 12 }}><SocialBar ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} productName={product.name} /></div>}
           </div>
 
-          {isOwn && onSaveShade && (shade || SHADE_CATS.includes(product.category)) && (
+          {isOwn && onSaveShade && (shade || needsShade(product)) && (
             <div style={{ border: "1.5px solid #EDE9E3", borderRadius: 14, padding: "12px 14px", background: "#FFF", marginBottom: 14 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", color: "#8B6F47" }}>YOUR SHADE</span>
@@ -860,7 +871,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
   const [shadeText, setShadeText] = useState("");
   const handleAdd = (product) => {
     if (ownedIds.has(product.id)) {
-      if (SHADE_CATS.includes(product.category) && !product.shade) { setShadeFor(product.id); setShadeText(""); return; }   // another shade of it
+      if (needsShade(product) && !product.shade) { setShadeFor(product.id); setShadeText(""); return; }   // another shade of it
       if (!ownedIds.hasShade || ownedIds.hasShade(product.id, product.shade)) { toast("Already in your cabinet ✓"); return; }
     }
     onAdd(product); onClose();
@@ -883,7 +894,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
         <span style={{ display: "block", fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace" }}>{product.brand}</span>
         <span style={{ display: "block", fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>{product.name}</span>
       </span>
-      {ownedIds.has(product.id) && <span style={{ fontSize: 10, color: "#4A7C59", fontFamily: "'DM Mono', monospace", flexShrink: 0, textAlign: "right" }}>✓ In cabinet{SHADE_CATS.includes(product.category) ? <><br />+ another shade</> : null}</span>}
+      {ownedIds.has(product.id) && <span style={{ fontSize: 10, color: "#4A7C59", fontFamily: "'DM Mono', monospace", flexShrink: 0, textAlign: "right" }}>✓ In cabinet{needsShade(product) ? <><br />+ another shade</> : null}</span>}
     </button>
   );
   const shadeBox = (product) => shadeFor === product.id ? (
@@ -982,7 +993,7 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
   const create = async () => {
     setBusy(true);
     const { data, error } = await supabase.rpc("submit_product", { p_brand: brand, p_name: name, p_category: cat });
-    if (error) { setBusy(false); toastError(error.message.includes("limit") ? "Daily limit reached — try tomorrow" : "Couldn't add — try again"); return; }
+    if (error) { setBusy(false); toastError(addErrorMsg(error, "Couldn't add — try again")); return; }
     const p = await loadProduct(data?.[0]?.product_id);
     setBusy(false);
     if (p) {
@@ -1138,7 +1149,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
   const addNew = async (row) => {
     update(row.key, { busy: true });
     const { data, error } = await supabase.rpc("submit_product", { p_brand: row.brand || "Unknown", p_name: row.product, p_category: CATEGORIES.some(c => c.id === row.category) ? row.category : "other" });
-    if (error) { update(row.key, { busy: false }); toastError("Couldn't add that one"); return; }
+    if (error) { update(row.key, { busy: false }); toastError(addErrorMsg(error)); return; }
     const { data: p } = await supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").eq("id", data?.[0]?.product_id).maybeSingle();
     if (!p) { update(row.key, { busy: false }); return; }
     const card = toCardProduct(p);
@@ -1207,7 +1218,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
     </div>
   );
   const readyRow = (r) => {
-    const askShade = r.kind === "ready" && r.checked && !r.chosen.shadeFromScan && SHADE_CATS.includes(r.chosen.category || r.category);
+    const askShade = r.kind === "ready" && r.checked && !r.chosen.shadeFromScan && needsShade({ ...r.chosen, category: r.chosen.category || r.category, type: r.chosen.type || r.type });
     return (<Fragment key={r.key}>
       <button onClick={() => r.kind === "ready" && update(r.key, { checked: !r.checked })} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", padding: "8px 0", border: "none", borderBottom: askShade ? "none" : "0.5px solid #F0EDE8", background: "none", textAlign: "left", opacity: r.kind === "owned" ? 0.55 : 1, cursor: r.kind === "ready" ? "pointer" : "default", fontFamily: "'Jost', sans-serif" }}>
         <span style={{ position: "relative", flexShrink: 0 }}>
@@ -1318,7 +1329,7 @@ function LensSheet({ phase, hint, picks, preview, ownedIds, onClose, onDone, onM
       }
       if (ownedIds?.has(card.id)) { toast("Already in your cabinet"); onClose(); return; }
       onDone([{ ...card, shade: choice.shade || "" }]);
-    } catch { toastError("Couldn't add that one — try again"); setBusy(false); }
+    } catch (e) { toastError(addErrorMsg(e)); setBusy(false); }
   };
   const thumb = (c, size) => (
     <span style={{ width: size, height: size, borderRadius: 12, background: "#F7F4F0", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>

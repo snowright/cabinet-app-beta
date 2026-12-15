@@ -5,12 +5,12 @@
 // Optional: SCAN_MODEL (defaults to claude-haiku-5-5).
 // Photos are never stored: the image is sent to the model and discarded.
 
-import { logUsage } from "./_usage.js";
+import { logUsage, chicagoDayStart } from "./_usage.js";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
 const MODEL = process.env.SCAN_MODEL || "claude-haiku-5-5";
-const DAILY_LIMIT = 40;
+const DAILY_LIMIT = 150;   // beta testers scan whole collections in one sitting (was 40)
 const MAX_VERIFY = 6;      // second looks (web search) per scan, for the items we are unsure of
 export const config = { maxDuration: 60 };
 const MAX_IMAGE_CHARS = 6_000_000; // ~4.4 MB of base64; the app sends ~0.3–1 MB
@@ -131,12 +131,12 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: "That photo couldn't be read — try another" });
   }
 
-  // Daily limit per person (keeps cost bounded; ~40 scans is far beyond normal use)
+  // Daily limit per person, reset at midnight Chicago (keeps cost bounded)
   try {
-    const since = new Date(Date.now() - 86400000).toISOString();
+    const since = chicagoDayStart();
     const c = await sb(`/rest/v1/scan_log?user_id=eq.${userId}&created_at=gte.${since}&select=id`, { headers: { Prefer: "count=exact", Range: "0-0" } });
     const total = Number((c.headers.get("content-range") || "").split("/")[1] || 0);
-    if (total >= DAILY_LIMIT) return res.status(429).json({ error: "You've hit today's scan limit — try again tomorrow" });
+    if (total >= DAILY_LIMIT) return res.status(429).json({ error: "You've scanned a lot today 🫶 Scanning opens again at midnight" });
   } catch { /* if the count fails, don't block the user */ }
 
   // 1. Read the photo

@@ -39,3 +39,12 @@ export async function overBudget() {
     return spent >= DAILY_BUDGET ? spent : false;
   } catch { return false; }
 }
+
+// Start of today (midnight) in Chicago, as an ISO string. Daily limits reset here, which is
+// what people expect ("I added after midnight"), instead of a rolling 24 hours.
+export function chicagoDayStart(now = new Date()) {
+  const local = new Date(now.toLocaleString("en-US", { timeZone: "America/Chicago" }));
+  const diff = Math.round((now.getTime() - local.getTime()) / 60000) * 60000;   // Chicago's offset
+  local.setHours(0, 0, 0, 0);
+  return new Date(local.getTime() + diff).toISOString();
+}
