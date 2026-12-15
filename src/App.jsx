@@ -389,6 +389,20 @@ function useShadePhoto(productId, shade) {
   }, [productId, shade]);
   return productId && shade ? shadeStore.get(productId, shade) || null : null;
 }
+// A cabinet item is one row of user_products: the same product can be in a cabinet once per shade
+// ("Colorfix · Nude 8" and "Colorfix · Nude 11" are two items). sameItem compares rows; ownsShade asks
+// whether this exact product + shade is already there (no shade counts as its own "shade").
+const sameItem = (a, b) => a && b && (a.user_product_id && b.user_product_id ? a.user_product_id === b.user_product_id : a.id === b.id && shadeKey(a.shade) === shadeKey(b.shade));
+const ownsShade = (list, p) => (list || []).some(m => m.id === p.id && shadeKey(m.shade) === shadeKey(p.shade));
+const itemKey = (p) => p.user_product_id || `${p.id}|${shadeKey(p.shade)}`;
+// For add screens: product ids owned + which shades of each (Set API kept so existing checks still work)
+function ownedIndex(list) {
+  const ids = new Set(list.map(p => p.id));
+  ids.shades = new Map();
+  list.forEach(p => { if (!ids.shades.has(p.id)) ids.shades.set(p.id, new Set()); ids.shades.get(p.id).add(shadeKey(p.shade)); });
+  ids.hasShade = (id, shade) => !!ids.shades.get(id)?.has(shadeKey(shade));
+  return ids;
+}
 const shadeRequested = new Set();
 async function requestShadePhoto(productId, shade) {
   const k = `${productId}|${shadeKey(shade)}`;
@@ -496,7 +510,7 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
           {filteredActive.map((product, i) => (
-            <div key={product.id} className="fade-up" style={{ animationDelay: `${i * 0.04}s`, opacity: 0, minWidth: 0 }}>
+            <div key={itemKey(product)} className="fade-up" style={{ animationDelay: `${i * 0.04}s`, opacity: 0, minWidth: 0 }}>
               <CompactCard product={product} onClick={onProductClick} isOwn={isOwn} repurchaseStatus={product.status} badge={badges?.[product.id] || null} />
             </div>
           ))}
@@ -517,7 +531,7 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
           {showArchive && (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, opacity: 0.65, filter: "saturate(0.4)" }}>
               {filteredArchived.map((product, i) => (
-                <div key={product.id} className="fade-up" style={{ animationDelay: `${i * 0.04}s`, opacity: 0, minWidth: 0 }}>
+                <div key={itemKey(product)} className="fade-up" style={{ animationDelay: `${i * 0.04}s`, opacity: 0, minWidth: 0 }}>
                   <CompactCard product={product} onClick={onProductClick} isOwn={isOwn} repurchaseStatus={product.status} badge={badges?.[product.id] || null} />
                 </div>
               ))}
@@ -532,12 +546,14 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
 // ─── PRODUCT DETAIL MODAL ────────────────────────────────────────────────────
 const NOTE_MAX = 280;
 
-function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
+function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
   const [shade, setShade]       = useState(product?.shade || "");
   const [shadeHex, setShadeHex] = useState(product?.shadeHex || "");
   const [shadeDraft, setShadeDraft] = useState(product?.shade || "");
   const [editingShade, setEditingShade] = useState(false);
   const sheetShade = useShadePhoto(product?.id, shade);
+  const [moreShade, setMoreShade] = useState(null);   // "" = box open
+  const addMoreShade = () => { const n = (moreShade || "").trim().slice(0, 60); if (!n) return; onAddShade?.(product, n); setMoreShade(null); onClose?.(); };
   const saveShade = async (name, hex) => {
     const n = (name || "").trim().slice(0, 60), h = hex || "";
     if (n === shade && h === shadeHex) { setEditingShade(false); return; }
@@ -656,6 +672,13 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
                   <span style={{ fontSize: 11, color: "#999" }}>pick a color</span>
                 </div>
               )}
+              {shade && !editingShade && onAddShade && (moreShade === null
+                ? <button onClick={() => setMoreShade("")} style={{ marginTop: 12, border: "none", background: "none", padding: "6px 0", color: "#8B6F47", fontSize: 13, fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>+ I have another shade of this</button>
+                : <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                    <input autoFocus value={moreShade} onChange={e => setMoreShade(e.target.value)} onKeyDown={e => e.key === "Enter" && addMoreShade()} maxLength={60} placeholder="Which shade?" aria-label="Another shade to add"
+                      style={{ flex: 1, minWidth: 0, height: 42, padding: "0 12px", borderRadius: 10, border: "1.5px solid #E5E0D8", fontSize: 16, fontFamily: "'Jost', sans-serif" }} />
+                    <button onClick={addMoreShade} disabled={!moreShade.trim()} style={{ height: 42, padding: "0 14px", borderRadius: 10, border: "none", background: moreShade.trim() ? "#1A1A1A" : "#CCC", color: "#FFF", fontSize: 14, fontFamily: "'Jost', sans-serif" }}>Add</button>
+                  </div>)}
             </div>
           )}
 
@@ -833,9 +856,20 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
       .then(({ data }) => setBrowseProducts((data || []).filter(pl => pl.products?.length).map(pl => toCardProduct({ ...pl.products[0], product_lines: { name: pl.name, category: pl.category, brands: pl.brands } }))));
   }, [selectedCategory]);
 
+  const [shadeFor, setShadeFor] = useState(null);   // product id whose "another shade" box is open
+  const [shadeText, setShadeText] = useState("");
   const handleAdd = (product) => {
-    if (ownedIds.has(product.id)) { toast("Already in your cabinet ✓"); return; }
+    if (ownedIds.has(product.id)) {
+      if (SHADE_CATS.includes(product.category) && !product.shade) { setShadeFor(product.id); setShadeText(""); return; }   // another shade of it
+      if (!ownedIds.hasShade || ownedIds.hasShade(product.id, product.shade)) { toast("Already in your cabinet ✓"); return; }
+    }
     onAdd(product); onClose();
+  };
+  const addShade = (product) => {
+    const shade = shadeText.trim().slice(0, 60);
+    if (!shade) return;
+    if (ownedIds.hasShade?.(product.id, shade)) { toast(`${shade} is already in your cabinet ✓`); return; }
+    onAdd({ ...product, shade }); onClose();
   };
   const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
 
@@ -849,9 +883,16 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
         <span style={{ display: "block", fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace" }}>{product.brand}</span>
         <span style={{ display: "block", fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>{product.name}</span>
       </span>
-      {ownedIds.has(product.id) && <span style={{ fontSize: 10, color: "#4A7C59", fontFamily: "'DM Mono', monospace", flexShrink: 0 }}>✓ In cabinet</span>}
+      {ownedIds.has(product.id) && <span style={{ fontSize: 10, color: "#4A7C59", fontFamily: "'DM Mono', monospace", flexShrink: 0, textAlign: "right" }}>✓ In cabinet{SHADE_CATS.includes(product.category) ? <><br />+ another shade</> : null}</span>}
     </button>
   );
+  const shadeBox = (product) => shadeFor === product.id ? (
+    <div style={{ display: "flex", gap: 8, margin: "-2px 0 10px 58px" }}>
+      <input autoFocus value={shadeText} onChange={e => setShadeText(e.target.value)} onKeyDown={e => e.key === "Enter" && addShade(product)} maxLength={60}
+        placeholder="Which shade?" aria-label={`Shade of ${product.name} to add`} style={{ flex: 1, minWidth: 0, height: 40, padding: "0 12px", borderRadius: 10, border: "1.5px solid #E5E0D8", fontSize: 16, fontFamily: "'Jost', sans-serif" }} />
+      <button onClick={() => addShade(product)} disabled={!shadeText.trim()} style={{ height: 40, padding: "0 14px", borderRadius: 10, border: "none", background: shadeText.trim() ? "#1A1A1A" : "#CCC", color: "#FFF", fontFamily: "'Jost', sans-serif", fontSize: 14 }}>Add</button>
+    </div>
+  ) : null;
   const tile = { background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: "16px 14px", textAlign: "left", display: "flex", flexDirection: "column", gap: 10, cursor: "pointer", fontFamily: "'Jost', sans-serif" };
 
   return (
@@ -875,7 +916,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
       {searchQuery.trim().length > 0 ? (
         <div>
           {searching && results.length === 0 && [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />)}
-          {results.map(p => <SearchRow key={p.id} product={p} />)}
+          {results.map(p => <Fragment key={p.id}><SearchRow product={p} />{shadeBox(p)}</Fragment>)}
           {!searching && (
             <button onClick={() => setManual(true)} style={{ width: "100%", marginTop: 8, padding: 14, background: "none", border: "1.5px dashed #D8D2CA", borderRadius: 12, fontSize: 13, color: "#555", cursor: "pointer" }}>
               {results.length ? "Not here? " : "No match. "}<b style={{ fontWeight: 600 }}>Add "{searchQuery.trim()}" yourself</b>
@@ -885,7 +926,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
       ) : selectedCategory ? (
         <div>
           <button onClick={() => setSelectedCategory(null)} style={{ background: "none", border: "none", color: "#8B6F47", fontSize: 13, marginBottom: 12, padding: 0, cursor: "pointer" }}>← Back</button>
-          {browseProducts.length === 0 ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />) : browseProducts.map(p => <SearchRow key={p.id} product={p} />)}
+          {browseProducts.length === 0 ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />) : browseProducts.map(p => <Fragment key={p.id}><SearchRow product={p} />{shadeBox(p)}</Fragment>)}
         </div>
       ) : (
         <>
@@ -1002,8 +1043,9 @@ function scanRow(it, key, ownedIds, seen) {
     ? { ...base, kind: "confirm", flippable: true, options: it.candidates.slice(0, 2).map(toCardProduct) }   // a guess from its look
     : { ...base, kind: "partial" };
   if (top && top.score >= 0.8) {
-    if (seen?.has(top.product_id)) return null; seen?.add(top.product_id);
-    const owned = ownedIds.has(top.product_id);
+    const sk = `${top.product_id}|${shadeKey(it.shade)}`;
+    if (seen?.has(sk)) return null; seen?.add(sk);
+    const owned = ownedIds.hasShade ? ownedIds.hasShade(top.product_id, it.shade) : ownedIds.has(top.product_id);
     return { ...base, kind: owned ? "owned" : "ready", checked: !owned, chosen: { ...toCardProduct(top), shade: it.shade || "", shadeFromScan: !!it.shade } };
   }
   if (top && top.score >= 0.5) return { ...base, kind: "confirm", flippable: true, options: it.candidates.filter(c => c.score >= 0.45).slice(0, 2).map(toCardProduct) };
@@ -1088,7 +1130,8 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
 
   const update = (key, patch) => setRows(rs => rs.map(r => r.key === key ? { ...r, ...patch } : r));
   const pick = (row, product) => {
-    const owned = ownedIds.has(product.id);
+    const shade = product.shade || row.shade || "";
+    const owned = ownedIds.hasShade ? ownedIds.hasShade(product.id, shade) : ownedIds.has(product.id);
     // a row resolved from "Check these" stays where it is (green), so the list doesn't jump
     update(row.key, { kind: owned ? "owned" : "ready", checked: !owned, stay: row.stay || !["ready", "owned"].includes(row.kind), chosen: { ...product, shade: product.shade || row.shade || "" } });
   };
@@ -1824,7 +1867,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
 
       {showEditProfile  && <EditProfileModal user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
-      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} isOwn={true} ownerId={user?.id} ownerHandle={handle} />}
+      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownerId={user?.id} ownerHandle={handle} />}
     </div>
   );
 }
@@ -2002,7 +2045,7 @@ function AnswerSheet({ prompt, existing, myProducts, onAddProduct, onClose, onPo
     toast("Answer removed"); onPosted();
   };
 
-  if (adding) return <AddProductModal onClose={() => setAdding(false)} ownedIds={new Set(myProducts.map(p => p.id))}
+  if (adding) return <AddProductModal onClose={() => setAdding(false)} ownedIds={ownedIndex(myProducts)}
     onAdd={(p) => { pending.current.push(p.id); onAddProduct(p); setAdding(false); }}
     onBulkAdd={(list) => { list.forEach(p => { pending.current.push(p.id); onAddProduct(p); }); setAdding(false); }} />;
 
@@ -2873,6 +2916,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
         const cat = pl?.category || "other";
         return {
           id:        row.products.id,
+          user_product_id: row.id,
           name:      pl?.name || row.products.name || "",
           brand:     pl?.brands?.name || "",
           category:  cat,
@@ -2979,7 +3023,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           </div>
         )}
       </div>
-      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.({ ...p, addedFrom: user.id })} ownerName={user.name} ownerId={user.id} ownerHandle={user.handle} />}
+      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.hasShade ? ownedIds.hasShade(selectedProduct.id, selectedProduct.shade) : ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.({ ...p, user_product_id: undefined, addedFrom: user.id })} ownerName={user.name} ownerId={user.id} ownerHandle={user.handle} />}
     </div>
   );
 }
@@ -4199,7 +4243,7 @@ function OnboardingScreen({ user, onComplete }) {
         if (prior.length) setAdded(prev => [...prior.filter(p => !prev.some(x => x.id === p.id)), ...prev]);
       });
   }, [user?.id]);
-  const ownedIds = new Set(added.map(p => p.id));
+  const ownedIds = ownedIndex(added);
   const photoPending = useImageUpdates((id, url) => setAdded(prev => prev.map(withImage(id, url))));
   const first = (user?.name || "").trim().split(" ")[0];
   const remaining = Math.max(0, ONBOARD_GOAL - added.length);
@@ -4212,20 +4256,20 @@ function OnboardingScreen({ user, onComplete }) {
     console.warn("[onboarding add]", error.message); return "failed";
   };
   const addOne = async (p) => {
-    if (ownedIds.has(p.id)) { toast("Already in your cabinet ✓"); return; }
+    if (ownedIds.hasShade(p.id, p.shade)) { toast("Already in your cabinet ✓"); return; }
     const r = await insertOne(p);
     if (r === "failed") { toastError("Couldn't add — try again"); return; }
-    setAdded(prev => prev.some(x => x.id === p.id) ? prev : [...prev, p]);   // the row popping in is the confirmation (no toast covering Continue)
+    setAdded(prev => ownsShade(prev, p) ? prev : [...prev, p]);   // the row popping in is the confirmation (no toast covering Continue)
   };
   const addMany = async (list) => {
     let n = 0, failed = 0;
     const fresh = [];
     for (const p of list || []) {
-      if (ownedIds.has(p.id)) continue;
+      if (ownedIds.hasShade(p.id, p.shade)) continue;
       const r = await insertOne(p);
       if (r === "failed") failed++; else { n++; fresh.push(p); }
     }
-    setAdded(prev => [...prev, ...fresh.filter(p => !prev.some(x => x.id === p.id))]);
+    setAdded(prev => [...prev, ...fresh.filter(p => !ownsShade(prev, p))]);
     if (failed) toastError(n ? `${failed} couldn't be added — try again` : "Couldn't add those — try again");
   };
   const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
@@ -4818,8 +4862,8 @@ export default function App() {
       const seen = new Set();
       const products = [];
       for (const up of userProducts) {
-        if (seen.has(up.product_id) || !up.products) continue;
-        seen.add(up.product_id);
+        if (seen.has(up.id) || !up.products) continue;   // one item per cabinet row (a product can be here once per shade)
+        seen.add(up.id);
         const p = up.products;
         const pl = p.product_lines;
         products.push({ id: p.id, user_product_id: up.id, name: pl?.name || p.name, sku: p.name, brand: pl?.brands?.name || "", category: pl?.category || "other", price: p.price_usd ? `$${p.price_usd}` : "", image_url: p.image_url, emoji: categoryEmoji(pl?.category), color: categoryColor(pl?.category), status: up.status, addedAt: up.created_at, note: up.notes || "", shade: up.shade || "", shadeHex: up.shade_hex || "" });
@@ -4838,7 +4882,7 @@ export default function App() {
     let added = 0, already = 0, failed = 0;
     for (const p of list) {
       if (!p?.id) { failed++; continue; }
-      if (myProducts.some(m => m.id === p.id)) { already++; continue; }
+      if (ownsShade(myProducts, p)) { already++; continue; }
       const { error } = await supabase.from("user_products").insert({ user_id: authedUser.id, product_id: p.id, status: "using", ...(p.shade ? { shade: String(p.shade).slice(0, 60) } : {}) });
       if (!error) { added++; if (p.shade) requestShadePhoto(p.id, p.shade); }
       else if (error.code === "23505") already++;
@@ -4853,8 +4897,9 @@ export default function App() {
   };
 
   const handleAddProduct = async (product) => {
-    if (myProducts.some(p => p.id === product.id)) { toast("Already in your cabinet ✓"); return; }
-    setMyProducts(prev => prev.find(p => p.id === product.id) ? prev : [...prev, { ...product, status: "using", addedAt: new Date().toISOString() }]);
+    if (ownsShade(myProducts, product)) { toast(product.shade ? `${product.shade} is already in your cabinet ✓` : "Already in your cabinet ✓"); return; }
+    product = { ...product, user_product_id: undefined, note: "", status: "using" };
+    setMyProducts(prev => ownsShade(prev, product) ? prev : [...prev, { ...product, addedAt: new Date().toISOString() }]);
     const viewCabinet = { label: "View", onClick: () => setActiveTab("cabinet") };
 
     if (!authedUser?.id || !product.id) return;
@@ -4876,17 +4921,18 @@ export default function App() {
       // Unique index user_products_one_live_per_product: it's already in the cabinet.
       // Not a failure — link the UI to the existing row instead.
       const { data: existing } = await supabase.from("user_products")
-        .select("id, status").eq("user_id", authedUser.id).eq("product_id", product.id)
-        .is("deleted_at", null).maybeSingle();
-      if (existing) setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, user_product_id: existing.id, status: existing.status } : p));
+        .select("id, status, shade").eq("user_id", authedUser.id).eq("product_id", product.id)
+        .is("deleted_at", null);
+      const row = (existing || []).find(r => shadeKey(r.shade) === shadeKey(product.shade));
+      if (row) setMyProducts(prev => prev.map(p => sameItem(p, product) && !p.user_product_id ? { ...p, user_product_id: row.id, status: row.status } : p));
       toast("Already in your cabinet ✓", { action: viewCabinet });
     } else if (error) {
       console.warn("[handleAddProduct] insert error:", error.message);
-      setMyProducts(prev => prev.filter(p => !(p.id === product.id && !p.user_product_id)));  // roll back the optimistic add
+      setMyProducts(prev => prev.filter(p => !(sameItem(p, product) && !p.user_product_id)));  // roll back the optimistic add
       toastError("Couldn't add — try again");
     } else if (data?.id) {
       toast("Added to your cabinet ✓", { action: viewCabinet });
-      setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, user_product_id: data.id } : p));
+      setMyProducts(prev => prev.map(p => sameItem(p, product) && !p.user_product_id ? { ...p, user_product_id: data.id } : p));
     }
   };
 
@@ -4903,7 +4949,7 @@ export default function App() {
   };
 
   const handleRestoreProduct = async (product, persist) => {
-    setMyProducts(prev => prev.find(p => p.id === product.id) ? prev : [product, ...prev]);
+    setMyProducts(prev => prev.find(p => sameItem(p, product)) ? prev : [product, ...prev]);
 
     if (!persist || !authedUser?.id) return;
 
@@ -4911,12 +4957,12 @@ export default function App() {
     if (error) {
       console.warn("[handleRestoreProduct] undelete error:", error.message);
       toastError("Couldn't undo — try again");
-      setMyProducts(prev => prev.filter(p => p.id !== product.id));  // keep UI honest
+      setMyProducts(prev => prev.filter(p => !sameItem(p, product)));  // keep UI honest
     }
   };
 
   const handleRemoveProduct = async (product, persist) => {
-    if (!persist) { setMyProducts(prev => prev.filter(p => p.id !== product.id)); return; }
+    if (!persist) { setMyProducts(prev => prev.filter(p => !sameItem(p, product))); return; }
 
     if (!authedUser?.id) return;
 
@@ -4924,7 +4970,7 @@ export default function App() {
     if (error) {
       console.warn("[handleRemoveProduct] soft-delete error:", error.message);
       toastError("Couldn't remove — try again");
-      setMyProducts(prev => prev.find(p => p.id === product.id) ? prev : [product, ...prev]);  // roll back
+      setMyProducts(prev => prev.find(p => sameItem(p, product)) ? prev : [product, ...prev]);  // roll back
     }
   };
 
@@ -4932,8 +4978,8 @@ export default function App() {
     if (!authedUser?.id) return false;
     const q = supabase.from("user_products").update({ shade, shade_hex: hex }).is("deleted_at", null);
     const { error } = product.user_product_id ? await q.eq("id", product.user_product_id) : await q.eq("user_id", authedUser.id).eq("product_id", product.id);
-    if (error) { console.warn("[handleSaveShade]", error.message); return false; }
-    setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, shade: shade || "", shadeHex: hex || "" } : p));
+    if (error) { console.warn("[handleSaveShade]", error.message); if (error.code === "23505") toastError("That shade is already in your cabinet"); return false; }
+    setMyProducts(prev => prev.map(p => sameItem(p, product) ? { ...p, shade: shade || "", shadeHex: hex || "" } : p));
     if (shade) requestShadePhoto(product.id, shade);
     return true;
   };
@@ -4950,7 +4996,7 @@ export default function App() {
       : await q.eq("user_id", authedUser.id).eq("product_id", product.id);
     if (error) { console.warn("[handleSaveNote]", error.message); return false; }
 
-    setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, note: text } : p));
+    setMyProducts(prev => prev.map(p => sameItem(p, product) ? { ...p, note: text } : p));
 
     // Feed side — best effort; a feed hiccup never loses the note itself
     try {
@@ -4975,7 +5021,7 @@ export default function App() {
 
   const handleRepurchaseChange = async (product, status, { silent = false } = {}) => {
     const previous = product.status || "using";
-    setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, status } : p));
+    setMyProducts(prev => prev.map(p => sameItem(p, product) ? { ...p, status } : p));
 
     if (!authedUser?.id) return;
 
@@ -4987,7 +5033,7 @@ export default function App() {
 
     if (error) {
       console.warn("[handleRepurchaseChange] update error:", error.message);
-      setMyProducts(prev => prev.map(p => p.id === product.id ? { ...p, status: previous } : p));  // roll back
+      setMyProducts(prev => prev.map(p => sameItem(p, product) ? { ...p, status: previous } : p));  // roll back
       toastError();
       return;
     }
@@ -5019,11 +5065,11 @@ export default function App() {
     {profileView && (
       <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId}
         onBack={closeProfile} currentUserId={authedUser?.id} onAddProduct={handleAddProduct}
-        ownedIds={new Set(myProducts.map(p => p.id))}
+        ownedIds={ownedIndex(myProducts)}
         onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
     )}
     {showNotifyAsk && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {} setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
-    {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={new Set(myProducts.map(p => p.id))} />}
+    {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={ownedIndex(myProducts)} />}
     <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);
 }
