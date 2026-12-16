@@ -81,6 +81,7 @@ export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   if (req.method === "OPTIONS") return res.status(204).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  const t0 = Date.now();   // scan speed (2026-12-16)
   if (!SUPABASE_KEY || !ANTHROPIC_KEY || !SERPAPI_KEY || !CLD_KEY || !CLD_SECRET) return res.status(500).json({ error: "Photo lookup isn't set up yet" });
 
   const userId = await getUserId(req).catch(() => null);
@@ -109,7 +110,7 @@ export default async function handler(req, res) {
     deleteTemp(temp?.publicId);
   }
   if (!matches.length) {
-    logLookup(userId, 0, [], brandHint, typeHint);
+    logLookup(userId, 0, [], brandHint, typeHint, t0);
     return res.status(200).json({ candidates: [] });
   }
 
@@ -163,12 +164,13 @@ Give up to 3 distinct products, best first. Only products that are plausibly wha
     } catch { return { ...c, catalog: null }; }
   }));
 
-  logLookup(userId, candidates.length, candidates.filter(c => !c.catalog).map(c => ({ brand: c.brand, product: c.product })), brandHint, typeHint);
+  logLookup(userId, candidates.length, candidates.filter(c => !c.catalog).map(c => ({ brand: c.brand, product: c.product })), brandHint, typeHint, t0);
   return res.status(200).json({ candidates });
 }
 
-function logLookup(userId, found, unmatched, brand, type) {
+function logLookup(userId, found, unmatched, brand, type, t0) {
   sb(`/rest/v1/scan_log`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
     user_id: userId, mode: "lens", found, matched: found - unmatched.length, unmatched: unmatched.length ? unmatched : (found ? [] : [{ brand, product: type || "" }]),
+    ms_total: t0 ? Date.now() - t0 : null,
   }) }).catch(() => {});
 }

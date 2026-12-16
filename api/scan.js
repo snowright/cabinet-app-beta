@@ -6,6 +6,7 @@
 // Photos are never stored: the image is sent to the model and discarded.
 
 import { logUsage, chicagoDayStart } from "./_usage.js";
+import { randomUUID } from "node:crypto";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
@@ -120,6 +121,7 @@ export default async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
   if (!SUPABASE_KEY || !ANTHROPIC_KEY) return res.status(500).json({ error: "Scanning isn't set up yet" });
+  const t0 = Date.now();   // scan speed (2026-12-16): total, reading the photo, catalog lookup, second look
 
   const userId = await getUserId(req).catch(() => null);
   if (!userId) return res.status(401).json({ error: "Please sign in again" });
@@ -144,6 +146,7 @@ export default async function handler(req, res) {
 
   // 1. Read the photo
   let items = [];
+  const tRead = Date.now();
   const brandList = await catalogBrands().catch(() => []);
   const brandHint = brandList.length ? `\n\nBrands already in our catalog (use these exact spellings when it's one of them; other real brands are fine too): ${brandList.join(", ")}` : "";
   try {
@@ -174,6 +177,7 @@ export default async function handler(req, res) {
   } catch {
     return res.status(502).json({ error: "We couldn't read that photo — try again with better light" });
   }
+  const msRead = Date.now() - tRead;
   items = dropTwins(items);
 
   // 2. Match each against the catalog (fuzzy, typo-tolerant)
@@ -195,11 +199,14 @@ export default async function handler(req, res) {
     candidates.sort((a, b) => b.score - a.score);
     return { ...i, candidates: candidates.slice(0, 3) };
   };
+  const tMatch = Date.now();
   let matched = await Promise.all(items.map(i => matchOne(i).catch(() => ({ ...i, candidates: [] }))));
+  const msMatch = Date.now() - tMatch;
 
   const unsure = matched.map((m, k) => ({ m, k }))
     .filter(({ m }) => !m.partial && !(m.candidates[0]?.score >= 0.8) && (mode === "order" || !m.known_brand || m.confidence !== "high"))
     .slice(0, MAX_VERIFY);
+  const tVerify = Date.now();
   await Promise.all(unsure.map(async ({ m, k }) => {
     const v = await verifyItem(m);
     if (!v) { matched[k] = { ...m, verified: false }; return; }
@@ -208,6 +215,7 @@ export default async function handler(req, res) {
     const redo = await matchOne({ ...m, brand: v.brand, product: v.product, shade, partial: false }).catch(() => null);
     matched[k] = { ...(redo || m), confidence: v.confidence, verified: true, ...(changed ? { read_as: { brand: m.brand, product: m.product } } : {}) };
   }));
+  const msVerify = unsure.length ? Date.now() - tVerify : 0;
   // what the app needs (visible_text/packaging stay server-side)
   // What the scan saw, as text (never the photo): the words it read, the packaging, its first read and any
   // correction, and the best catalog match — so a wrong add can be traced back in quick-add.
@@ -220,10 +228,12 @@ export default async function handler(req, res) {
 
   // 3. Log (no image, just what was found, as text) — feeds the catalog-demand list and quick-add's "From the scan"
   const unmatched = matched.filter(m => !(m.candidates[0]?.score >= 0.5)).map(m => ({ brand: m.brand, product: m.product || m.type }));
+  const scanId = randomUUID();   // the app reports how long the whole scan felt (client_ms) against this id
   sb(`/rest/v1/scan_log`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
     // matched = sure matches only (≥0.8); an "Is this…?" guess isn't a match until the person says yes
-    user_id: userId, mode, found: matched.length, matched: matched.filter(m => m.candidates[0]?.score >= 0.8).length, unmatched, items: recall,
+    id: scanId, user_id: userId, mode, found: matched.length, matched: matched.filter(m => m.candidates[0]?.score >= 0.8).length, unmatched, items: recall,
+    ms_total: Date.now() - t0, ms_read: msRead, ms_match: msMatch, ms_verify: msVerify, verified_count: unsure.length, image_kb: Math.round(image.length * 0.75 / 1024),
   }) }).catch(() => {});
 
-  return res.status(200).json({ items: matched });
+  return res.status(200).json({ items: matched, scan_id: scanId });
 }

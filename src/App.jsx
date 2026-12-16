@@ -1195,6 +1195,9 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
   useEffect(() => {
     const url = URL.createObjectURL(file); setPreview(url);
     let cancelled = false;
+    const tStart = performance.now();   // scan speed (2026-12-16): photo picked → results on screen, as the person feels it
+    let scanId = null;
+    const reportTime = () => { if (scanId) supabase.rpc("log_scan_client_ms", { p_scan: scanId, p_ms: Math.round(performance.now() - tStart) }).then(() => {}, () => {}); };
     (async () => {
       try {
         const image = await photoToBase64(file);
@@ -1204,6 +1207,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.error || "Scan failed — try again");
         if (cancelled) return;
+        scanId = data.scan_id || null;
         const seen = new Set();
         const built = (data.items || []).map((it, i) => scanRow(it, i, ownedIds, seen)).filter(Boolean);
         // One product and the label didn't name it (lipsticks, compacts…): look it up by photo
@@ -1214,13 +1218,13 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
             const lr = await fetch("/api/lens", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ image, hint }) });
             const ld = await lr.json().catch(() => ({}));
             if (cancelled) return;
-            if (lr.ok && ld.candidates?.length) { setLensPicks(ld.candidates); setPhase("pick"); return; }
+            if (lr.ok && ld.candidates?.length) { setLensPicks(ld.candidates); setPhase("pick"); reportTime(); return; }
             if (!lr.ok && ld.error) toastError(ld.error);
           } catch { /* fall through to "add it yourself" */ }
           if (cancelled) return;
-          setManual({ brand: hint.brand, name: "", cat: "makeup" }); return;
+          setManual({ brand: hint.brand, name: "", cat: "makeup" }); reportTime(); return;
         }
-        setRows(built); setPhase("review");
+        setRows(built); setPhase("review"); reportTime();
       } catch (e) { if (!cancelled) { setError(e.message); setPhase("error"); } }
     })();
     return () => { cancelled = true; URL.revokeObjectURL(url); };
