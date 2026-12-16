@@ -652,11 +652,162 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
 // ─── PRODUCT DETAIL MODAL ────────────────────────────────────────────────────
 const NOTE_MAX = 280;
 
-function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, ownedShades = [], owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
+// ─── SOMETHING'S WRONG? (Dec 16) ─────────────────────────────────────────────
+// From your own product sheet: swap in the right product (keeps date, verdict, note,
+// shade, likes, comments; swap_cabinet_product), or fix brand / name / category
+// (fix_product_details: applies now on your own unverified submission, else a suggestion).
+function FixMenu({ onPick, onCancel }) {
+  const rows = [
+    { id: "swap",    label: "It's the wrong product", desc: "Swap in the right one" },
+    { id: "details", label: "Brand or name is off",   desc: "Typo, wrong brand, missing words" },
+    { id: "details", label: "Wrong category",         desc: "Like makeup filed as skincare" },
+    { id: "shade",   label: "Wrong shade",            desc: "Pick yours from the shade list" },
+  ];
+  return (
+    <div style={{ animation: "fadeUp 0.2s ease" }}>
+      <button onClick={onCancel} style={{ background: "none", border: "none", padding: "0 0 10px", fontSize: 13, color: "#8B6F47", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>‹ Back</button>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A" }}>What's off?</div>
+      <div style={{ fontSize: 13, color: "#6F6F6F", marginTop: 4, marginBottom: 12 }}>Fixing it keeps your date, verdict, note and likes.</div>
+      {rows.map((r, i) => (
+        <button key={i} onClick={() => onPick(r.id)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "14px 0", minHeight: 44, background: "none", border: "none", borderBottom: "0.5px solid #EDE9E3", textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+          <span style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+            <span style={{ fontSize: 15, color: "#1A1A1A" }}>{r.label}</span>
+            <span style={{ fontSize: 12, color: "#6F6F6F" }}>{r.desc}</span>
+          </span>
+          <span aria-hidden="true" style={{ color: "#9A9188", fontSize: 16 }}>›</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function SwapProductView({ product, onSwap, onCancel }) {
+  const [q, setQ] = useState(product?.name || "");
+  const { results, searching } = useProductSearch(q);
+  const [pick, setPick] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [addOwn, setAddOwn] = useState(false);
+  const list = results.filter(r => r.id !== product.id);
+  const go = async (target) => {
+    if (!target) return;
+    setBusy(true);
+    const ok = await onSwap(product, target);
+    setBusy(false);
+    if (ok) onCancel(true);
+  };
+  return (
+    <div style={{ animation: "fadeUp 0.2s ease" }}>
+      <button onClick={() => onCancel(false)} style={{ background: "none", border: "none", padding: "0 0 10px", fontSize: 13, color: "#8B6F47", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>‹ Back</button>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 10 }}>Find the right one</div>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", padding: "10px 12px", background: "#F3EEE7", borderRadius: 12, marginBottom: 14 }}>
+        <ProductThumb product={product} width={36} height={36} radius={8} fontSize={16} />
+        <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <span style={{ fontSize: 11, color: "#6F6F6F" }}>Replacing</span>
+          <span style={{ fontSize: 13, color: "#1A1A1A", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{product.brand} · {product.name}</span>
+        </span>
+      </div>
+      <label htmlFor="swap-q" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#737373", marginBottom: 6 }}>Search the library</label>
+      <input id="swap-q" value={q} onChange={e => { setQ(e.target.value); setPick(null); }} placeholder="Brand or product name" autoComplete="off"
+        style={{ width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 12, border: "1.5px solid #1A1A1A", background: "#FFF", fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A" }} />
+      <div style={{ marginTop: 6 }}>
+        {searching && <div style={{ fontSize: 12, color: "#6F6F6F", padding: "10px 0" }}>Searching…</div>}
+        {!searching && q.trim().length > 0 && list.length === 0 && <div style={{ fontSize: 13, color: "#6F6F6F", padding: "10px 0" }}>No matches in the library.</div>}
+        {list.slice(0, 8).map(r => {
+          const on = pick?.id === r.id;
+          return (
+            <button key={r.id} onClick={() => setPick(r)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "10px 8px", margin: "0 -8px", background: on ? "#F3EEE7" : "none", border: "none", borderRadius: 12, textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif", boxSizing: "content-box" }}>
+              <ProductThumb product={r} width={44} height={44} radius={10} fontSize={18} />
+              <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+                <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.08em", textTransform: "uppercase", color: "#737373" }}>{r.brand}</span>
+                <span style={{ fontSize: 14, color: "#1A1A1A" }}>{r.name}</span>
+              </span>
+              <span aria-hidden="true" style={{ width: 20, height: 20, borderRadius: "50%", border: on ? "2px solid #1A1A1A" : "1.5px solid #BDB4A8", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                {on && <span style={{ width: 10, height: 10, borderRadius: "50%", background: "#1A1A1A" }} />}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <button onClick={() => setAddOwn(true)} style={{ background: "none", border: "none", padding: "10px 0", fontSize: 13, color: "#8B6F47", textDecoration: "underline", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>Not here? Add it yourself</button>
+      <div style={{ fontSize: 12, color: "#4F4F4F", lineHeight: 1.45, margin: "8px 0 12px" }}>✓ Swaps in place. Keeps your added date, verdict, note, likes and comments.</div>
+      <button disabled={!pick || busy} onClick={() => go(pick)} style={{ width: "100%", padding: 15, borderRadius: 12, border: "none", background: !pick || busy ? "#BDB4A8" : "#1A1A1A", color: "#FFF", fontSize: 15, fontWeight: 500, fontFamily: "'Jost', sans-serif", cursor: pick ? "pointer" : "default" }}>
+        {busy ? "Swapping…" : pick ? `Swap to ${pick.brand} ${pick.name}`.slice(0, 60) : "Pick the right product"}
+      </button>
+      {addOwn && <AddItYourselfSheet initialBrand={product.brand || ""} initialName={q} initialCat={product.category || "makeup"} onClose={() => setAddOwn(false)} onAdded={(p) => go(p)} />}
+    </div>
+  );
+}
+
+function FixDetailsView({ product, onFix, onCancel }) {
+  const [info, setInfo] = useState(null);   // { own, verified }
+  const [brand, setBrand] = useState(product.brand || "");
+  const [name, setName] = useState(product.name || "");
+  const [cat, setCat] = useState(product.category || "makeup");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      const [{ data: s }, { data: row }] = await Promise.all([
+        supabase.auth.getSession(),
+        supabase.from("products").select("product_lines ( created_by, is_verified )").eq("id", product.id).maybeSingle(),
+      ]);
+      const pl = row?.product_lines;
+      if (live) setInfo({ own: !!pl && pl.created_by === s?.session?.user?.id && !pl.is_verified, verified: !!pl?.is_verified });
+    })();
+    return () => { live = false; };
+  }, [product.id]);
+  const own = !!info?.own;
+  const changed = brand.trim() !== (product.brand || "") || name.trim() !== (product.name || "") || cat !== product.category || note.trim().length > 0;
+  const save = async () => {
+    setBusy(true);
+    const res = await onFix(product, {
+      brand: brand.trim() !== (product.brand || "") ? brand.trim() : null,
+      name: name.trim() !== (product.name || "") ? name.trim() : null,
+      category: cat !== product.category ? cat : null,
+      note: note.trim() || null,
+    });
+    setBusy(false);
+    if (res) onCancel(true);
+  };
+  const field = { width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 12, border: "1px solid #D9D2C8", background: "#FFF", fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A" };
+  const lab = { display: "block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#737373", margin: "14px 0 6px" };
+  return (
+    <div style={{ animation: "fadeUp 0.2s ease" }}>
+      <button onClick={() => onCancel(false)} style={{ background: "none", border: "none", padding: "0 0 10px", fontSize: 13, color: "#8B6F47", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>‹ Back</button>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A" }}>{own ? "Fix the details" : "Suggest a fix"}</div>
+      {info && <div style={{ marginTop: 10, padding: "12px 14px", borderRadius: 12, background: "#F3EEE7", fontSize: 13, color: "#333", lineHeight: 1.45 }}>
+        {own ? "You added this one, so your fix applies right away. We'll double-check it later." : "This product is shared by everyone who has it, so changes get a quick check first."}
+      </div>}
+      <label htmlFor="fix-brand" style={lab}>Brand</label>
+      <input id="fix-brand" value={brand} onChange={e => setBrand(e.target.value.slice(0, 80))} style={field} />
+      <label htmlFor="fix-name" style={lab}>Product name</label>
+      <input id="fix-name" value={name} onChange={e => setName(e.target.value.slice(0, 120))} style={field} />
+      <div style={lab}>Category</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+        {CATEGORIES.map(c => {
+          const on = cat === c.id;
+          return <button key={c.id} onClick={() => setCat(c.id)} style={{ padding: "10px 14px", minHeight: 44, borderRadius: 22, fontSize: 14, fontFamily: "'Jost', sans-serif", background: on ? "#1A1A1A" : "#FFF", color: on ? "#FFF" : "#1A1A1A", border: on ? "1px solid #1A1A1A" : "1px solid #D9D2C8", cursor: "pointer" }}>{c.label}</button>;
+        })}
+      </div>
+      <div style={{ fontSize: 12, color: "#6F6F6F", marginTop: 8 }}>If it adds color, it's makeup.</div>
+      {!own && <>
+        <label htmlFor="fix-note" style={lab}>Anything else? (optional)</label>
+        <input id="fix-note" value={note} onChange={e => setNote(e.target.value.slice(0, 280))} placeholder="What's wrong with it" style={field} />
+      </>}
+      <button disabled={!changed || busy || !info} onClick={save} style={{ marginTop: 18, width: "100%", padding: 15, borderRadius: 12, border: "none", background: !changed || busy ? "#BDB4A8" : "#1A1A1A", color: "#FFF", fontSize: 15, fontWeight: 500, fontFamily: "'Jost', sans-serif" }}>
+        {busy ? "Saving…" : own ? "Save fix" : "Send suggestion"}
+      </button>
+    </div>
+  );
+}
+
+function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, onSwapProduct, onFixDetails, ownedShades = [], owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
   const [shade, setShade]       = useState(product?.shade || "");
   const [shadeHex, setShadeHex] = useState(product?.shadeHex || "");
   const sheetShade = useShadePhoto(product?.id, shade);
   const [shadePicker, setShadePicker] = useState(null);   // null | "change" | "add"
+  const [fixView, setFixView] = useState(null);           // null | "menu" | "swap" | "details"
   const saveShade = async (name, hex) => {
     const n = (name || "").trim().slice(0, 60), h = hex || "";
     if (n === shade && h === shadeHex) { setShadePicker(null); return; }
@@ -704,7 +855,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
     <BottomSheet
       onClose={onClose}
       maxHeight="88dvh"
-      footer={confirmRemove ? null : (
+      footer={confirmRemove || fixView ? null : (
         !isOwn
           ? (owned
               ? <div style={{ width: "100%", padding: "14px", background: "rgba(122,175,138,0.1)", border: "1px solid rgba(122,175,138,0.3)", color: "#4A7C59", borderRadius: 12, fontSize: 14, fontWeight: 500, textAlign: "center" }}>✓ In your cabinet</div>
@@ -712,7 +863,13 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
           : <button onClick={() => setConfirmRemove(true)} style={{ width: "100%", padding: "12px", background: "none", border: "1px solid rgba(212,112,112,0.3)", borderRadius: 12, color: "#D47070", fontSize: 13, fontWeight: 500, cursor: "pointer" }}>Remove from cabinet</button>
       )}
     >
-      {shadePicker ? (
+      {fixView === "menu" ? (
+        <FixMenu onCancel={() => setFixView(null)} onPick={(id) => { if (id === "shade") { setFixView(null); if (canEditShade) setShadePicker("change"); } else setFixView(id); }} />
+      ) : fixView === "swap" ? (
+        <SwapProductView product={{ ...product, shade }} onSwap={onSwapProduct} onCancel={(done) => { if (done) onClose?.(); else setFixView("menu"); }} />
+      ) : fixView === "details" ? (
+        <FixDetailsView product={product} onFix={onFixDetails} onCancel={(done) => { if (done) onClose?.(); else setFixView("menu"); }} />
+      ) : shadePicker ? (
         <ShadePicker product={product} mode={shadePicker} current={shade} owned={[shade, ...(ownedShades || [])].filter(Boolean)}
           onCancel={() => setShadePicker(null)}
           onPick={(list) => shadePicker === "add" ? addShades(list) : saveShade(list[0]?.name, list[0]?.hex)} />
@@ -835,6 +992,13 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
                 </div>
               )}
             </div>
+          )}
+
+          {isOwn && onSwapProduct && (
+            <button onClick={() => setFixView("menu")} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, marginBottom: 6, background: "none", border: "none", fontFamily: "'Jost', sans-serif", fontSize: 13, color: "#8B6F47", cursor: "pointer" }}>
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="6" stroke="#8B6F47" strokeWidth="1.2" fill="none"/><path d="M7 4v3.5M7 9.6v.1" stroke="#8B6F47" strokeWidth="1.4" strokeLinecap="round"/></svg>
+              Something's wrong with this product?
+            </button>
           )}
 
           {!isOwn && product.note && (
@@ -2078,7 +2242,7 @@ function InviteSheet({ user, data: initial, onClose }) {
 }
 
 // ─── PROFILE TAB ─────────────────────────────────────────────────────────────
-function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSignOut, onUpdateUser, loading, openProductId = null, onProductOpened }) {
+function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSwapProduct, onFixDetails, onSignOut, onUpdateUser, loading, openProductId = null, onProductOpened }) {
   const { byProduct } = useActivity();
   const [showThemePicker,  setShowThemePicker]  = useState(false);
   const [showEditProfile,  setShowEditProfile]  = useState(false);
@@ -2192,7 +2356,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
       {showEditProfile  && <EditProfileScreen user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
       {showPrivacy      && <PrivacySettingsSheet user={user} onClose={() => setShowPrivacy(false)} onUpdate={(patch) => onUpdateUser({ ...user, ...patch })} />}
-      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownedShades={products.filter(x => x.id === selectedProduct.id && x.shade).map(x => x.shade)} ownerId={user?.id} ownerHandle={handle} />}
+      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onSwapProduct={onSwapProduct} onFixDetails={onFixDetails} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownedShades={products.filter(x => x.id === selectedProduct.id && x.shade).map(x => x.shade)} ownerId={user?.id} ownerHandle={handle} />}
     </div>
   );
 }
@@ -6006,6 +6170,34 @@ export default function App() {
     }
   };
 
+  // Something's wrong? (Dec 16): swap the catalog product behind one of my cabinet rows,
+  // or fix / suggest brand, name, category. Both reload the cabinet so every card updates.
+  const handleSwapProduct = async (product, target) => {
+    if (!authedUser?.id || !product?.user_product_id || !target?.id) { toastError("Couldn't swap — try again"); return false; }
+    const { error } = await supabase.rpc("swap_cabinet_product", { p_user_product_id: product.user_product_id, p_new_product_id: target.id });
+    if (error) {
+      console.warn("[handleSwapProduct]", error.message);
+      toastError(/already in your cabinet/i.test(error.message) ? "That one's already in your cabinet" : "Couldn't swap — try again");
+      return false;
+    }
+    await loadCabinet(authedUser.id, { silent: true });
+    if (product.shade) requestShadePhoto(target.id, product.shade);
+    toast(`Swapped to ${target.brand ? target.brand + " " : ""}${target.name}`);
+    return true;
+  };
+  const handleFixDetails = async (product, fix) => {
+    if (!authedUser?.id) return false;
+    const { data, error } = await supabase.rpc("fix_product_details", { p_product_id: product.id, p_brand: fix.brand, p_name: fix.name, p_category: fix.category, p_note: fix.note });
+    if (error) {
+      console.warn("[handleFixDetails]", error.message);
+      toastError(/limit/i.test(error.message) ? "You've hit today's limit for fixes" : /characters/.test(error.message) ? error.message.replace(/^.*?: /, "") : "Couldn't save — try again");
+      return false;
+    }
+    if (data === "applied") { await loadCabinet(authedUser.id, { silent: true }); toast("Fixed"); }
+    else if (data === "suggested") toast("Thanks, sent for a quick check");
+    return true;
+  };
+
   const handleSaveShade = async (product, shade, hex) => {
     if (!authedUser?.id) return false;
     const q = supabase.from("user_products").update({ shade, shade_hex: hex }).is("deleted_at", null);
@@ -6094,7 +6286,7 @@ export default function App() {
     {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)} openSurveyKey={surveyToOpen} onSurveyOpened={() => setSurveyToOpen(null)}
       me={authedUser} onUserPatch={patchUser} onDiscover={() => { if (profileView) closeProfile(); setDiscoverFilter("people"); setActiveTab("discover"); }} />}
     {activeTab === "discover" && <DiscoverTab initialFilter={discoverFilter} myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
-    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
+    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} onSwapProduct={handleSwapProduct} onFixDetails={handleFixDetails} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {profileView && (
       <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId}
         onBack={closeProfile} currentUserId={authedUser?.id} onAddProduct={handleAddProduct}
