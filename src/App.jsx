@@ -446,8 +446,100 @@ function ProductThumb({ product, width = "100%", height = "100%", radius = 0, fo
 }
 
 // ─── COMPACT PRODUCT CARD ────────────────────────────────────────────────────
-// Shades (beta): saved on the cabinet item, not the catalog. 6 quick colors; the name is what matters.
-const SHADE_DOTS = ["#F1D3C0", "#D9A47E", "#8A5A3C", "#E8A0A8", "#B5475B", "#7A2E3E"];
+// Shades: saved on the cabinet item. The list to pick from is the brand's own (from its site via the brand
+// backfill → products.metadata.shades, plus shades our finder has photographed → product_shades).
+// A dot only shows when we know the real color; no generic swatches.
+const brandShadeCache = new Map();
+function useBrandShades(productId) {
+  const [list, setList] = useState(() => brandShadeCache.get(productId) || null);
+  useEffect(() => {
+    if (!productId || brandShadeCache.has(productId)) { setList(brandShadeCache.get(productId) || null); return; }
+    let live = true;
+    Promise.all([
+      supabase.from("products").select("metadata").eq("id", productId).maybeSingle(),
+      supabase.from("product_shades").select("name, hex, status").eq("product_id", productId),
+    ]).then(([a, b]) => {
+      const out = new Map();
+      (a?.data?.metadata?.shades || []).forEach(x => x?.name && out.set(shadeKey(x.name), { name: x.name, hex: x.hex || null }));
+      (b?.data || []).filter(x => x.name && x.status === "found").forEach(x => {
+        const k = shadeKey(x.name); out.set(k, { name: out.get(k)?.name || x.name, hex: x.hex || out.get(k)?.hex || null });
+      });
+      const arr = [...out.values()];
+      brandShadeCache.set(productId, arr);
+      if (live) setList(arr);
+    }).catch(() => live && setList([]));
+    return () => { live = false; };
+  }, [productId]);
+  return list;   // null while loading
+}
+
+// Change your shade (one) or add other shades you own (several). Brand list when we have it, typing when we don't.
+function ShadePicker({ product, mode, current, owned = [], onPick, onCancel }) {
+  const shades = useBrandShades(product.id);
+  const [q, setQ] = useState("");
+  const [typed, setTyped] = useState(null);         // null = list; string = typing
+  const [picked, setPicked] = useState(() => new Set());
+  const multi = mode === "add";
+  const ownedKeys = new Set(owned.map(shadeKey));
+  const list = (shades || []).filter(s => !q.trim() || s.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const typing = typed !== null || (shades && shades.length === 0);
+  const togglePick = (s) => setPicked(prev => { const n = new Set(prev); n.has(s.name) ? n.delete(s.name) : n.add(s.name); return n; });
+  const submitTyped = () => { const n = (typed || "").trim().slice(0, 60); if (n) onPick([{ name: n, hex: null }]); };
+  const title = multi ? "Add another shade" : (current ? "Change shade" : "Your shade");
+  const inputStyle = { flex: 1, minWidth: 0, height: 44, padding: "0 12px", border: "1.5px solid #E5E0D8", borderRadius: 10, fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", background: "#FFF" };
+  return (
+    <div style={{ animation: "fadeUp 0.22s ease" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+        <button onClick={onCancel} aria-label="Back" style={{ border: "none", background: "none", fontSize: 13, color: "#8B6F47", padding: "6px 0", cursor: "pointer" }}>← Back</button>
+        {multi && picked.size > 0 && <span style={{ fontSize: 12, color: "#999" }}>{picked.size} picked</span>}
+      </div>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#1A1A1A" }}>{title}</div>
+      <div style={{ fontSize: 12, color: "#AAA", marginBottom: 14 }}>{product.brand} {product.name}</div>
+      {shades === null ? (
+        <div style={{ fontSize: 13, color: "#AAA", padding: "18px 0" }}>Loading shades…</div>
+      ) : typing ? (
+        <>
+          {shades.length === 0 && <div style={{ fontSize: 13, color: "#888", marginBottom: 10 }}>We don't have this one's shades yet — type yours as it's written on the product.</div>}
+          <div style={{ display: "flex", gap: 8 }}>
+            <input autoFocus value={typed || ""} onChange={e => setTyped(e.target.value)} onKeyDown={e => e.key === "Enter" && submitTyped()} maxLength={60}
+              placeholder="e.g. Nude Lace, 220N, Espresso" aria-label="Shade name" style={inputStyle} />
+            <button onClick={submitTyped} disabled={!(typed || "").trim()} style={{ padding: "0 16px", borderRadius: 10, border: "none", background: (typed || "").trim() ? "#1A1A1A" : "#CCC", color: "#FFF", fontSize: 14 }}>{multi ? "Add" : "Save"}</button>
+          </div>
+          {shades.length > 0 && <button onClick={() => setTyped(null)} style={{ marginTop: 12, border: "none", background: "none", padding: 0, color: "#8B6F47", fontSize: 13, cursor: "pointer" }}>Pick from the list instead</button>}
+        </>
+      ) : (
+        <>
+          {shades.length > 8 && <input value={q} onChange={e => setQ(e.target.value)} placeholder={`Search ${shades.length} shades`} aria-label="Search shades" style={{ ...inputStyle, width: "100%", flex: "none", marginBottom: 8, boxSizing: "border-box" }} />}
+          <div role="listbox" aria-multiselectable={multi} style={{ maxHeight: "42dvh", overflowY: "auto", margin: "0 -4px" }}>
+            {list.map(s => {
+              const isCurrent = !multi && shadeKey(s.name) === shadeKey(current);
+              const have = multi && ownedKeys.has(shadeKey(s.name));
+              const on = multi ? picked.has(s.name) : isCurrent;
+              return (
+                <button key={s.name} role="option" aria-selected={on} disabled={have}
+                  onClick={() => multi ? togglePick(s) : onPick([s])}
+                  style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "11px 8px", border: "none", borderBottom: "0.5px solid #F3F0EB", background: on ? "#FAF6F0" : "none", textAlign: "left", cursor: have ? "default" : "pointer", opacity: have ? 0.45 : 1, transition: "background 0.15s" }}>
+                  <span style={{ width: 22, display: "flex", justifyContent: "center" }}>{s.hex ? <ShadeDot hex={s.hex} size={18} ring /> : null}</span>
+                  <span style={{ flex: 1, fontSize: 15, color: "#1A1A1A" }}>{s.name}</span>
+                  {have ? <span style={{ fontSize: 11, color: "#999" }}>in your cabinet</span>
+                    : on ? <span aria-hidden="true" style={{ fontSize: 14, color: "#1A1A1A", animation: "popIn 0.2s ease" }}>✓</span> : null}
+                </button>
+              );
+            })}
+            {!list.length && <div style={{ fontSize: 13, color: "#AAA", padding: "14px 8px" }}>No shade matches "{q}"</div>}
+          </div>
+          <button onClick={() => setTyped(q)} style={{ marginTop: 12, border: "none", background: "none", padding: 0, color: "#8B6F47", fontSize: 13, cursor: "pointer" }}>Not listed? Type it</button>
+          {multi && (
+            <button onClick={() => onPick((shades || []).filter(s => picked.has(s.name)))} disabled={!picked.size}
+              style={{ width: "100%", marginTop: 16, padding: 14, borderRadius: 12, border: "none", background: picked.size ? "#1A1A1A" : "#CCC", color: "#FFF", fontSize: 14, fontWeight: 500, transition: "background 0.2s" }}>
+              {picked.size ? `Add ${picked.size} shade${picked.size === 1 ? "" : "s"}` : "Pick the shades you have"}
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 // Shades: all makeup, but only hair COLOR products in haircare (a mousse or shampoo has no shade)
 const HAIR_COLOR = /\b(dye|hair colou?r|root (touch|cover)|toner|colou?ring|henna|bleach|lightener|tint|semi-permanent|demi-permanent|colou?r[- ]depositing|hair gloss|gloss\+)\b/i;
 const HAIR_CARE_FOR_COLOR = /\bcolou?r[- ]?(safe|protect|care|treated)|for colou?r/i;   // shampoo FOR colored hair has no shade
@@ -560,22 +652,21 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
 // ─── PRODUCT DETAIL MODAL ────────────────────────────────────────────────────
 const NOTE_MAX = 280;
 
-function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
+function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, ownedShades = [], owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
   const [shade, setShade]       = useState(product?.shade || "");
   const [shadeHex, setShadeHex] = useState(product?.shadeHex || "");
-  const [shadeDraft, setShadeDraft] = useState(product?.shade || "");
-  const [editingShade, setEditingShade] = useState(false);
   const sheetShade = useShadePhoto(product?.id, shade);
-  const [moreShade, setMoreShade] = useState(null);   // "" = box open
-  const addMoreShade = () => { const n = (moreShade || "").trim().slice(0, 60); if (!n) return; onAddShade?.(product, n); setMoreShade(null); onClose?.(); };
+  const [shadePicker, setShadePicker] = useState(null);   // null | "change" | "add"
   const saveShade = async (name, hex) => {
     const n = (name || "").trim().slice(0, 60), h = hex || "";
-    if (n === shade && h === shadeHex) { setEditingShade(false); return; }
+    if (n === shade && h === shadeHex) { setShadePicker(null); return; }
     const ok = await onSaveShade?.(product, n || null, n ? (h || null) : null);
     if (ok === false) { toastError("Couldn't save the shade — try again"); return; }
-    setShade(n); setShadeHex(n ? h : ""); setShadeDraft(n); setEditingShade(false);
+    setShade(n); setShadeHex(n ? h : ""); setShadePicker(null);
     toast(n ? "Shade saved" : "Shade removed");
   };
+  const addShades = (list) => { list.forEach(s => onAddShade?.(product, s.name)); setShadePicker(null); onClose?.(); };
+  const canEditShade = isOwn && !!onSaveShade;
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving]           = useState(false);
   const [note, setNote]                   = useState(product?.note || "");
@@ -621,7 +712,11 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
           : <button onClick={() => setConfirmRemove(true)} style={{ width: "100%", padding: "12px", background: "none", border: "1px solid rgba(212,112,112,0.3)", borderRadius: 12, color: "#D47070", fontSize: 13, fontWeight: 500, cursor: "pointer" }}>Remove from cabinet</button>
       )}
     >
-      {confirmRemove ? (
+      {shadePicker ? (
+        <ShadePicker product={product} mode={shadePicker} current={shade} owned={[shade, ...(ownedShades || [])].filter(Boolean)}
+          onCancel={() => setShadePicker(null)}
+          onPick={(list) => shadePicker === "add" ? addShades(list) : saveShade(list[0]?.name, list[0]?.hex)} />
+      ) : confirmRemove ? (
         <div style={{ animation: "fadeUp 0.25s ease" }}>
           <div style={{ textAlign: "center", marginBottom: 24 }}>
             <div style={{ width: 56, height: 56, borderRadius: "50%", background: "#FFF0EB", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px" }}>
@@ -654,47 +749,23 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#BBB", fontFamily: "'DM Mono', monospace", marginBottom: 3 }}>{product.brand}</div>
             <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: isArchived ? "#888" : "#1A1A1A", lineHeight: 1.2, marginBottom: 4, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{product.name}</div>
             <div style={{ fontSize: 12, color: "#AAA" }}>{categoryLabel}{product.price ? ` · ${product.price}` : ""}</div>
-            {shade && <div style={{ marginTop: 8 }}><ShadeChip shade={shade} hex={shadeHex || sheetShade?.hex} /></div>}
+            {(shade || (canEditShade && needsShade(product))) && (
+              <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                {canEditShade
+                  ? <button onClick={() => setShadePicker("change")} aria-label={shade ? `Shade: ${shade}. Change shade` : "Add your shade"}
+                      style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, background: shade ? "#F5EEE4" : "none", border: shade ? "none" : "1.5px dashed #D9CFC2", borderRadius: 14, padding: "5px 12px", color: shade ? "#1A1A1A" : "#8B6F47", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+                      <ShadeDot hex={shadeHex || sheetShade?.hex} />{shade || "+ Add your shade"}
+                      {shade && <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ marginLeft: 2 }}><path d="M2.5 4l2.5 2.5L7.5 4" stroke="#8B6F47" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+                    </button>
+                  : <ShadeChip shade={shade} hex={shadeHex || sheetShade?.hex} />}
+                {canEditShade && shade && onAddShade && (
+                  <button onClick={() => setShadePicker("add")} style={{ border: "none", background: "none", padding: 0, color: "#8B6F47", fontSize: 13, cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>+ Another shade</button>
+                )}
+                {canEditShade && product.shadeFromScan && shade && <span style={{ fontSize: 11, color: "#999" }}>from your photo</span>}
+              </div>
+            )}
             {ownerId && <div style={{ marginTop: 12 }}><SocialBar ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} productName={product.name} /></div>}
           </div>
-
-          {isOwn && onSaveShade && (shade || needsShade(product)) && (
-            <div style={{ border: "1.5px solid #EDE9E3", borderRadius: 14, padding: "12px 14px", background: "#FFF", marginBottom: 14 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", color: "#8B6F47" }}>YOUR SHADE</span>
-                {product.shadeFromScan && shade && !editingShade && <span style={{ fontSize: 11, color: "#999" }}>from your photo</span>}
-              </div>
-              {editingShade || !shade ? (
-                <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-                  <input value={shadeDraft} onChange={e => setShadeDraft(e.target.value)} onKeyDown={e => e.key === "Enter" && saveShade(shadeDraft, shadeHex)} maxLength={60} placeholder="e.g. Nude Lace, 220N, Espresso"
-                    style={{ flex: 1, minWidth: 0, padding: "10px 12px", border: "1.5px solid #E5E0D8", borderRadius: 10, fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", background: "#FFF" }} />
-                  <button onClick={() => saveShade(shadeDraft, shadeHex)} disabled={!shadeDraft.trim() && !shade} style={{ padding: "0 14px", borderRadius: 10, border: "none", background: "#1A1A1A", color: "#FFF", fontSize: 13, fontWeight: 500 }}>Save</button>
-                </div>
-              ) : (
-                <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
-                  {shadeHex ? <ShadeDot hex={shadeHex} size={22} ring /> : null}
-                  <span style={{ flex: 1, fontSize: 16, color: "#1A1A1A" }}>{shade}</span>
-                  <button onClick={() => { setShadeDraft(shade); setEditingShade(true); }} style={{ border: "none", background: "none", color: "#8B6F47", fontSize: 13, padding: 0 }}>Edit</button>
-                </div>
-              )}
-              {(shade || shadeDraft.trim()) && (
-                <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
-                  {SHADE_DOTS.map(c => (
-                    <button key={c} aria-label={`Color ${c}`} aria-pressed={shadeHex === c} onClick={() => shade && !editingShade ? saveShade(shade, shadeHex === c ? "" : c) : setShadeHex(shadeHex === c ? "" : c)}
-                      style={{ width: 24, height: 24, borderRadius: "50%", background: c, border: "none", padding: 0, cursor: "pointer", boxShadow: shadeHex === c ? "0 0 0 2px #FFF, 0 0 0 4px #1A1A1A" : "inset 0 0 0 1px rgba(0,0,0,0.06)" }} />
-                  ))}
-                  <span style={{ fontSize: 11, color: "#999" }}>pick a color</span>
-                </div>
-              )}
-              {shade && !editingShade && onAddShade && (moreShade === null
-                ? <button onClick={() => setMoreShade("")} style={{ marginTop: 12, border: "none", background: "none", padding: "6px 0", color: "#8B6F47", fontSize: 13, fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>+ I have another shade of this</button>
-                : <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                    <input autoFocus value={moreShade} onChange={e => setMoreShade(e.target.value)} onKeyDown={e => e.key === "Enter" && addMoreShade()} maxLength={60} placeholder="Which shade?" aria-label="Another shade to add"
-                      style={{ flex: 1, minWidth: 0, height: 42, padding: "0 12px", borderRadius: 10, border: "1.5px solid #E5E0D8", fontSize: 16, fontFamily: "'Jost', sans-serif" }} />
-                    <button onClick={addMoreShade} disabled={!moreShade.trim()} style={{ height: 42, padding: "0 14px", borderRadius: 10, border: "none", background: moreShade.trim() ? "#1A1A1A" : "#CCC", color: "#FFF", fontSize: 14, fontFamily: "'Jost', sans-serif" }}>Add</button>
-                  </div>)}
-            </div>
-          )}
 
           {isOwn && (
             <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
@@ -2104,7 +2175,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
       {showEditProfile  && <EditProfileScreen user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
       {showPrivacy      && <PrivacySettingsSheet user={user} onClose={() => setShowPrivacy(false)} onUpdate={(patch) => onUpdateUser({ ...user, ...patch })} />}
-      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownerId={user?.id} ownerHandle={handle} />}
+      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownedShades={products.filter(x => x.id === selectedProduct.id && x.shade).map(x => x.shade)} ownerId={user?.id} ownerHandle={handle} />}
     </div>
   );
 }
