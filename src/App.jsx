@@ -2594,7 +2594,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
   }, [loading, promptData.prompts, survey.loaded, survey.due, openPromptId, openSurveyKey]);
   // Answers from other people, as Feed cards
   const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => promptData.people[a.user_id] && !isLateAnswer(a, promptData.prompts)).slice(0, 15).map(a => ({
-    id: "answer-" + a.id, kind: "answer", mine: a.user_id === currentUserId, createdAt: a.created_at,   // matches the time AnswerRow shows answer: a, person: promptData.people[a.user_id], products: promptData.products,
+    id: "answer-" + a.id, kind: "answer", mine: a.user_id === currentUserId, createdAt: a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,   // createdAt matches the time AnswerRow shows
     question: promptData.prompts?.find(p => p.id === a.prompt_id)?.question || "",
   }));
   const stream = capStreaks([...posts, ...answerPosts].sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt)));
