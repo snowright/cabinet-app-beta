@@ -155,7 +155,7 @@ export default async function handler(req, res) {
       headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
         model: mode === "product" ? (process.env.SCAN_PRODUCT_MODEL || "claude-sonnet-5-5") : MODEL,
-        max_tokens: 2000,
+        max_tokens: mode === "product" ? 2000 : 6000,   // shelves and order screenshots list many products
         messages: [{ role: "user", content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
           { type: "text", text: `${PROMPTS[mode]}${back}\n\n${FORMAT}${brandHint}` },
@@ -166,7 +166,14 @@ export default async function handler(req, res) {
     const out = await r.json();
     await logUsage("scan", mode, { messages: [{ content: [{ type: "image" }] }] }, out);
     const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
-    const json = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+    let json;
+    try { json = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); }
+    catch {   // reply cut off: keep every product it finished
+      const start = text.indexOf("["), end = text.lastIndexOf("},");
+      if (start < 0 || end < start) throw new Error("unreadable reply");
+      json = { items: JSON.parse(text.slice(start, end + 1) + "]") };
+      console.warn("[scan] reply cut off, kept", json.items.length, "items", mode);
+    }
     const seen = new Set();
     items = (Array.isArray(json.items) ? json.items : []).map(i => ({
       brand: clean(i.brand, 80), product: clean(i.product), type: clean(i.type, 40), shade: clean(i.shade, 60),
@@ -174,7 +181,8 @@ export default async function handler(req, res) {
       category: clean(i.category, 20), guess: clean(i.guess), confidence: ["high", "medium", "low"].includes(i.confidence) ? i.confidence : "low",
     })).map(i => ({ ...i, partial: !i.product }))   // brand-only ("Milani · lipstick"): the app looks it up by photo
       .filter(i => (i.product || i.brand) && !seen.has((i.brand + "|" + (i.product || i.type)).toLowerCase()) && seen.add((i.brand + "|" + (i.product || i.type)).toLowerCase())).slice(0, 30);
-  } catch {
+  } catch (e) {
+    console.error("[scan] read failed", mode, e && e.message);
     return res.status(502).json({ error: "We couldn't read that photo — try again with better light" });
   }
   const msRead = Date.now() - tRead;
