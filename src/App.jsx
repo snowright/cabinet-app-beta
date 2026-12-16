@@ -3177,9 +3177,9 @@ function PromptsView({ data, me, onOpen, onAnswer }) {
   );
 }
 
-function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowChange, followVersion = 0 }) {
+function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowChange, followVersion = 0 , initialFilter = "all" }) {
   const [query, setQuery]                 = useState("");
-  const [activeFilter, setActiveFilter]   = useState("all");
+  const [activeFilter, setActiveFilter]   = useState(initialFilter);   // "people" when opened from "See cabinets like yours"
   const [activeCategory, setActiveCategory] = useState(null);
   const [categoryResults, setCategoryResults] = useState([]);
   const [addedIds, setAddedIds]           = useState(new Set(myProducts.map(p => p.id)));
@@ -5268,6 +5268,7 @@ function AuthGate({ onAuthenticated }) {
 export default function App() {
   const [authedUser, setAuthedUser]     = useState(null);
   const [activeTab, setActiveTab]       = useState("feed");
+  const [discoverFilter, setDiscoverFilter] = useState("all");   // which Discover pill opens first
   const [cabinetTheme, setCabinetTheme] = useState(CABINET_THEMES[0]);
   const [myProducts, setMyProducts]     = useState([]);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -5655,8 +5656,8 @@ export default function App() {
 
   return shell(<>
     {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)}
-      me={authedUser} onUserPatch={patchUser} onDiscover={() => { if (profileView) closeProfile(); setActiveTab("discover"); }} />}
-    {activeTab === "discover" && <DiscoverTab myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
+      me={authedUser} onUserPatch={patchUser} onDiscover={() => { if (profileView) closeProfile(); setDiscoverFilter("people"); setActiveTab("discover"); }} />}
+    {activeTab === "discover" && <DiscoverTab initialFilter={discoverFilter} myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
     {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {profileView && (
       <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId}
@@ -5667,6 +5668,6 @@ export default function App() {
     {needsAgree && <AgreeSheet user={authedUser} onDone={patchUser} />}
     {showNotifyAsk && termsSettled && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {} setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={ownedIndex(myProducts)} />}
-    <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
+    <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); if (t === "discover") setDiscoverFilter("all"); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
   </>);
 }
