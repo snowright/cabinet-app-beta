@@ -157,7 +157,7 @@ Give up to 3 distinct products, best first. Only products that are plausibly wha
   // 3. Match each to the catalog
   const candidates = await Promise.all(picks.map(async (c) => {
     try {
-      const r = await sb(`/rest/v1/rpc/match_catalog`, { method: "POST", body: JSON.stringify({ p_brand: c.brand, p_name: c.product, p_limit: 1 }) });
+      const r = await sb(`/rest/v1/rpc/match_catalog`, { method: "POST", body: JSON.stringify({ p_brand: c.brand, p_name: c.product, p_limit: 1, p_type: typeHint || "" }) });
       const top = r.ok ? (await r.json())[0] : null;
       return { ...c, catalog: top && top.score >= 0.8 ? top : null };
     } catch { return { ...c, catalog: null }; }

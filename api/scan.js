@@ -67,8 +67,9 @@ async function resolveBrand(brand) {
   return hit || null;
 }
 
-async function matchCatalog(brand, name) {
-  const r = await sb(`/rest/v1/rpc/match_catalog`, { method: "POST", body: JSON.stringify({ p_brand: brand, p_name: name, p_limit: 3 }) }).catch(() => null);
+async function matchCatalog(brand, name, type = "") {
+  // p_type lets the catalog tell a cleansing bar from an eye mask (see the match_guards migration)
+  const r = await sb(`/rest/v1/rpc/match_catalog`, { method: "POST", body: JSON.stringify({ p_brand: brand, p_name: name, p_limit: 3, p_type: type || "" }) }).catch(() => null);
   return r?.ok ? await r.json() : [];
 }
 
@@ -184,10 +185,10 @@ export default async function handler(req, res) {
     if (hit) i = { ...i, brand: hit.name, known_brand: true };
     if (i.partial) {
       if (!i.guess) return { ...i, candidates: [] };
-      const c = await matchCatalog(i.brand, i.guess);
+      const c = await matchCatalog(i.brand, i.guess, i.type);
       return { ...i, candidates: c.filter(x => x.score >= 0.5).slice(0, 2) };   // shown as "Is this …?", never auto-added
     }
-    const [byBoth, byName] = await Promise.all([matchCatalog(i.brand, i.product), matchCatalog("", i.product)]);
+    const [byBoth, byName] = await Promise.all([matchCatalog(i.brand, i.product, i.type), matchCatalog("", i.product, i.type)]);
     const seen = new Set(); const candidates = [];
     for (const c of [...byBoth, ...byName.filter(c => c.score >= 0.6 && c.brand.toLowerCase() !== (i.brand || "").toLowerCase()).map(c => ({ ...c, score: Math.min(c.score, 0.79), brand_differs: true }))])   // a different brand is always a "Did you mean…?", never an auto-match
       if (!seen.has(c.product_id) && seen.add(c.product_id)) candidates.push(c);
@@ -220,7 +221,8 @@ export default async function handler(req, res) {
   // 3. Log (no image, just what was found, as text) — feeds the catalog-demand list and quick-add's "From the scan"
   const unmatched = matched.filter(m => !(m.candidates[0]?.score >= 0.5)).map(m => ({ brand: m.brand, product: m.product || m.type }));
   sb(`/rest/v1/scan_log`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
-    user_id: userId, mode, found: matched.length, matched: matched.length - unmatched.length, unmatched, items: recall,
+    // matched = sure matches only (≥0.8); an "Is this…?" guess isn't a match until the person says yes
+    user_id: userId, mode, found: matched.length, matched: matched.filter(m => m.candidates[0]?.score >= 0.8).length, unmatched, items: recall,
   }) }).catch(() => {});
 
   return res.status(200).json({ items: matched });

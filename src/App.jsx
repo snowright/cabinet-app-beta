@@ -1052,7 +1052,8 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
 // "Is this…?" (confirm), "Add it" (new to the catalog) or "Flip it" (brand-only: read the back label).
 function scanRow(it, key, ownedIds, seen) {
   const top = it.candidates?.[0];
-  const base = { key, brand: it.brand, product: it.product, category: it.category, type: it.type, shade: it.shade || "" };
+  const base = { key, brand: it.brand, product: it.product, category: it.category, type: it.type, shade: it.shade || "",
+    named: !it.partial && !!it.product && it.confidence !== "low" };   // the label gave a real name: "No" = a different product, add it as new
   if (it.partial) return it.candidates?.length
     ? { ...base, kind: "confirm", flippable: true, options: it.candidates.slice(0, 2).map(toCardProduct) }   // a guess from its look
     : { ...base, kind: "partial" };
@@ -1150,8 +1151,9 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
     update(row.key, { kind: owned ? "owned" : "ready", checked: !owned, stay: row.stay || !["ready", "owned"].includes(row.kind), chosen: { ...product, shade: product.shade || row.shade || "" } });
   };
   const addNew = async (row) => {
+    if (!row.brand || !row.product) { setTypeRow(row); return; }   // never save a product under "Unknown": ask for what's missing
     update(row.key, { busy: true });
-    const { data, error } = await supabase.rpc("submit_product", { p_brand: row.brand || "Unknown", p_name: row.product, p_category: CATEGORIES.some(c => c.id === row.category) ? row.category : "other" });
+    const { data, error } = await supabase.rpc("submit_product", { p_brand: row.brand, p_name: row.product, p_category: CATEGORIES.some(c => c.id === row.category) ? row.category : "other" });
     if (error) { update(row.key, { busy: false }); toastError(addErrorMsg(error)); return; }
     const { data: p } = await supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").eq("id", data?.[0]?.product_id).maybeSingle();
     if (!p) { update(row.key, { busy: false }); return; }
@@ -1177,6 +1179,9 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
       const data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.error || "Couldn't read that — try again");
       const it = data.items?.[0];
+      // the back usually repeats less of the name than the front: never trade a fuller read for a thinner one
+      const wc = (t) => (t || "").trim().split(/\s+/).filter(Boolean).length;
+      if (row.product && it && wc(it.product) < wc(row.product)) { update(row.key, { reading: false }); toast("The front had the full name. Keeping that one"); return; }
       const next = it && scanRow({ ...it, brand: it.brand || row.brand }, row.key, ownedIds, null);
       if (!next || next.kind === "partial") { update(row.key, { reading: false, tried: true }); toast("Still couldn't read the name — try typing it"); return; }
       setRows(rs => rs.map(x => x.key === row.key ? { ...next, fromBack: true, stay: true } : x));
@@ -1262,7 +1267,9 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
           {r.options.length === 1
             ? <button onClick={() => pick(r, r.options[0])} style={{ ...solid, flex: 1 }}>Yes, add it</button>
             : r.options.map(o => <button key={o.id} onClick={() => pick(r, o)} style={{ ...ghost, height: 36, fontSize: 12, border: "1.5px solid #E5E0D8" }}>{o.name}</button>)}
-          <button onClick={() => setFlipRow(r)} style={r.options.length === 1 ? { ...ghost, flex: 1 } : { background: "none", border: "none", color: "#6B5636", fontSize: 12, height: 36, padding: "0 6px" }}>{r.options.length === 1 ? "No, flip it over" : "Neither · flip it"}</button>
+          {r.named
+            ? <button disabled={r.busy} onClick={() => addNew(r)} style={r.options.length === 1 ? { ...ghost, flex: 1 } : { background: "none", border: "none", color: "#6B5636", fontSize: 12, height: 36, padding: "0 6px" }}>{r.options.length === 1 ? "No, add as new" : "Neither · add as new"}</button>
+            : <button onClick={() => setFlipRow(r)} style={r.options.length === 1 ? { ...ghost, flex: 1 } : { background: "none", border: "none", color: "#6B5636", fontSize: 12, height: 36, padding: "0 6px" }}>{r.options.length === 1 ? "No, flip it over" : "Neither · flip it"}</button>}
         </div>
       </div>);
     if (r.kind === "partial") return (
@@ -1323,7 +1330,8 @@ function LensSheet({ phase, hint, picks, preview, ownedIds, onClose, onDone, onM
       let card = null;
       if (choice.catalog) card = toCardProduct(choice.catalog);
       else {
-        const { data, error } = await supabase.rpc("submit_product", { p_brand: choice.brand || "Unknown", p_name: choice.product, p_category: CATEGORIES.some(c => c.id === choice.category) ? choice.category : "makeup" });
+        if (!choice.brand) { setBusy(false); onManual(); return; }   // no brand: let them type it rather than saving "Unknown"
+        const { data, error } = await supabase.rpc("submit_product", { p_brand: choice.brand, p_name: choice.product, p_category: CATEGORIES.some(c => c.id === choice.category) ? choice.category : "makeup" });
         if (error) throw error;
         const { data: p } = await supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").eq("id", data?.[0]?.product_id).maybeSingle();
         if (!p) throw new Error("not found");
