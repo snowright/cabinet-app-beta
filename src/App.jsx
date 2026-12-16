@@ -1517,10 +1517,11 @@ function InCabinetChip({ label = "In your cabinet" }) {
   return <span style={{ background: "#E8F3EC", color: "#1F5C38", fontSize: 10, padding: "3px 8px", borderRadius: 20, fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap" }}>{label}</span>;
 }
 
-// Bursts of adds: 3+ adds from one person, each within 3h of the next.
-// Products with a note get their own card, then the first ones added fill up to 2 cards;
-// the rest roll into one "added N more" card. The burst stays together as one unit in the Feed.
-const BURST_MIN = 3, BURST_SINGLES = 2, BURST_GAP_MS = 3 * 60 * 60 * 1000;
+// Bursts of adds: 3+ adds from one person in one session (a 45-min gap starts a new burst).
+// Products with a note get their own card, then the newest adds fill up to 2 cards;
+// the rest roll into one "added N more" card. The burst stays together as one unit in the Feed,
+// sorted by its newest add, and every card in it shows that same time (time shown = time sorted by).
+const BURST_MIN = 3, BURST_SINGLES = 2, BURST_GAP_MS = 45 * 60 * 1000;
 function rollupAdds(posts) {
   const sorted = [...posts].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   const groups = new Map();   // post id -> group array (only "added" posts), newest first
@@ -1538,16 +1539,14 @@ function rollupAdds(posts) {
     if (!g || g.length < BURST_MIN) { out.push(p); continue; }
     if (done.has(g)) continue;
     done.add(g);
-    const burstId = "burst-" + g[0].id, at = g[0].createdAt;
-    const firstAdded = [...g].reverse();
-    const noted = firstAdded.filter(x => x.note);
-    const singles = [...noted, ...firstAdded.filter(x => !x.note)].slice(0, Math.max(BURST_SINGLES, noted.length));
-    let rest = firstAdded.filter(x => !singles.includes(x));
+    const burstId = "burst-" + g[0].id, at = g[0].createdAt, time = timeAgo(at);   // g is newest first
+    const noted = g.filter(x => x.note);
+    const singles = [...noted, ...g.filter(x => !x.note)].slice(0, Math.max(BURST_SINGLES, noted.length));
+    let rest = g.filter(x => !singles.includes(x));
     if (rest.length < 2) { singles.push(...rest); rest = []; }   // never "added 1 more"
-    const ordered = firstAdded.filter(x => singles.includes(x));
-    ordered.forEach(x => out.push({ ...x, burstId, createdAt: at }));
-    if (rest.length) out.push({ ...rest[rest.length - 1], id: "rollup-" + g[0].id, kind: "rollup", burstId, createdAt: at,
-      items: rest.reverse().map(x => x.product), count: rest.length, more: true });
+    g.filter(x => singles.includes(x)).forEach(x => out.push({ ...x, burstId, createdAt: at, time }));
+    if (rest.length) out.push({ ...rest[0], id: "rollup-" + g[0].id, kind: "rollup", burstId, createdAt: at, time,
+      items: rest.map(x => x.product), count: rest.length, more: true });
   }
   return out;
 }
@@ -2595,7 +2594,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
   }, [loading, promptData.prompts, survey.loaded, survey.due, openPromptId, openSurveyKey]);
   // Answers from other people, as Feed cards
   const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => promptData.people[a.user_id] && !isLateAnswer(a, promptData.prompts)).slice(0, 15).map(a => ({
-    id: "answer-" + a.id, kind: "answer", mine: a.user_id === currentUserId, createdAt: a.updated_at || a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,
+    id: "answer-" + a.id, kind: "answer", mine: a.user_id === currentUserId, createdAt: a.created_at,   // matches the time AnswerRow shows answer: a, person: promptData.people[a.user_id], products: promptData.products,
     question: promptData.prompts?.find(p => p.id === a.prompt_id)?.question || "",
   }));
   const stream = capStreaks([...posts, ...answerPosts].sort((x, y) => new Date(y.createdAt) - new Date(x.createdAt)));
