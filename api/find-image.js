@@ -543,4 +543,4 @@ export default async function handler(req, res) {
 }
 
 // Shared with api/find-shade.js (same rules, same house format)
-export { galleryFor, variantNamedIn, photosOfVariant, shopifySearch, nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout, PASSES };
+export { galleryFor, variantNamedIn, photosOfVariant, shopifySearch, nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, bestFrom, toCloudinary, hostOf, isBlocked, withTimeout, PASSES };

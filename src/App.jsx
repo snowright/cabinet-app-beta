@@ -891,6 +891,17 @@ function useImageUpdates(onFound) {
   }, []);
   return (productId) => imageStore.pending.has(productId);   // isPending(id)
 }
+// A product from a brand new to the catalog: ask the server to bring in the rest of that brand's lineup
+// (server checks the brand is new and hasn't been filled yet, so calling this for any add is cheap).
+const brandFillAsked = new Set();
+async function fillBrandFor(productId) {
+  if (!productId || brandFillAsked.has(productId)) return;
+  brandFillAsked.add(productId);
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    fetch("/api/backfill-brands", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ productId }) }).catch(() => {});
+  } catch {}
+}
 async function findImageFor(productId) {
   if (!productId || imageStore.pending.has(productId)) return null;
   imageStore.pending.add(productId); imageStore.emit({ productId, pending: true });
@@ -1073,6 +1084,7 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
     if (p) {
       onAdded(p); onClose();
       if (!data?.[0]?.matched && !p.image_url) findImageFor(p.id);   // fills in the photo shortly after
+      if (!data?.[0]?.matched) fillBrandFor(p.id);
     }
   };
   const submit = async () => {
@@ -1231,6 +1243,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
     const card = toCardProduct(p);
     pick(row, card);
     if (!card.image_url) findImageFor(card.id);   // background: the row updates itself when the photo lands
+    if (!data?.[0]?.matched) fillBrandFor(card.id);
   };
   const photoPending = useImageUpdates((id, url) => setRows(rs => rs.map(r => r.chosen?.id === id && !r.chosen.image_url ? { ...r, chosen: { ...r.chosen, image_url: url } } : r)));
   const [showReady, setShowReady] = useState(false);
@@ -1408,6 +1421,7 @@ function LensSheet({ phase, hint, picks, preview, ownedIds, onClose, onDone, onM
         if (!p) throw new Error("not found");
         card = toCardProduct(p);
         if (!card.image_url) findImageFor(card.id);
+        if (!data?.[0]?.matched) fillBrandFor(card.id);
       }
       if (ownedIds?.has(card.id)) { toast("Already in your cabinet"); onClose(); return; }
       onDone([{ ...card, shade: choice.shade || "" }]);

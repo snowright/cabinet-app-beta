@@ -47,6 +47,10 @@
     {
       "path": "/api/audit-photos",
       "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/backfill-brands",
+      "schedule": "0 5 * * *"
     }
   ]
 }
