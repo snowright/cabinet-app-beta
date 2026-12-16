@@ -212,7 +212,80 @@
     if (error) { console.warn(error.message); return; }
     const scanOf = Object.fromEntries((rec.data || []).map(x => [x.product_id, x]));
     review = (data || []).map(r => ({ ...r, scan: scanOf[r.product_id] || null }));
-    document.getElementById("reviewCount").textContent = review.length ? `(${review.length})` : "";
+    const fq = await sb.rpc("admin_flags_queue");
+    flags = fq.error ? [] : (fq.data || []);
+    if (fq.error) console.warn(fq.error.message);
+    updateReviewCount();
+  }
+  // Flagged by a user (Something's wrong? in the app): wrong photos and brand / name / category suggestions.
+  // They sit at the top of Needs review, outside the bulk select.
+  let flags = [];
+  const REASON = { different_product: "shows a different product", wrong_shade: "wrong shade", bad_photo: "blurry, cropped or not the product alone", other: "something else" };
+  function updateReviewCount() {
+    const n = review.length + flags.length;
+    document.getElementById("reviewCount").textContent = n ? `(${n})` : "";
+  }
+  function dropFlag(id) {
+    flags = flags.filter(f => f.id !== id); updateReviewCount();
+    const card = document.querySelector(`.fcard[data-flag="${CSS.escape(id)}"]`);
+    if (card) { card.classList.add("gone"); setTimeout(() => card.remove(), 250); }
+  }
+  function flagCards() {
+    if (!flags.length) return "";
+    return `<div class="meta" style="margin:0 0 8px;font-weight:600">Flagged by users (${flags.length})</div>` + flags.map(f => {
+      const who = `<span class="pill" style="background:#FDE7D8;color:#8A3B12">Flagged by @${esc(f.submitted_by || "a user")}${f.people > 1 ? ` +${f.people - 1}` : ""}</span>`;
+      const when = new Date(f.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      if (f.kind === "photo") return `
+      <div class="rcard fcard" data-flag="${esc(f.id)}" data-pid="${esc(f.product_id)}" data-kind="photo">
+        ${f.flagged_image_url ? `<img class="thumb" src="${esc(f.flagged_image_url)}" alt="" style="opacity:.55;outline:2px solid #D47070" title="The flagged photo" />` : `<div class="thumb">no img</div>`}
+        <div class="fields">
+          <div><b>${esc(f.brand || "")} · ${esc(f.name)}</b>${f.shade ? ` · ${esc(f.shade)}` : ""}</div>
+          <div class="meta">${who} · wrong photo: ${esc((f.reason || "").split(", ").map(r => REASON[r] || r).join("; "))} · ${when} · in ${f.in_cabinets} cabinet${f.in_cabinets == 1 ? "" : "s"}</div>
+          <div class="meta">${f.outcome && f.outcome.includes("removed") ? "Taken down automatically" : "Still showing; re-checked by the nightly audit"}${f.found_on ? ` · came from ${esc(f.found_on)} (skipped from now on)` : ""}${f.image_url ? " · a new photo is up now" : ""}</div>
+        </div>
+        <div class="actions">
+          <button class="btn primary" data-fact="find">Find new photo</button>
+          <button class="btn" data-fact="upload">Upload photo</button>
+          <button class="btn" data-fact="done">Done</button>
+          <button class="btn" data-fact="dismiss" title="Put the flagged photo back">Photo was fine</button>
+        </div>
+      </div>`;
+      const diff = (label, cur, sug) => sug && sug !== cur ? `<div>${label}: <s>${esc(cur || "—")}</s> → <b>${esc(sug)}</b></div>` : "";
+      return `
+      <div class="rcard fcard" data-flag="${esc(f.id)}" data-pid="${esc(f.product_id)}" data-kind="fix">
+        <div class="thumb">fix</div>
+        <div class="fields">
+          <div><b>${esc(f.brand || "")} · ${esc(f.name)}</b></div>
+          ${diff("Brand", f.brand, f.s_brand)}${diff("Name", f.name, f.s_name)}${diff("Category", f.category, f.s_category)}
+          ${f.note ? `<div class="meta">“${esc(f.note)}”</div>` : ""}
+          <div class="meta">${who} · suggested fix · ${when} · in ${f.in_cabinets} cabinet${f.in_cabinets == 1 ? "" : "s"}</div>
+        </div>
+        <div class="actions">
+          <button class="btn primary" data-fact="apply">Apply</button>
+          <button class="btn danger" data-fact="reject">Reject</button>
+        </div>
+      </div>`;
+    }).join("") + `<div class="meta" style="margin:16px 0 8px;font-weight:600">New products to approve (${review.length})</div>`;
+  }
+  function wireFlagCards(list) {
+    list.querySelectorAll(".fcard").forEach(card => {
+      const id = card.dataset.flag, pid = card.dataset.pid;
+      card.querySelectorAll("button[data-fact]").forEach(btn => btn.onclick = async () => {
+        const a = btn.dataset.fact;
+        if (a === "find") {
+          btn.disabled = true; btn.textContent = "Searching…";
+          try {
+            const r = await authedFetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: pid }) });
+            const d = await r.json().catch(() => ({}));
+            if (d.found) { toast("New photo from " + (d.source || "the web") + " ✓ — check it, then Done"); await loadReview(); renderReview(); }
+            else { toast(d.error || "No photo found — upload one", true); btn.disabled = false; btn.textContent = "Find new photo"; }
+          } catch { btn.disabled = false; btn.textContent = "Find new photo"; }
+        }
+        if (a === "upload") openWidget(pid, true);
+        if (a === "done" || a === "dismiss") { btn.disabled = true; if (!await act("admin_resolve_photo_flags", { p_product_id: pid, p_action: a }, a === "dismiss" ? "Photo put back ✓" : "Done ✓")) dropFlag(id); else btn.disabled = false; }
+        if (a === "apply" || a === "reject") { btn.disabled = true; if (!await act("admin_resolve_fix", { p_id: id, p_action: a }, a === "apply" ? "Fix applied ✓" : "Rejected")) dropFlag(id); else btn.disabled = false; }
+      });
+    });
   }
   // Actions update the list in place (no reload, you keep your place). The full catalog is
   // refetched only when you next open another tab.
@@ -225,7 +298,7 @@
   }
   function dropCard(id) {
     review = review.filter(r => r.product_id !== id); selected.delete(id);
-    document.getElementById("reviewCount").textContent = review.length ? `(${review.length})` : "";
+    updateReviewCount();
     const card = document.querySelector(`.rcard[data-id="${CSS.escape(id)}"]`);
     if (card) { card.classList.add("gone"); setTimeout(() => { card.remove(); if (!review.length) renderReview(); }, 250); }
     updateBulkBar();
@@ -273,13 +346,13 @@
   function renderReview() {
     const list = document.getElementById("list");
     list.innerHTML = `<div style="display:flex;gap:10px;align-items:center;margin:0 0 12px"><button class="btn" id="checkNames">Check names now</button>
-      <span class="meta">Runs nightly at midnight too: compares new products with the brand's own site. Suggestions show here; nothing is renamed without you.</span></div>` + (review.length ? `
+      <span class="meta">Runs nightly at midnight too: compares new products with the brand's own site. Suggestions show here; nothing is renamed without you.</span></div>` + flagCards() + (review.length ? `
       <div class="bulkbar" id="bulkbar">
         <label><input type="checkbox" id="selAll" /> Select all</label>
         <span class="count"></span>
         <button class="btn primary" id="bulkApprove" disabled>Approve selected</button>
         <button class="btn danger" id="bulkDelete" disabled>Delete selected</button>
-      </div>` : '<div class="loading">Nothing to review 🎉</div>') + review.map(r => `
+      </div>` : (flags.length ? '<div class="loading">No new products to approve</div>' : '<div class="loading">Nothing to review 🎉</div>')) + review.map(r => `
       <div class="rcard${selected.has(r.product_id) ? " selected" : ""}" data-id="${esc(r.product_id)}">
         <label class="pick" title="Select"><input type="checkbox" data-pick ${selected.has(r.product_id) ? "checked" : ""} aria-label="Select ${esc(r.brand)} ${esc(r.name)}" /></label>
         ${r.image_url ? `<img class="thumb" src="${esc(r.image_url)}" alt="" />` : `<div class="thumb">no img</div>`}
@@ -321,7 +394,7 @@
     const bar = document.getElementById("bulkbar");
     if (bar) {
       bar.querySelector("#selAll").onchange = (e) => {
-        list.querySelectorAll(".rcard").forEach(card => {
+        list.querySelectorAll(".rcard:not(.fcard)").forEach(card => {
           card.querySelector("[data-pick]").checked = e.target.checked; card.classList.toggle("selected", e.target.checked);
           e.target.checked ? selected.add(card.dataset.id) : selected.delete(card.dataset.id);
         });
@@ -336,11 +409,12 @@
       };
       updateBulkBar();
     }
+    wireFlagCards(list);
     let lastPicked = null;   // shift-click selects a range
-    list.querySelectorAll(".rcard").forEach(card => {
+    list.querySelectorAll(".rcard:not(.fcard)").forEach(card => {
       const id = card.dataset.id;
       card.querySelector("[data-pick]").onclick = (e) => {
-        const cards = [...list.querySelectorAll(".rcard")], on = e.target.checked;
+        const cards = [...list.querySelectorAll(".rcard:not(.fcard)")], on = e.target.checked;
         const range = e.shiftKey && lastPicked ? cards.slice(Math.min(cards.indexOf(lastPicked), cards.indexOf(card)), Math.max(cards.indexOf(lastPicked), cards.indexOf(card)) + 1) : [card];
         range.forEach(c => { c.querySelector("[data-pick]").checked = on; c.classList.toggle("selected", on); on ? selected.add(c.dataset.id) : selected.delete(c.dataset.id); });
         lastPicked = card; updateBulkBar();
