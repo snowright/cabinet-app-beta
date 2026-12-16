@@ -7,6 +7,7 @@
 // Every decision is written to push_log, which also records opens (for "% opened").
 // Also: { review_digest } from the 6pm scheduler → admins get "N products waiting for review" (no quiet hours/cap).
 // Also: { prompt_id } from the prompt scheduler → one "New prompt" notification per opted-in person.
+// Also: { survey_key } (2026-12-16) → a beta check-in to each opted-in tester it's due for who hasn't finished it.
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
@@ -29,6 +30,7 @@ Deno.serve(async (req) => {
   const reqBody = await req.json().catch(() => ({}));
   if (reqBody.prompt_id) return await sendPrompt(String(reqBody.prompt_id));
   if (reqBody.review_digest) return await sendReviewDigest();
+  if (reqBody.survey_key) return await sendSurvey(String(reqBody.survey_key));
   const { activity_id } = reqBody;
   const { data: a } = await sb.from("activity").select("id, recipient_id, actor_id, kind, product_id, body, read_at").eq("id", activity_id).maybeSingle();
   if (!a) return json({ skipped: "no activity" });
@@ -129,4 +131,32 @@ async function sendReviewDigest() {
     if (sent) people++;
   }
   return json({ waiting: count, people });
+}
+
+// ── beta survey → testers it's due for (live, N days since signup, not finished); quiet hours + cap apply ──
+async function sendSurvey(key: string) {
+  const { data: survey } = await sb.from("surveys").select("id, key, title, intro, show_after_days, status").eq("key", key).maybeSingle();
+  if (!survey || survey.status !== "live") return json({ skipped: "survey not live" });
+  const cutoff = new Date(Date.now() - survey.show_after_days * 864e5).toISOString();
+  const { data: done } = await sb.from("survey_responses").select("user_id").eq("survey_id", survey.id).not("completed_at", "is", null);
+  const finished = new Set((done || []).map((r: any) => r.user_id));
+  const { data: subs } = await sb.from("push_subscriptions").select("id, user_id, endpoint, p256dh, auth").is("revoked_at", null);
+  const byUser = new Map<string, any[]>();
+  for (const s of subs || []) { if (!byUser.has(s.user_id)) byUser.set(s.user_id, []); byUser.get(s.user_id)!.push(s); }
+  let people = 0;
+  for (const [userId, list] of byUser) {
+    if (finished.has(userId)) continue;
+    const { data: me } = await sb.from("profiles").select("timezone, deleted_at, created_at, role, is_test").eq("id", userId).maybeSingle();
+    if (!me || me.deleted_at || me.is_test || me.role === "admin" || me.created_at > cutoff) continue;   // not due: no log
+    const { count: already } = await sb.from("push_log").select("id", { count: "exact", head: true }).eq("recipient_id", userId).eq("activity_id", survey.id).eq("status", "sent");
+    if (already) continue;   // one push per survey per person
+    const log = (status: string, devices = 0) => sb.from("push_log").insert({ recipient_id: userId, activity_id: survey.id, kind: "survey", status, devices });
+    if (isQuiet(me.timezone)) { await log("skipped_quiet"); continue; }
+    if (await overCap(userId)) { await log("skipped_cap"); continue; }
+    const payload = JSON.stringify({ title: survey.title || "Beta check-in", body: survey.intro || "Two minutes. Symone reads every answer.", url: `/?open=survey:${survey.key}&n=${survey.id}`, tag: `survey-${survey.key}` });
+    const sent = await deliver(list, payload);
+    await log(sent ? "sent" : "failed", sent);
+    if (sent) people++;
+  }
+  return json({ survey: survey.key, people });
 }

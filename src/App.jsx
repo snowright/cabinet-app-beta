@@ -2335,7 +2335,7 @@ function AnswerFeedCard({ post, index, ownedIds }) {
 const SURVEY_SNOOZE_MS = 20 * 3600e3;
 const surveySnoozeKey = (key) => `cabinet_survey_snooze_${key}`;
 function useSurvey(userId) {
-  const [state, setState] = useState({ due: null, preview: null });
+  const [state, setState] = useState({ due: null, preview: null, loaded: false });
   const load = async () => {
     if (!userId) return;
     const previewKey = new URLSearchParams(location.search).get("survey");
@@ -2351,7 +2351,7 @@ function useSurvey(userId) {
     const due = (surveys || []).filter(s => s.status === "live" && days >= s.show_after_days && !done.has(s.id) && !snoozed(s.key))
       .sort((a, b) => b.show_after_days - a.show_after_days)[0] || null;   // only the latest one that's due
     const preview = previewKey ? (surveys || []).find(s => s.key === previewKey) || null : null;
-    setState({ due, preview });
+    setState({ due, preview, loaded: true });
   };
   useEffect(() => { load(); }, [userId]);
   return { ...state, reload: load, clearPreview: () => setState(s => ({ ...s, preview: null })) };
@@ -2442,7 +2442,7 @@ function SurveySheet({ survey, userId, preview = false, onClose, onDone }) {
 }
 
 // ─── FEED TAB ────────────────────────────────────────────────────────────────
-function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = null, onPromptOpened, me = null, onUserPatch, onDiscover }) {
+function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = null, onPromptOpened, openSurveyKey = null, onSurveyOpened, me = null, onUserPatch, onDiscover }) {
   const [dnaSeed, setDnaSeed] = useState(null);        // the answer tapped on the card → opens the catch-up sheet
   const [dnaSnoozed, setDnaSnoozed] = useState(null);  // { until, count } of the snooze just made (for Undo)
   const snoozeDna = async () => {
@@ -2475,6 +2475,39 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
     if (p) { const mine = answersFor(promptData.answers, p.id).some(a => a.user_id === currentUserId); mine ? setPromptSheet(p.id) : setAnswering(p); }
     onPromptOpened?.();
   }, [openPromptId, promptData.prompts]);
+  useEffect(() => {   // opened from a survey notification or link (?open=survey:<key>)
+    if (!openSurveyKey) return;
+    supabase.from("surveys").select("*").eq("key", openSurveyKey).maybeSingle().then(({ data }) => {
+      if (data) setSurveyOpen({ survey: data, preview: data.status !== "live" });
+      onSurveyOpened?.();
+    });
+  }, [openSurveyKey]);
+  // Attention sheet (2026-12-16): once per app visit, open the one thing we most want a person to
+  // see. A due survey first, else a new prompt they haven't answered (shown with friends' answers).
+  // Each item opens on its own only once per device; the Feed card stays for later.
+  const attentionTried = useRef(false);
+  useEffect(() => {
+    if (attentionTried.current || loading || !promptData.prompts || !survey.loaded || !currentUserId) return;
+    if (openPromptId || openSurveyKey || surveyOpen || promptSheet || answering || dnaSeed) return;
+    let shownThisVisit = false;
+    try { shownThisVisit = sessionStorage.getItem("cabinet_attention_shown") === "1"; } catch {}
+    if (shownThisVisit) { attentionTried.current = true; return; }
+    const seen = (k) => { try { return localStorage.getItem(k) === "1"; } catch { return true; } };
+    const mark = (k) => { try { localStorage.setItem(k, "1"); sessionStorage.setItem("cabinet_attention_shown", "1"); } catch {} };
+    const newPrompt = livePrompt && !livePrompt.is_evergreen
+      && !answersFor(promptData.answers, livePrompt.id).some(a => a.user_id === currentUserId) ? livePrompt : null;
+    let open = null;
+    if (survey.due && !seen(`cabinet_auto_survey_${survey.due.key}`)) {
+      const due = survey.due;
+      open = () => { mark(`cabinet_auto_survey_${due.key}`); setSurveyOpen({ survey: due, preview: false }); };
+    } else if (newPrompt && !seen(`cabinet_auto_prompt_${newPrompt.id}`)) {
+      open = () => { mark(`cabinet_auto_prompt_${newPrompt.id}`); setPromptSheet(newPrompt.id); };
+    }
+    if (!open) return;
+    attentionTried.current = true;
+    const t = setTimeout(open, 1200);   // let the Feed land first
+    return () => clearTimeout(t);
+  }, [loading, promptData.prompts, survey.loaded, survey.due, openPromptId, openSurveyKey]);
   // Answers from other people, as Feed cards
   const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => promptData.people[a.user_id] && !isLateAnswer(a, promptData.prompts)).slice(0, 15).map(a => ({
     id: "answer-" + a.id, kind: "answer", mine: a.user_id === currentUserId, createdAt: a.updated_at || a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,
@@ -5592,6 +5625,7 @@ export default function App() {
   const [followVersion, setFollowVersion] = useState(0);    // bump → Discover reloads who you follow
   const [ownProductToOpen, setOwnProductToOpen] = useState(null);
   const [promptToOpen, setPromptToOpen] = useState(null);
+  const [surveyToOpen, setSurveyToOpen] = useState(null);   // a survey key from a notification or link
   useImageUpdates((id, url) => setMyProducts(prev => prev.map(withImage(id, url))));
   const [showNotifyAsk, setShowNotifyAsk] = useState(false);
   useEffect(() => {
@@ -5653,6 +5687,7 @@ export default function App() {
     if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val), 300);
     else if (kind === "user" && val) setTimeout(() => openProfile({ username: val }), 300);
     else if (kind === "prompt" && val) { setProfileView(null); setActiveTab("feed"); setPromptToOpen(val); }
+    else if (kind === "survey" && val) { setProfileView(null); setActiveTab("feed"); setSurveyToOpen(val); }
   };
   // App was closed: the link arrived in the address (saved above), handled once signed in
   useEffect(() => {
@@ -5968,7 +6003,7 @@ export default function App() {
   if (!authedUser) return shell(<AuthGate onAuthenticated={handleAuthenticated} />);
 
   return shell(<>
-    {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)}
+    {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)} openSurveyKey={surveyToOpen} onSurveyOpened={() => setSurveyToOpen(null)}
       me={authedUser} onUserPatch={patchUser} onDiscover={() => { if (profileView) closeProfile(); setDiscoverFilter("people"); setActiveTab("discover"); }} />}
     {activeTab === "discover" && <DiscoverTab initialFilter={discoverFilter} myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
     {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
