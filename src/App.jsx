@@ -1599,6 +1599,30 @@ function BeautyDNA({ skinType: rawSkin, skinConcerns = [], hairType, undertone =
   );
 }
 
+// One slim row (design #13 own cabinet, #17 someone else's). Skin + undertone dot, hair, and on your own
+// cabinet a 🔒 count for private concerns and a dashed "+" pill for what's missing. Taps open Edit profile.
+const dnaSkinLabel = (skin, tone) => [realSkin(skin), UNDERTONES.find(u => u[1] === tone)?.[0]].filter(Boolean).join(" · ");
+const dnaHairLabel = (hair, sub, thick) => [[hair, (sub || "").toUpperCase()].filter(Boolean).join(" "), HAIR_THICKNESS.find(h => h[1] === thick)?.[0]].filter(Boolean).join(" · ");
+function DNARow({ skinType, undertone, hairType, hairSubtype, hairThickness, privateCount = 0, own = false, onEdit }) {
+  const skin = dnaSkinLabel(skinType, undertone), hair = hairType ? dnaHairLabel(hairType, hairSubtype, hairThickness) : "";
+  const dot = UNDERTONE_DOTS[realTone(undertone)];
+  if (!own && !skin && !hair) return null;
+  const Tag = own ? "button" : "span";
+  const base = { height: 28, padding: "0 10px", borderRadius: 14, fontFamily: "'DM Mono', monospace", fontSize: 10.5, display: "inline-flex", alignItems: "center", gap: 6, whiteSpace: "nowrap", flexShrink: 0, cursor: own ? "pointer" : "default" };
+  const tap = own ? { onClick: onEdit } : {};
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+      {skin
+        ? <Tag {...tap} style={{ ...base, background: "#FBF1E6", border: "1px solid #F0D9BF", color: "#8B6F47" }}>{dot && <span aria-hidden="true" style={{ width: 9, height: 9, borderRadius: 5, background: dot }} />}{skin}</Tag>
+        : own && <button onClick={onEdit} style={{ ...base, background: "transparent", border: "1px dashed #C8B8A2", color: "#8B6F47" }}>+ skin</button>}
+      {own && privateCount > 0 && <button onClick={onEdit} aria-label={`${privateCount} private skin concerns, only you see these`} style={{ ...base, background: "#F5F1EC", border: "1px solid #E5E0D8", color: "#767676", gap: 4 }}>🔒 {privateCount}</button>}
+      {hair
+        ? <Tag {...tap} style={{ ...base, background: "#F2F8F4", border: "1px solid #C0DBC8", color: "#4A7C59" }}>◉ {hair}</Tag>
+        : own && <button onClick={onEdit} style={{ ...base, background: "transparent", border: "1px dashed #C8B8A2", color: "#8B6F47" }}>+ hair</button>}
+    </div>
+  );
+}
+
 function dnaPill({ bg, border, color }) {
   return { display: "inline-flex", alignItems: "center", padding: "4px 10px", borderRadius: 20, fontSize: 10, fontFamily: "'DM Mono', monospace", letterSpacing: "0.04em", whiteSpace: "nowrap", flexShrink: 0, background: bg, border: `1px solid ${border}`, color };
 }
@@ -1861,7 +1885,8 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
           <div><div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{user.followingCount || 0}</div><div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>following</div></div>
         </div>
 
-        <BeautyDNA skinType={user?.skinType} skinConcerns={user?.skinConcerns} hairType={[user?.hairType, (user?.hairSubtype || "").toUpperCase()].filter(Boolean).join(" ")} undertone={user?.undertone} concernsPrivate={!user?.concernsPublic} />
+        <DNARow own skinType={user?.skinType} undertone={user?.undertone} hairType={user?.hairType} hairSubtype={user?.hairSubtype} hairThickness={user?.hairThickness}
+          privateCount={user?.concernsPublic ? 0 : (user?.skinConcerns || []).length} onEdit={() => setShowEditProfile(true)} />
 
         {isBeta && (
           <div style={{ marginBottom: 12 }}>
@@ -2927,8 +2952,35 @@ function PeopleSection({ people, followedIds, onFollowToggle, full = false, onSe
 }
 
 // ─── USER PROFILE VIEW ───────────────────────────────────────────────────────
-function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddProduct, ownedIds = new Set(), initialProductId = null }) {
+// "You're both Combination and warm" (design #17): only what's really shared, header only
+function InCommon({ dna, me, theirName, common = 0 }) {
+  if (!dna || !me) return null;
+  const parts = [];
+  if (realSkin(me.skinType) && realSkin(dna.skin_type) === realSkin(me.skinType)) parts.push(realSkin(me.skinType));
+  if (realTone(me.undertone) && realTone(dna.undertone) === realTone(me.undertone)) parts.push(`${realTone(me.undertone)}-toned`);
+  if (me.hairType && dna.hair_type === me.hairType) parts.push(me.hairSubtype && dna.hair_subtype === me.hairSubtype ? `${me.hairType} ${me.hairSubtype.toUpperCase()}` : me.hairType);
+  if (!parts.length && !common) return null;
+  const line = parts.length ? `You're both ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]}` : `${common} ${common === 1 ? "product" : "products"} in common`;
+  const sub = parts.length && common ? `+ ${common} ${common === 1 ? "product" : "products"} in common` : !me.hairType && dna.hair_type ? `${theirName} is ${dnaHairLabel(dna.hair_type, dna.hair_subtype)} · add your hair to compare` : null;
+  return (
+    <section aria-label="What you have in common" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 16, background: "#1A140F", color: "#FDFAF7", marginBottom: 16, animation: "fadeUp 0.45s cubic-bezier(.22,1,.36,1) .1s both" }}>
+      <span aria-hidden="true" style={{ fontSize: 16, color: "#C8B8A2" }}>✦</span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 14, fontWeight: 600, textTransform: "none" }}>{line}</span>
+        {sub && <span style={{ display: "block", fontSize: 12, color: "#C8B8A2", marginTop: 2 }}>{sub}</span>}
+      </span>
+    </section>
+  );
+}
+
+function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddProduct, ownedIds = new Set(), initialProductId = null, me = null }) {
   const [tab, setTab]                         = useState("cabinet");
+  const [dna, setDna]                         = useState(null);   // their public Beauty DNA (profiles_public)
+  useEffect(() => {
+    if (!user.id) return;
+    supabase.from("profiles_public").select("skin_type, undertone, hair_type, hair_subtype, hair_thickness").eq("id", user.id).maybeSingle()
+      .then(({ data, error }) => { if (error) console.warn("[their dna]", error.message); else setDna(data || null); });
+  }, [user.id]);
   const [following, setFollowing]             = useState(false);
   const [followerCount, setFollowerCount]     = useState(user.followers || 0);
   const [loadingFollow, setLoadingFollow]     = useState(false);
@@ -3058,6 +3110,8 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
               </div>
             </div>
           </div>
+          {dna && <DNARow skinType={dna.skin_type} undertone={dna.undertone} hairType={dna.hair_type} hairSubtype={dna.hair_subtype} hairThickness={dna.hair_thickness} />}
+          <InCommon dna={dna} me={me} theirName={(user.name || "").split(" ")[0] || "them"} common={loadingProducts ? 0 : products.filter(p => ownedIds.has(p.id)).length} />
           <div style={{ display: "flex", gap: 0, borderBottom: "1.5px solid #EDE9E3", marginBottom: 20 }}>
             {[{ id: "cabinet", label: "🪞 Cabinet" }, { id: "posts", label: "⚡ Posts" }].map(t => (
               <button key={t.id} onClick={() => setTab(t.id)} style={{ flex: 1, background: "none", border: "none", padding: "10px 0", fontSize: 13, fontWeight: 500, color: tab === t.id ? "#1A1A1A" : "#BBB", borderBottom: tab === t.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, transition: "all 0.2s" }}>{t.label}</button>
@@ -5662,7 +5716,7 @@ export default function App() {
     {profileView && (
       <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId}
         onBack={closeProfile} currentUserId={authedUser?.id} onAddProduct={handleAddProduct}
-        ownedIds={ownedIndex(myProducts)}
+        ownedIds={ownedIndex(myProducts)} me={authedUser}
         onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
     )}
     {needsAgree && <AgreeSheet user={authedUser} onDone={patchUser} />}
