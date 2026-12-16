@@ -1640,181 +1640,351 @@ const SKIN_TYPES   = ["Normal", "Dry", "Oily", "Combination", "Sensitive"];
 const HAIR_TYPES   = ["Straight", "Wavy", "Curly", "Coily"];   // profiles.hair_type = pattern (2026-12-15); detail in hair_subtype / hair_thickness / hair_goals
 const SKIN_CONCERN_OPTIONS = ["Acne", "Dryness", "Hyperpigmentation", "Fine lines", "Redness", "Sensitivity", "Uneven texture", "Pores"];
 
-function EditProfileModal({ user, onClose, onUpdate }) {
-  const [displayName,   setDisplayName]   = useState(user?.name?.includes("@") ? user.name.split("@")[0] : user?.name || "");
-  const [username,      setUsername]      = useState((user?.handle || "").replace("@", ""));
-  const [cabinetName,   setCabinetName]   = useState(user?.cabinetName || "");
-  const [bio,           setBio]           = useState(user?.bio || "");
-  const [skinType,      setSkinType]      = useState(user?.skinType && user.skinType !== "unknown" ? user.skinType : "");
-  const [hairType,      setHairType]      = useState(user?.hairType || "");
-  const [skinConcerns,  setSkinConcerns]  = useState(user?.skinConcerns || []);
-  const [concernsPublic, setConcernsPublic] = useState(!!user?.concernsPublic);
-  const [concernsConsent, setConcernsConsent] = useState(!!user?.concernsConsentAt);
-  const [avatarUrl,     setAvatarUrl]     = useState(user?.avatarUrl || null);
-  const [uploading,     setUploading]     = useState(false);
-  const [saving,        setSaving]        = useState(false);
-  const [errors,        setErrors]        = useState({});
-  const fileRef = useRef(null);
+// ─── EDIT PROFILE (designs #14–16, Dec 16) ───────────────────────────────────
+// Full screen with grouped rows. The top Save covers name, handle, cabinet name, bio and photo.
+// Skin and Hair open their own screens and save on their own button, then come back here with a
+// toast and the row flashing green. Cancel asks first only when something was typed.
+const fmtDay = (iso) => { try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" }); } catch { return ""; } };
+const groupCard = { background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 16, padding: "0 14px" };
+const groupLabel = { margin: "0 0 8px 4px", fontFamily: "'DM Mono', monospace", fontSize: 10, fontWeight: 500, letterSpacing: "0.1em", color: "#767676" };
+const chevron = <span aria-hidden="true" style={{ color: "#A8A097", fontSize: 18 }}>›</span>;
 
-  const BIO_MAX = 120;
-
-  const toggleConcern = (concern) => {
-    setSkinConcerns(prev =>
-      prev.includes(concern) ? prev.filter(c => c !== concern)
-      : prev.length < 3 ? [...prev, concern] : prev
-    );
+function EditProfileScreen({ user, onClose, onUpdate }) {
+  const firstName = (n) => (n || "").split(" ")[0];
+  const init = {
+    displayName: user?.name?.includes("@") ? user.name.split("@")[0] : user?.name || "",
+    username: (user?.handle || "").replace("@", ""),
+    cabinetName: user?.cabinetName || "",
+    bio: user?.bio || "",
+    avatarUrl: user?.avatarUrl || null,
   };
+  const [form, setForm]         = useState(init);
+  const [view, setView]         = useState("hub");          // hub | skin | hair
+  const [flash, setFlash]       = useState(null);           // "skin" | "hair" row that just saved
+  const [confirm, setConfirm]   = useState(false);
+  const [privacy, setPrivacy]   = useState(false);
+  const [invite, setInvite]     = useState(false);
+  const [invites, setInvites]   = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [saving, setSaving]     = useState(false);
+  const [errors, setErrors]     = useState({});
+  const fileRef = useRef(null);
+  const BIO_MAX = 120;
+  const dirty = Object.keys(init).some(k => (form[k] || "") !== (init[k] || ""));
+  const set = (k) => (val) => { setForm(f => ({ ...f, [k]: val })); setErrors(e => ({ ...e, [k]: null })); };
 
-  const handleAvatarPick = async (e) => {
+  // Back-swipe / browser back closes a sub-screen first, then the editor
+  const viewRef = useRef("hub"); viewRef.current = view;
+  const closeRef = useRef(onClose); closeRef.current = onClose;
+  useEffect(() => {
+    window.history.pushState({ cabinetEdit: true }, "");
+    const onPop = () => {
+      if (viewRef.current !== "hub") { window.history.pushState({ cabinetEdit: true }, ""); setView("hub"); return; }
+      closeRef.current();
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  useEffect(() => { supabase.rpc("my_invites").then(({ data }) => data && setInvites(data)); }, []);
+  useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 1700); return () => clearTimeout(t); }, [flash]);
+
+  const close = () => { try { if (window.history.state?.cabinetEdit) window.history.back(); else onClose(); } catch { onClose(); } };
+  const cancel = () => dirty ? setConfirm(true) : close();
+
+  const pickAvatar = async (e) => {
     const file = e.target.files?.[0];
     if (!file || !user?.id) return;
-    if (file.size > 2 * 1024 * 1024) { setErrors(p => ({ ...p, avatar: "Max 2MB" })); return; }
-    setUploading(true);
-    setErrors(p => ({ ...p, avatar: null }));
-    const { error: uploadError } = await supabase.storage.from("avatars").upload(user.id, file, { upsert: true, contentType: file.type });
-    if (uploadError) { setErrors(p => ({ ...p, avatar: "Upload failed — try again" })); setUploading(false); return; }
+    if (file.size > 2 * 1024 * 1024) { setErrors(p => ({ ...p, avatar: "Photos can be up to 2MB" })); return; }
+    setUploading(true); setErrors(p => ({ ...p, avatar: null }));
+    const { error } = await supabase.storage.from("avatars").upload(user.id, file, { upsert: true, contentType: file.type });
+    if (error) { setErrors(p => ({ ...p, avatar: "Upload failed. Try again." })); setUploading(false); return; }
     const { data: { publicUrl } } = supabase.storage.from("avatars").getPublicUrl(user.id);
-    setAvatarUrl(publicUrl + "?t=" + Date.now());
+    set("avatarUrl")(publicUrl + "?t=" + Date.now());
     setUploading(false);
   };
 
   const save = async () => {
+    if (!dirty || saving) return;
     const e = {};
-    if (!displayName.trim()) e.displayName = "Name is required";
-    if (!username.trim()) e.username = "Handle is required";
-    else if (!/^[a-z0-9_]+$/.test(username)) e.username = "Lowercase, numbers, underscores only";
-    if (bio.length > BIO_MAX) e.bio = `${bio.length - BIO_MAX} chars over limit`;
-    if (skinConcerns.length && !concernsConsent) e.concerns = "Check the box to save concerns, or clear them";
+    if (!form.displayName.trim()) e.displayName = "Add your name";
+    if (!form.username.trim()) e.username = "Add a handle";
+    else if (!/^[a-z0-9_]+$/.test(form.username)) e.username = "Lowercase letters, numbers and _ only";
     if (Object.keys(e).length) { setErrors(e); return; }
     setSaving(true);
-    const finalCabinetName = cabinetName.trim() || `${displayName.trim().split(" ")[0]}'s Cabinet`;
-    if (user?.id) {
-      const { error } = await supabase.from("profiles").update({
-        display_name:  displayName.trim(),
-        username:      username.trim(),
-        bio:           bio.trim() || null,
-        cabinet_name:  finalCabinetName,
-        skin_type:     skinType || null,
-        skin_concerns: skinConcerns,
-        concerns_public: concernsPublic,
-        hair_type:     hairType || null,
-        ...(hairType !== (user?.hairType || "") ? { hair_subtype: null } : {}),   // a new pattern clears the old 3b-style detail
-        avatar_url:    avatarUrl,
-      }).eq("id", user.id);
-      const newConsent = skinConcerns.length > 0 && concernsConsent && !user?.concernsConsentAt;
-      if (!error && newConsent) { const { error: ce } = await supabase.rpc("record_consent", { p_terms_version: null, p_concerns: true }); if (ce) console.warn("[concerns consent]", ce.message); }
-
-      if (error) {
-        console.warn("[EditProfile] save error:", error.message);
-        setErrors({ displayName: "Save failed — " + error.message });
-        setSaving(false);
-        return;
-      }
-
-      // ✅ Self-profile read — stays on profiles (self-only policy allows this)
-      const { data: fresh } = await supabase.from("profiles")
-        .select("id, username, display_name, avatar_url, bio, skin_type, skin_concerns, concerns_public, hair_type, cabinet_name, role")
-        .eq("id", user.id)
-        .maybeSingle();
-
-      setSaving(false);
-      onUpdate({
-        ...user,
-        name:         fresh?.display_name  || displayName.trim(),
-        handle:       fresh?.username      ? "@" + fresh.username : "@" + username.trim(),
-        cabinetName:  fresh?.cabinet_name  || finalCabinetName,
-        bio:          fresh?.bio           || null,
-        skinType:     fresh?.skin_type     || null,
-        skinConcerns: fresh?.skin_concerns || [],
-        concernsPublic: !!fresh?.concerns_public,
-        hairType:     fresh?.hair_type     || null,
-        ...(hairType !== (user?.hairType || "") ? { hairSubtype: null } : {}),
-        ...(newConsent ? { concernsConsentAt: new Date().toISOString() } : {}),
-        avatarUrl:    fresh?.avatar_url    || avatarUrl,
-      });
-      toast("Profile updated");
-    } else {
-      setSaving(false);
+    const cabinetName = form.cabinetName.trim() || `${firstName(form.displayName.trim())}'s Cabinet`;
+    const { error } = await supabase.from("profiles").update({
+      display_name: form.displayName.trim(), username: form.username.trim(), bio: form.bio.trim() || null,
+      cabinet_name: cabinetName, avatar_url: form.avatarUrl,
+    }).eq("id", user.id);
+    setSaving(false);
+    if (error) {
+      if (error.code === "23505") setErrors({ username: `@${form.username} is taken` });
+      else { console.warn("[EditProfile] save:", error.message); toastError(); }
+      return;
     }
-    onClose();
+    onUpdate({ ...user, name: form.displayName.trim(), handle: "@" + form.username.trim(), cabinetName, bio: form.bio.trim() || null, avatarUrl: form.avatarUrl });
+    toast("Profile updated");
+    close();
   };
 
-  const initials = displayName.split(/[\s._-]/).map(n => n[0]).filter(Boolean).join("").slice(0, 2).toUpperCase() || "ME";
-  const fieldLabel = (text) => <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.08em", textTransform: "uppercase", color: "#AAA", marginBottom: 6 }}>{text}</div>;
-  const fieldInput = (props) => <input {...props} style={{ width: "100%", padding: "11px 13px", background: "#FFF", border: `1.5px solid ${errors[props.name] ? "#E07070" : "#E5E0D8"}`, borderRadius: 10, fontSize: 13, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", boxSizing: "border-box", ...(props.style || {}) }} onFocus={e => e.target.style.borderColor = "#C8B8A2"} onBlur={e => e.target.style.borderColor = errors[props.name] ? "#E07070" : "#E5E0D8"} />;
-  const errMsg = (key) => errors[key] ? <div style={{ fontSize: 11, color: "#E07070", marginTop: 4, fontFamily: "'DM Mono', monospace" }}>{errors[key]}</div> : null;
+  const subSaved = (what, patch) => {
+    onUpdate({ ...user, ...patch });
+    setView("hub"); setFlash(what);
+    toast(what === "hair" ? "Hair saved ✓" : "Skin saved ✓");
+  };
 
+  const skinLabel = dnaSkinLabel(user?.skinType, user?.undertone);
+  const nConcerns = (user?.skinConcerns || []).length;
+  const hairLabel = user?.hairType ? dnaHairLabel(user.hairType, user.hairSubtype, user.hairThickness) : "";
+  const left = invites ? (invites.limit == null ? null : Math.max(0, invites.limit - invites.used)) : undefined;
+  const initials = form.displayName.split(/[\s._-]/).map(n => n[0]).filter(Boolean).join("").slice(0, 2).toUpperCase() || "ME";
+  const input = { flex: 1, minWidth: 0, border: "none", background: "none", fontFamily: "'Jost', sans-serif", fontSize: 15, color: "#1A1A1A", padding: 0, outline: "none" };
+  const field = (label, key, extra = {}, last = false) => (
+    <label key={key} style={{ display: "block", borderBottom: last ? "none" : "1px solid #F0EBE4" }}>
+      <span style={{ display: "flex", alignItems: "center", gap: 12, minHeight: 50 }}>
+        <span style={{ width: 96, flexShrink: 0, fontSize: 13, color: "#767676" }}>{label}</span>
+        {extra.prefix}
+        <input value={form[key]} onChange={e => set(key)(extra.clean ? extra.clean(e.target.value) : e.target.value)} placeholder={extra.placeholder} maxLength={extra.max} autoCapitalize={extra.noCaps ? "none" : undefined} autoCorrect={extra.noCaps ? "off" : undefined} style={{ ...input, ...(extra.style || {}) }} />
+      </span>
+      {errors[key] && <span role="alert" style={{ display: "block", margin: "-6px 0 10px 108px", fontSize: 12, color: "#B0413E" }}>{errors[key]}</span>}
+    </label>
+  );
+  const rowStyle = (what) => ({ display: "flex", alignItems: "center", gap: 12, minHeight: 62, width: "calc(100% + 28px)", margin: "0 -14px", padding: "0 14px", border: "none", background: "none", textAlign: "left", fontFamily: "'Jost', sans-serif", color: "#1A1A1A", cursor: "pointer", animation: flash === what ? "dnaFlash 1.6s ease" : "none" });
+
+  const screen = (
+    <div role="dialog" aria-modal="true" aria-label="Edit profile" style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 10000, background: "#FDFAF7", fontFamily: "'Jost', sans-serif", color: "#1A1A1A", display: "flex", flexDirection: "column", animation: "fadeUp 0.25s ease" }}>
+      <style>{`@keyframes dnaFlash{0%{background:#F2F8F4}100%{background:transparent}} @keyframes fadeIn{from{opacity:0}to{opacity:1}} @keyframes pushIn{from{transform:translateX(24px);opacity:0}to{transform:none;opacity:1}} .ep-row:active{background:#F5F1EC}`}</style>
+      {view === "hub" && <>
+        <div style={{ padding: "calc(10px + env(safe-area-inset-top)) 16px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", borderBottom: "0.5px solid #EDE9E3", flexShrink: 0 }}>
+          <button onClick={cancel} style={{ minWidth: 64, height: 44, border: "none", background: "none", padding: 0, fontFamily: "'Jost', sans-serif", fontSize: 15, color: "#666", textAlign: "left", cursor: "pointer" }}>Cancel</button>
+          <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600 }}>Edit profile</h1>
+          <button onClick={save} disabled={!dirty || saving} style={{ minWidth: 64, height: 44, border: "none", background: "none", padding: 0, fontFamily: "'Jost', sans-serif", fontSize: 15, fontWeight: 600, color: dirty ? "#1A1A1A" : "#B5ADA3", textAlign: "right", cursor: dirty ? "pointer" : "default" }}>{saving ? "Saving…" : "Save"}</button>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "18px 20px calc(34px + env(safe-area-inset-bottom))" }}>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, marginBottom: 22 }}>
+            <button onClick={() => fileRef.current?.click()} aria-label="Change photo" style={{ position: "relative", border: "none", background: "none", padding: 0, cursor: "pointer" }}>
+              <Avatar avatarUrl={form.avatarUrl} initials={initials} size={84} />
+              <span aria-hidden="true" style={{ position: "absolute", right: 0, bottom: 0, width: 26, height: 26, borderRadius: 13, background: uploading ? "#AAA" : "#1A1A1A", border: "2px solid #FDFAF7", color: "#FFF", fontSize: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                {uploading ? <span style={{ width: 10, height: 10, border: "1.5px solid rgba(255,255,255,0.3)", borderTopColor: "#FFF", borderRadius: "50%", display: "inline-block", animation: "spin 0.7s linear infinite" }} /> : "✎"}
+              </span>
+            </button>
+            <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" style={{ display: "none" }} onChange={pickAvatar} />
+            <button onClick={() => fileRef.current?.click()} style={{ minHeight: 36, border: "none", background: "none", fontFamily: "'Jost', sans-serif", fontSize: 13.5, fontWeight: 500, color: "#8B6F47", cursor: "pointer" }}>Change photo</button>
+            {errors.avatar && <span role="alert" style={{ fontSize: 12, color: "#B0413E" }}>{errors.avatar}</span>}
+          </div>
+
+          <h2 style={groupLabel}>PROFILE</h2>
+          <div style={{ ...groupCard, marginBottom: 22 }}>
+            {field("Name", "displayName", { placeholder: "Your name", max: 60 })}
+            {field("Handle", "username", { noCaps: true, max: 30, placeholder: "yourhandle", clean: v => v.toLowerCase().replace(/[^a-z0-9_]/g, ""), prefix: <span style={{ color: "#C8B8A2", fontWeight: 600, marginRight: -8 }}>@</span> })}
+            {field("Cabinet name", "cabinetName", { max: 40, placeholder: `${firstName(form.displayName) || "My"}'s Cabinet`, style: { fontFamily: "'Cormorant Garamond', serif", fontSize: 17, fontWeight: 600 } })}
+            <label style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "14px 0 12px" }}>
+              <span style={{ width: 96, flexShrink: 0, fontSize: 13, color: "#767676", paddingTop: 2 }}>Bio</span>
+              <span style={{ flex: 1, display: "flex", flexDirection: "column", gap: 4 }}>
+                <textarea rows={2} value={form.bio} onChange={e => set("bio")(e.target.value.slice(0, BIO_MAX))} placeholder="Skincare minimalist. Fragrance maximalist…" style={{ ...input, lineHeight: 1.45, resize: "none" }} />
+                <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#A8A097", textAlign: "right" }}>{form.bio.length} / {BIO_MAX}</span>
+              </span>
+            </label>
+          </div>
+
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", margin: "0 4px 8px" }}>
+            <h2 style={{ ...groupLabel, margin: 0 }}>BEAUTY DNA</h2>
+            <span style={{ fontSize: 11.5, color: "#8B6F47" }}>Shown on your cabinet</span>
+          </div>
+          <div style={{ ...groupCard, marginBottom: 8, overflow: "hidden" }}>
+            <button className="ep-row" onClick={() => setView("skin")} style={{ ...rowStyle("skin"), borderBottom: "1px solid #F0EBE4" }}>
+              <span aria-hidden="true" style={{ width: 34, height: 34, flexShrink: 0, borderRadius: 10, background: "#F5F1EC", display: "flex", alignItems: "center", justifyContent: "center" }}><span style={{ width: 14, height: 14, borderRadius: 7, background: UNDERTONE_DOTS[realTone(user?.undertone)] || "#E5E0D8" }} /></span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, fontWeight: 500 }}>Skin {!skinLabel && <AddTag />}</span>
+                <span style={{ display: "block", fontSize: 12.5, color: "#767676" }}>{[skinLabel || "Type and undertone", nConcerns ? `${nConcerns} private concern${nConcerns > 1 ? "s" : ""}` : ""].filter(Boolean).join(" · ")}</span>
+              </span>
+              {chevron}
+            </button>
+            <button className="ep-row" onClick={() => setView("hair")} style={rowStyle("hair")}>
+              <span aria-hidden="true" style={{ width: 34, height: 34, flexShrink: 0, borderRadius: 10, background: "#F5F1EC", display: "flex", alignItems: "center", justifyContent: "center" }}><svg width="18" height="18" viewBox="0 0 28 28" fill="none" stroke="#8B6F47" strokeWidth="2" strokeLinecap="round"><path d={(HAIR_PATTERNS.find(p => p.label === user?.hairType) || HAIR_PATTERNS[2]).path} /></svg></span>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, fontWeight: 500 }}>Hair {!hairLabel && <AddTag />}</span>
+                <span style={{ display: "block", fontSize: 12.5, color: "#767676" }}>{hairLabel || "Find your hair twins"}</span>
+              </span>
+              {chevron}
+            </button>
+          </div>
+          <p style={{ margin: "0 4px 22px", fontSize: 12, lineHeight: 1.45, color: "#767676" }}>Others see skin type, undertone and hair pattern. 🔒 Concerns and hair goals stay private, used only for matching.</p>
+
+          <h2 style={groupLabel}>ACCOUNT</h2>
+          <div style={{ ...groupCard, overflow: "hidden" }}>
+            <button className="ep-row" onClick={() => setPrivacy(true)} style={{ ...rowStyle(), minHeight: 52, fontSize: 15, borderBottom: "1px solid #F0EBE4" }}><span aria-hidden="true">🔒</span><span style={{ flex: 1 }}>Privacy &amp; data</span>{chevron}</button>
+            <button className="ep-row" onClick={() => setInvite(true)} style={{ ...rowStyle(), minHeight: 52, fontSize: 15 }}>
+              <span aria-hidden="true">✉</span><span style={{ flex: 1 }}>Invite friends</span>
+              {left !== undefined && <span style={{ fontSize: 12.5, color: "#767676" }}>{left === null ? "Unlimited" : `${left} left`}</span>}
+              {chevron}
+            </button>
+          </div>
+        </div>
+      </>}
+
+      {view === "skin" && <EditSkinView user={user} onBack={() => setView("hub")} onSaved={(p) => subSaved("skin", p)} onManage={() => setPrivacy(true)} />}
+      {view === "hair" && <EditHairView user={user} onBack={() => setView("hub")} onSaved={(p) => subSaved("hair", p)} />}
+
+      {confirm && (
+        <div onClick={e => e.target === e.currentTarget && setConfirm(false)} style={{ position: "absolute", inset: 0, zIndex: 2, background: "rgba(26,20,15,0.32)", display: "flex", alignItems: "flex-end", animation: "fadeIn 0.2s ease" }}>
+          <div role="alertdialog" aria-labelledby="discard-title" style={{ width: "100%", maxWidth: 480, margin: "0 auto", background: "#FDFAF7", borderRadius: "22px 22px 0 0", padding: "10px 24px calc(28px + env(safe-area-inset-bottom))", animation: "slideUp 0.3s cubic-bezier(.32,.72,0,1)" }}>
+            <div aria-hidden="true" style={{ width: 36, height: 4, borderRadius: 2, background: "#E0D9CF", margin: "0 auto 18px" }} />
+            <h2 id="discard-title" style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600 }}>Discard your changes?</h2>
+            <p style={{ margin: "6px 0 18px", fontSize: 14, lineHeight: 1.45, color: "#666" }}>Your edits to your name, handle, cabinet name and bio won't be saved. Skin and Hair are already saved.</p>
+            <button autoFocus onClick={() => setConfirm(false)} style={{ width: "100%", height: 52, borderRadius: 14, border: "none", background: "#1A1A1A", color: "#FFF", fontFamily: "'Jost', sans-serif", fontSize: 15, fontWeight: 600, cursor: "pointer" }}>Keep editing</button>
+            <button onClick={() => { setConfirm(false); close(); }} style={{ width: "100%", marginTop: 8, height: 48, border: "none", background: "none", fontFamily: "'Jost', sans-serif", fontSize: 15, fontWeight: 500, color: "#B0413E", cursor: "pointer" }}>Discard</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+  return <>
+    {createPortal(screen, document.body)}
+    {privacy && <PrivacySettingsSheet user={user} onClose={() => setPrivacy(false)} onUpdate={(patch) => onUpdate({ ...user, ...patch })} />}
+    {invite && <InviteSheet user={user} data={invites} onClose={() => setInvite(false)} />}
+  </>;
+}
+
+const AddTag = () => <span style={{ height: 20, padding: "0 8px", borderRadius: 10, background: "#FBF1E6", color: "#8B6F47", fontSize: 11, fontWeight: 600, display: "inline-flex", alignItems: "center" }}>Add</span>;
+
+function SubScreen({ title, sub, onBack, footer, children }) {
+  return <>
+    <div style={{ padding: "calc(10px + env(safe-area-inset-top)) 12px 10px", display: "flex", alignItems: "center", borderBottom: "0.5px solid #EDE9E3", flexShrink: 0 }}>
+      <button onClick={onBack} style={{ height: 44, padding: "0 8px", display: "flex", alignItems: "center", gap: 4, border: "none", background: "none", fontFamily: "'Jost', sans-serif", fontSize: 15, color: "#666", cursor: "pointer" }}><span aria-hidden="true" style={{ fontSize: 20 }}>‹</span> Edit profile</button>
+    </div>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", padding: "18px 24px 20px", display: "flex", flexDirection: "column", gap: 20, animation: "pushIn 0.28s cubic-bezier(.22,1,.36,1)" }}>
+      <div>
+        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.05 }}>{title}</h1>
+        <p style={{ margin: "6px 0 0", fontSize: 14, color: "#666" }}>{sub}</p>
+      </div>
+      {children}
+    </div>
+    <div style={{ padding: "10px 24px calc(20px + env(safe-area-inset-bottom))", borderTop: "0.5px solid #EDE9E3", flexShrink: 0 }}>{footer}</div>
+  </>;
+}
+
+function EditSkinView({ user, onBack, onSaved, onManage }) {
+  const [v, setV] = useState(() => dnaFromUser(user));
+  const [saving, setSaving] = useState(false);
+  const agreedAt = user?.concernsConsentAt || null;
+  const needs = !agreedAt && v.concerns.length > 0;
+  const blocked = needs && !v.consent;
+  const save = async () => {
+    if (blocked || saving) return;
+    setSaving(true);
+    const r = await saveSkinDNA(user?.id, agreedAt ? { ...v, consent: true, agreed: true } : v);
+    setSaving(false);
+    if (!r) { toastError(); return; }
+    onSaved(r);
+  };
   return (
-    <BottomSheet onClose={onClose} maxHeight="92vh" padding="16px 20px 48px">
-      <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 20, paddingBottom: 20, borderBottom: "0.5px solid #EDE9E3" }}>
-        <div style={{ position: "relative", cursor: "pointer" }} onClick={() => fileRef.current?.click()}>
-          <Avatar avatarUrl={avatarUrl} initials={initials} size={64} />
-          <div style={{ position: "absolute", bottom: 0, right: 0, width: 22, height: 22, background: uploading ? "#AAA" : "#1A1A1A", borderRadius: "50%", border: "2px solid #FDFAF7", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, color: "#FFF" }}>
-            {uploading ? <span style={{ width: 10, height: 10, border: "1.5px solid rgba(255,255,255,0.3)", borderTopColor: "#FFF", borderRadius: "50%", display: "inline-block", animation: "spin 0.7s linear infinite" }} /> : "✎"}
-          </div>
-        </div>
-        <input ref={fileRef} type="file" accept="image/jpeg,image/png,image/webp" style={{ display: "none" }} onChange={handleAvatarPick} />
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 500, color: "#1A1A1A", marginBottom: 3 }}>Profile photo</div>
-          <div style={{ fontSize: 11, color: "#AAA", lineHeight: 1.5 }}>JPG, PNG or WebP · Max 2MB</div>
-          {errMsg("avatar")}
-        </div>
-      </div>
+    <SubScreen title="Skin" sub="Type and undertone show on your cabinet." onBack={onBack}
+      footer={<>
+        <AuthBtn label="Save skin" onClick={save} loading={saving} disabled={blocked} />
+        {needs && <div style={{ marginTop: 8, textAlign: "center", fontSize: 11.5, color: "#767676" }}>{v.consent ? "Agreed. Your concerns stay private." : "Tick the box to save concerns, or clear them to save just type and undertone"}</div>}
+      </>}>
+      <SkinFields v={v} set={(p) => setV(x => ({ ...x, ...p }))} publicHints agreedAt={agreedAt} onManage={onManage} />
+    </SubScreen>
+  );
+}
 
-      <div style={{ marginBottom: 14 }}>{fieldLabel("Full name")}{fieldInput({ name: "displayName", value: displayName, onChange: e => setDisplayName(e.target.value), placeholder: "Your name" })}{errMsg("displayName")}</div>
-      <div style={{ marginBottom: 14 }}>
-        {fieldLabel("Handle")}
-        <div style={{ position: "relative" }}>
-          <span style={{ position: "absolute", left: 13, top: "50%", transform: "translateY(-50%)", color: "#C8B8A2", fontWeight: 600, fontSize: 14 }}>@</span>
-          {fieldInput({ name: "username", value: username, onChange: e => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "")), placeholder: "yourhandle", style: { paddingLeft: 28 } })}
+function EditHairView({ user, onBack, onSaved }) {
+  const [v, setV] = useState(() => dnaFromUser(user));
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    if (saving) return;
+    setSaving(true);
+    const r = await saveHairDNA(user?.id, v);
+    setSaving(false);
+    if (!r) { toastError(); return; }
+    onSaved(r);
+  };
+  const preview = [v.hairType && [v.hairType, (v.hairSubtype || "").toUpperCase()].filter(Boolean).join(" "), HAIR_THICKNESS.find(h => h[1] === v.hairThickness)?.[0] && `${HAIR_THICKNESS.find(h => h[1] === v.hairThickness)[0]} strands`].filter(Boolean);
+  return (
+    <SubScreen title="Hair" sub="Pattern, detail and thickness show on your cabinet, so hair twins can find you." onBack={onBack}
+      footer={<AuthBtn label="Save hair" onClick={save} loading={saving} />}>
+      <HairFields v={v} set={(p) => setV(x => ({ ...x, ...p }))} privateGoals />
+      <div style={{ padding: "12px 14px", borderRadius: 14, background: "#F5F1EC" }}>
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9.5, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>OTHERS WILL SEE</div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {preview.length ? preview.map(t => <span key={t} style={{ height: 26, padding: "0 10px", borderRadius: 13, background: "#F2F8F4", border: "1px solid #C0DBC8", color: "#4A7C59", fontFamily: "'DM Mono', monospace", fontSize: 10, display: "inline-flex", alignItems: "center" }}>◉ {t}</span>)
+            : <span style={{ fontSize: 12.5, color: "#767676" }}>Pick a pattern to show your hair on your cabinet.</span>}
         </div>
-        {errMsg("username")}
+        <div style={{ marginTop: 8, fontSize: 11.5, color: "#767676" }}>🔒 Your goals stay private</div>
       </div>
-      <div style={{ marginBottom: 14 }}>{fieldLabel("Cabinet name")}{fieldInput({ name: "cabinetName", value: cabinetName, onChange: e => setCabinetName(e.target.value), placeholder: `${displayName.split(" ")[0] || "My"}'s Cabinet`, maxLength: 40, style: { fontFamily: "'Cormorant Garamond', serif", fontSize: 15 } })}</div>
+    </SubScreen>
+  );
+}
 
-      <div style={{ marginBottom: 20, paddingBottom: 20, borderBottom: "0.5px solid #EDE9E3" }}>
-        {fieldLabel(`Bio · ${bio.length} / ${BIO_MAX}`)}
-        <textarea value={bio} onChange={e => setBio(e.target.value.slice(0, BIO_MAX))} placeholder="Skincare minimalist. Fragrance maximalist…" rows={3} style={{ width: "100%", padding: "11px 13px", background: "#FFF", border: `1.5px solid ${errors.bio ? "#E07070" : "#E5E0D8"}`, borderRadius: 10, fontSize: 13, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", lineHeight: 1.6, resize: "none", boxSizing: "border-box" }} onFocus={e => e.target.style.borderColor = "#C8B8A2"} onBlur={e => e.target.style.borderColor = "#E5E0D8"} />
-        {errMsg("bio")}
-      </div>
-
-      <div style={{ marginBottom: 20 }}>
-        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", marginBottom: 14 }}>Beauty DNA</div>
-        <div style={{ marginBottom: 12 }}>
-          {fieldLabel("Skin type")}
-          <select value={skinType} onChange={e => setSkinType(e.target.value)} style={{ width: "100%", padding: "11px 13px", background: "#FFF", border: "1.5px solid #E5E0D8", borderRadius: 10, fontSize: 13, color: skinType ? "#1A1A1A" : "#AAA", fontFamily: "'Jost', sans-serif", appearance: "none" }}>
-            <option value="">Select skin type…</option>
-            {SKIN_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-          </select>
-        </div>
-        <div style={{ marginBottom: 12 }}>
-          {fieldLabel("Skin concerns · pick up to 3")}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {SKIN_CONCERN_OPTIONS.map(c => {
-              const active = skinConcerns.includes(c);
-              return <button key={c} onClick={() => toggleConcern(c)} style={{ padding: "5px 12px", borderRadius: 20, fontSize: 10, fontFamily: "'DM Mono', monospace", border: "1.5px solid", background: active ? "#1A1A1A" : "transparent", color: active ? "#FFF" : "#888", borderColor: active ? "#1A1A1A" : "#E5E0D8", cursor: "pointer", transition: "all 0.15s" }}>{c}</button>;
-            })}
-          </div>
-          {skinConcerns.length > 0 && !user?.concernsConsentAt && (
-            <div style={{ marginTop: 10 }}>
-              <ConsentCheck checked={concernsConsent} onChange={(b) => { setConcernsConsent(b); setErrors(er => ({ ...er, concerns: null })); }}>I agree cabinet. can use my skin concerns to personalize my matches. I can remove them anytime.</ConsentCheck>
+// ─── INVITES (designs #18–19, Dec 16) ────────────────────────────────────────
+// Every member who finished onboarding gets 5 invites per cohort (admins: no limit). An invite
+// is used when someone creates an account from your link. Counted on the server (my_invites).
+const inviteLink = (handle) => `https://my-cabinet.app/?u=${encodeURIComponent((handle || "").replace("@", ""))}`;
+function InviteSheet({ user, data: initial, onClose }) {
+  const [data, setData] = useState(initial || null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { supabase.rpc("my_invites").then(({ data: d, error }) => { if (error) console.warn("[invites]", error.message); if (d) setData(d); }); }, []);
+  const handle = (user?.handle || "").replace("@", "");
+  const link = inviteLink(handle);
+  const shortLink = link.replace("https://", "");
+  const message = `I've been putting everything I actually use in my cabinet. Come see mine and add yours (invite-only): ${link}`;
+  const lim = data?.limit ?? null;
+  const used = data?.used || 0;
+  const left = lim == null ? null : Math.max(0, lim - used);
+  const people = data?.invitees || [];
+  const canInvite = data ? data.can_invite !== false : true;
+  const out = left === 0;
+  const first = (user?.name || "").split(" ")[0] || "your friend";
+  const copy = async () => { try { await navigator.clipboard.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { toastError("Couldn't copy. Press and hold the link instead."); } };
+  const share = async () => {
+    try {
+      if (navigator.share) { await navigator.share({ title: "cabinet.", text: message }); return; }
+      await navigator.clipboard.writeText(message); toast("Invite copied");
+    } catch {}
+  };
+  const slots = lim == null ? people.slice(-5) : [...people.slice(0, lim), ...Array(Math.max(0, lim - people.length)).fill(null)];
+  return (
+    <BottomSheet onClose={onClose} padding="4px 22px 34px">
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>BETA{data?.cohort ? ` · ${data.cohort.toUpperCase()}` : ""}</div>
+      <h2 style={{ margin: "0 0 6px", fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.05 }}>Bring your people</h2>
+      <p style={{ margin: "0 0 16px", fontSize: 14, lineHeight: 1.5, color: "#666" }}>
+        {!canInvite ? "Finish setting up your cabinet, then you can invite friends."
+          : lim == null ? "cabinet. is invite-only. You can invite as many people as you like. An invite counts when a friend creates an account."
+          : `cabinet. is invite-only. You have ${lim} invites this cohort. One is used when a friend creates an account.`}
+      </p>
+      {canInvite && <>
+        <div role="list" aria-label="Your invites" style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8, marginBottom: 6 }}>
+          {slots.map((p, i) => p ? (
+            <div role="listitem" key={p.username || i} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, minWidth: 0, animation: "popIn 0.4s cubic-bezier(.34,1.56,.64,1) both", animationDelay: `${i * 0.05}s` }}>
+              <Avatar avatarUrl={p.avatar_url} initials={(p.display_name || p.username || "?").split(" ").map(s => s[0]).join("").slice(0, 2).toUpperCase()} size={52} />
+              <span style={{ fontSize: 10.5, color: "#666", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>@{p.username || "new"}</span>
             </div>
-          )}
-          {errMsg("concerns")}
-          <div style={{ marginTop: 6 }}><PrivacySwitch checked={concernsPublic} onChange={setConcernsPublic} label={concernsPublic ? "Concerns shown on your profile" : "Concerns private: only used for matching"} /></div>
+          ) : (
+            <div role="listitem" key={"open" + i} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5 }}>
+              <span aria-hidden="true" style={{ width: 52, height: 52, boxSizing: "border-box", borderRadius: 26, border: "1.5px dashed #C8B8A2", display: "flex", alignItems: "center", justifyContent: "center", color: "#C8B8A2", fontSize: 20 }}>+</span>
+              <span style={{ fontSize: 10.5, color: "#A8A097" }}>open</span>
+            </div>
+          ))}
         </div>
-        <div>
-          {fieldLabel("Hair type")}
-          <select value={hairType} onChange={e => setHairType(e.target.value)} style={{ width: "100%", padding: "11px 13px", background: "#FFF", border: "1.5px solid #E5E0D8", borderRadius: 10, fontSize: 13, color: hairType ? "#1A1A1A" : "#AAA", fontFamily: "'Jost', sans-serif", appearance: "none" }}>
-            <option value="">Select hair type…</option>
-            {HAIR_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-          </select>
+        <div aria-live="polite" style={{ textAlign: "center", fontSize: 12.5, fontWeight: 600, color: "#1A1A1A", margin: "6px 0 16px" }}>
+          {!data ? " " : lim == null ? `${used} joined this cohort` : out ? `You've used all ${lim} invites` : `${left} of ${lim} invites left`}
         </div>
-      </div>
-
-      <button onClick={save} disabled={saving} style={{ width: "100%", padding: "14px", background: saving ? "#C8BFB5" : "#1A1A1A", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500, color: "#FFF", cursor: saving ? "default" : "pointer", fontFamily: "'Jost', sans-serif", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
-        {saving ? <span style={{ width: 16, height: 16, border: "2px solid rgba(255,255,255,0.3)", borderTopColor: "#FFF", borderRadius: "50%", display: "inline-block", animation: "spin 0.7s linear infinite" }} /> : "Save changes"}
-      </button>
+        {out ? (
+          <p style={{ margin: "0 0 6px", padding: "12px 14px", borderRadius: 14, background: "#F5F1EC", fontSize: 13.5, lineHeight: 1.45, color: "#1A1A1A" }}>New invites open with the next cohort. Your friends can join the waitlist at my-cabinet.app in the meantime.</p>
+        ) : <>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 10px 10px 14px", borderRadius: 14, background: "#FFF", border: "1.5px solid #EDE9E3", marginBottom: 10 }}>
+            <span style={{ flex: 1, minWidth: 0, fontFamily: "'DM Mono', monospace", fontSize: 12, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{shortLink}</span>
+            <button onClick={copy} style={{ height: 36, minWidth: 76, padding: "0 12px", borderRadius: 18, border: `1.5px solid ${copied ? "#C0DBC8" : "#E5E0D8"}`, background: copied ? "#F2F8F4" : "#FFF", color: copied ? "#4A7C59" : "#1A1A1A", fontFamily: "'Jost', sans-serif", fontSize: 13, fontWeight: 600, cursor: "pointer", transition: "all 0.2s" }}>{copied ? "Copied ✓" : "Copy"}</button>
+          </div>
+          <div style={{ padding: "12px 14px", borderRadius: 14, background: "#F5F1EC", marginBottom: 16 }}>
+            <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9.5, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 4 }}>YOUR MESSAGE</div>
+            <div style={{ fontSize: 13.5, lineHeight: 1.45, color: "#1A1A1A", overflowWrap: "anywhere" }}>{message.replace(link, shortLink)}</div>
+          </div>
+          <AuthBtn label="Share invite ↗" onClick={share} />
+          <p style={{ margin: "10px 0 0", textAlign: "center", fontSize: 12, color: "#767676" }}>Friends you invite see “{first} invited you” and follow you automatically.</p>
+        </>}
+      </>}
     </BottomSheet>
   );
 }
@@ -1894,7 +2064,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
         </div>
 
         <DNARow own skinType={user?.skinType} undertone={user?.undertone} hairType={user?.hairType} hairSubtype={user?.hairSubtype} hairThickness={user?.hairThickness}
-          privateCount={user?.concernsPublic ? 0 : (user?.skinConcerns || []).length} onEdit={() => setShowEditProfile(true)} />
+          privateCount={(user?.skinConcerns || []).length} onEdit={() => setShowEditProfile(true)} />
 
         {isBeta && (
           <div style={{ marginBottom: 12 }}>
@@ -1932,7 +2102,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
       </div>
 
 
-      {showEditProfile  && <EditProfileModal user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
+      {showEditProfile  && <EditProfileScreen user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
       {showPrivacy      && <PrivacySettingsSheet user={user} onClose={() => setShowPrivacy(false)} onUpdate={(patch) => onUpdateUser({ ...user, ...patch })} />}
       {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownerId={user?.id} ownerHandle={handle} />}
     </div>
@@ -3695,11 +3865,67 @@ function readInvite() {
   } catch { return inviteMemo; }
 }
 
-// ─── FRONT DOOR (2026-12-11) ────────────────────────────────────────────────
-// Private beta: only Symone's invite link lets new people sign up. Everyone else
-// (no invite, or someone else's share link) sees the waitlist splash. Members can always sign in.
-const INVITE_HANDLES = ["symone"];
-const hasValidInvite = () => INVITE_HANDLES.includes(readInvite()?.u);
+// ─── FRONT DOOR (2026-12-11, invites 2026-12-16) ────────────────────────────
+// Private beta: a ?u=handle link lets new people sign up when that handle belongs to a member who
+// finished onboarding and still has invites this cohort (5 each; checked by invite_status() on the
+// server). Everyone else sees the waitlist. Members can always sign in.
+let inviteStatusMemo = null;
+let invitePromise = null;
+function checkInvite() {
+  const u = readInvite()?.u;
+  if (!u) return Promise.resolve(null);
+  if (!invitePromise) invitePromise = supabase.rpc("invite_status", { p_handle: u })
+    .then(({ data, error }) => { if (error) { console.warn("[invite_status]", error.message); invitePromise = null; return null; } inviteStatusMemo = data; return data; })
+    .catch(() => { invitePromise = null; return null; });
+  return invitePromise;
+}
+const hasValidInvite = () => !!inviteStatusMemo?.ok;
+
+// Design #19: the first screen someone sees from an invite link
+function InvitedLanding({ status, onAccept, onSignIn }) {
+  const [policy, setPolicy] = useState(null);
+  const name = status?.display_name || status?.username || "";
+  const first = name.split(" ")[0];
+  const initials = name.split(/[\s._-]/).map(n => n[0]).filter(Boolean).join("").slice(0, 2).toUpperCase() || "C";
+  const pics = (status?.product_images || []).slice(0, 3);
+  const count = status?.product_count || 0;
+  const more = Math.max(0, count - pics.length);
+  const rise = (d) => ({ animation: `rise 0.5s ease ${d}s both` });
+  const tile = { flex: 1, aspectRatio: "3 / 4", borderRadius: 14, background: "#1F1A16", border: "1px solid #2C2520", overflow: "hidden" };
+  return (
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#0F0D0B", color: "#FDFAF7", fontFamily: "'Jost', sans-serif", padding: "calc(40px + env(safe-area-inset-top)) 28px calc(28px + env(safe-area-inset-bottom))" }}>
+      <style>{`@keyframes rise { from { opacity: 0; transform: translateY(12px) } to { opacity: 1; transform: none } } @keyframes landPop { 0% { transform: scale(.6); opacity: 0 } 70% { transform: scale(1.06) } 100% { transform: scale(1); opacity: 1 } } @media (prefers-reduced-motion: reduce) { .inv * { animation: none !important } }`}</style>
+      <div className="inv" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, ...rise(0) }}>cabinet<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></div>
+        {!status ? <div style={{ flex: 1 }} /> : <>
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 24, padding: "28px 0" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 14, animation: "landPop 0.6s cubic-bezier(.34,1.56,.64,1) 0.15s both" }}>
+              <div style={{ borderRadius: "50%", boxShadow: "0 0 0 4px #0F0D0B, 0 0 0 5px #3A322B" }}><Avatar avatarUrl={status.avatar_url} initials={initials} size={68} /></div>
+              <div>
+                <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.12em", color: "#8C8278" }}>YOU'RE INVITED</div>
+                <div style={{ fontSize: 15, color: "#C8B8A2", marginTop: 2 }}>@{status.username}{count ? ` · ${count} product${count === 1 ? "" : "s"}` : ""}</div>
+              </div>
+            </div>
+            <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 44, fontWeight: 600, lineHeight: 1.02, letterSpacing: "-0.01em", ...rise(0.25) }}>{first} invited you to cabinet<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h1>
+            <p style={{ margin: 0, fontSize: 15, lineHeight: 1.55, color: "#A8A097", ...rise(0.35) }}>See the products {first} actually uses, finishes and rebuys. Add yours and see who shares your skin and hair.</p>
+            {pics.length > 0 && (
+              <div aria-hidden="true" style={{ display: "flex", gap: 8, ...rise(0.45) }}>
+                {pics.map((src, i) => <span key={i} style={tile}><img src={src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} /></span>)}
+                {more > 0 && <span style={{ ...tile, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#8C8278" }}>+{more}</span>}
+              </div>
+            )}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, ...rise(0.55) }}>
+            <button onClick={onAccept} style={{ height: 54, borderRadius: 14, border: "none", background: "#FDFAF7", color: "#1A1A1A", fontFamily: "'Jost', sans-serif", fontSize: 15, fontWeight: 600, cursor: "pointer" }}>Accept invite</button>
+            <button onClick={onSignIn} style={{ height: 48, borderRadius: 14, border: "1.5px solid #3A322B", background: "none", color: "#A8A097", fontFamily: "'Jost', sans-serif", fontSize: 14, cursor: "pointer" }}>I already have an account</button>
+            <p style={{ margin: "4px 0 0", textAlign: "center", fontSize: 11, lineHeight: 1.6, color: "#6E655C" }}>Invite-only beta · 18+ · <button onClick={() => setPolicy("terms")} style={{ ...linkBtn, color: "#8C8278" }}>Terms</button> and <button onClick={() => setPolicy("privacy")} style={{ ...linkBtn, color: "#8C8278" }}>Privacy</button></p>
+          </div>
+        </>}
+      </div>
+      {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
+    </div>
+  );
+}
 
 const FRONT_SHELF = [["#F4B6C2","#E08FA0",34],["#C8E6C9","#90B892",26],["#FFE3A3","#E0C070",38],["#B8D4E8","#8BA6C1",30],["#E8D4F0","#B8A5C8",22],["#D4A0A0","#B07878",32]];
 function FrontShelf() {
@@ -3716,7 +3942,7 @@ function FrontShelf() {
   );
 }
 
-function WaitlistScreen({ onSignIn }) {
+function WaitlistScreen({ onSignIn, note = null }) {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -3774,6 +4000,7 @@ function WaitlistScreen({ onSignIn }) {
       <div className="front-hero" style={{ marginTop: 40 }}><FrontShelf /></div>
       <div style={{ textAlign: "center", marginTop: 28 }}>
         <div style={{ display: "inline-block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.12em", color: "#8B6F47", border: "1px solid #E8D5BC", borderRadius: 20, padding: "4px 10px" }}>PRIVATE BETA · INVITE ONLY</div>
+        {note && <div role="status" style={{ margin: "12px auto 0", maxWidth: 300, fontSize: 13, lineHeight: 1.45, color: "#8B6F47" }}>{note}</div>}
         <h1 className="front-h1" style={{ margin: "14px 0 0", fontFamily: "'Cormorant Garamond', serif", fontSize: 44, fontWeight: 600, lineHeight: 1, color: "#1A1A1A" }}>your shelf.<br />your <i style={{ fontWeight: 400 }}>people.</i></h1>
         <div style={{ fontSize: 15, color: "#767676", marginTop: 10, lineHeight: 1.45 }}>beauty from people you trust.<br />no ads. no algorithm.</div>
       </div>
@@ -4675,8 +4902,9 @@ async function saveSkinDNA(userId, v) {
   const keep = v.concerns.length > 0 && v.consent;
   const { error } = await supabase.from("profiles").update({ skin_type: v.skinType || null, undertone: v.undertone || "unknown", skin_concerns: keep ? v.concerns : [] }).eq("id", userId);
   if (error) { console.warn("[skin dna]", error.message); return null; }
-  if (keep) { const { error: e2 } = await supabase.rpc("record_consent", { p_terms_version: null, p_concerns: true }); if (e2) console.warn("[concerns consent]", e2.message); }
-  return { skinType: v.skinType || null, undertone: v.undertone || "unknown", skinConcerns: keep ? v.concerns : [], ...(keep ? { concernsConsentAt: new Date().toISOString() } : {}) };
+  const stamp = keep && !v.agreed;   // already agreed: keep the original date
+  if (stamp) { const { error: e2 } = await supabase.rpc("record_consent", { p_terms_version: null, p_concerns: true }); if (e2) console.warn("[concerns consent]", e2.message); }
+  return { skinType: v.skinType || null, undertone: v.undertone || "unknown", skinConcerns: keep ? v.concerns : [], ...(stamp ? { concernsConsentAt: new Date().toISOString() } : {}) };
 }
 async function saveHairDNA(userId, v) {
   const patch = { hair_type: v.hairType || null, hair_subtype: v.hairType && v.hairSubtype ? v.hairSubtype : null, hair_thickness: v.hairThickness || null, hair_goals: v.hairGoals || [] };
@@ -4831,16 +5059,16 @@ function PromiseStep({ user, onDone, onBack }) {
 }
 
 // ── Beauty DNA fields (shared by onboarding and the catch-up sheet) ──
-function SkinFields({ v, set }) {
+function SkinFields({ v, set, publicHints = false, agreedAt = null, onManage }) {
   const toggleConcern = (c) => set({ concerns: v.concerns.includes(c) ? v.concerns.filter(x => x !== c) : v.concerns.length < 3 ? [...v.concerns, c] : v.concerns });
   const toneLabel = UNDERTONES.find(u => u[1] === v.undertone)?.[0];
   return (<>
     <div>
-      <SectionHead title="SKIN TYPE" hint="pick one" />
+      <SectionHead title="SKIN TYPE" hint={publicHints ? "pick one · public" : "pick one"} />
       <DNAPills options={SKIN_TYPES} selected={[v.skinType]} onToggle={o => set({ skinType: v.skinType === o ? "" : o })} />
     </div>
     <div>
-      <SectionHead title="UNDERTONE" hint="pick one" />
+      <SectionHead title="UNDERTONE" hint={publicHints ? "pick one · public" : "pick one"} />
       <DNAPills options={UNDERTONES.map(u => u[0])} selected={[toneLabel]} onToggle={o => { const val = UNDERTONES.find(u => u[0] === o)[1]; set({ undertone: v.undertone === val ? "" : val }); }} />
     </div>
     <div>
@@ -4851,9 +5079,14 @@ function SkinFields({ v, set }) {
       </div>
       <p style={{ margin: "0 0 8px", fontSize: 12.5, lineHeight: 1.45, color: "#767676" }}>Only used for matching. Never shown on your profile, sold, or shared with brands.</p>
       <DNAPills options={SKIN_CONCERN_OPTIONS} selected={v.concerns} onToggle={toggleConcern} />
-      {v.concerns.length > 0 && (
+      {agreedAt ? (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 12, padding: "6px 6px 6px 12px", borderRadius: 12, background: "#F2F8F4", border: "1px solid #C0DBC8" }}>
+          <span style={{ fontSize: 12.5, lineHeight: 1.4, color: "#355E43" }}>✓ You agreed to use these for matching on {fmtDay(agreedAt)}</span>
+          {onManage && <button onClick={onManage} style={{ flexShrink: 0, minHeight: 36, padding: "0 8px", border: "none", background: "none", fontFamily: "'Jost', sans-serif", fontSize: 12.5, fontWeight: 600, color: "#355E43", cursor: "pointer" }}>Manage</button>}
+        </div>
+      ) : v.concerns.length > 0 && (
         <div style={{ marginTop: 10, animation: "fadeUp 0.25s ease" }}>
-          <ConsentCheck checked={v.consent} onChange={b => set({ consent: b })}>I agree cabinet. can use my skin concerns to personalize my matches. I can remove them anytime.</ConsentCheck>
+          <ConsentCheck checked={v.consent} onChange={b => set({ consent: b })}>I agree cabinet. can use my skin concerns to personalize my matches. They stay private, and I can remove them anytime.</ConsentCheck>
         </div>
       )}
     </div>
@@ -4869,7 +5102,7 @@ function PatternTile({ p, on, onPick }) {
   );
 }
 
-function HairFields({ v, set }) {
+function HairFields({ v, set, privateGoals = false }) {
   const pat = HAIR_PATTERNS.find(p => p.label === v.hairType);
   const thick = HAIR_THICKNESS.find(h => h[1] === v.hairThickness)?.[0];
   return (<>
@@ -4890,7 +5123,14 @@ function HairFields({ v, set }) {
       <DNAPills options={HAIR_THICKNESS.map(h => h[0])} selected={[thick]} onToggle={o => { const val = HAIR_THICKNESS.find(h => h[0] === o)[1]; set({ hairThickness: v.hairThickness === val ? "" : val }); }} />
     </div>
     <div>
-      <SectionHead title="HAIR GOALS" hint="optional · pick any" />
+      {privateGoals ? <>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+          <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676" }}>HAIR GOALS</span>
+          <span style={{ fontSize: 11, color: "#8B6F47" }}>optional · pick any</span>
+          <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 4, height: 22, padding: "0 9px", borderRadius: 11, background: "#F5F1EC", border: "1px solid #E8D5BC", fontSize: 11, fontWeight: 600, color: "#8B6F47" }}>🔒 Private</span>
+        </div>
+        <p style={{ margin: "0 0 8px", fontSize: 12.5, lineHeight: 1.45, color: "#767676" }}>Only used to match you with products and people.</p>
+      </> : <SectionHead title="HAIR GOALS" hint="optional · pick any" />}
       <DNAPills options={HAIR_GOALS} selected={v.hairGoals} onToggle={g => set({ hairGoals: v.hairGoals.includes(g) ? v.hairGoals.filter(x => x !== g) : [...v.hairGoals, g] })} />
     </div>
   </>);
@@ -5118,8 +5358,6 @@ function PrivacySettingsSheet({ user, onClose, onUpdate }) {
       set: (on) => write({ adsOptOut: !on }, { adsOptOut: !!user?.adsOptOut }, upd({ ads_opt_out: !on }), on ? "Ads measurement on" : "Ads measurement off") },
     { id: "skin", label: "Skin concerns for matching", hint: hasConcerns ? "Private. Never sold or shared" : "Add concerns in Edit profile", on: consented && hasConcerns, disabled: !hasConcerns,
       set: (on) => write(on ? { concernsConsentAt: new Date().toISOString() } : { concernsConsentAt: null, concernsPublic: false }, { concernsConsentAt: user?.concernsConsentAt || null, concernsPublic: !!user?.concernsPublic }, consent(on), on ? "Skin concerns used for matching" : "Skin concerns no longer used") },
-    { id: "show", label: "Show skin concerns on profile", hint: consented ? "Off by default" : "Turn on matching first", on: !!user?.concernsPublic && consented, disabled: !consented || !hasConcerns,
-      set: (on) => write({ concernsPublic: on }, { concernsPublic: !!user?.concernsPublic }, upd({ concerns_public: on }), on ? "Concerns shown on your profile" : "Concerns hidden from your profile") },
   ];
   const head = { margin: "20px 0 8px", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676" };
   const linkRow = { width: "100%", minHeight: 50, display: "flex", alignItems: "center", justifyContent: "space-between", border: "none", background: "none", padding: 0, fontSize: 14.5, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", textDecoration: "none", cursor: "pointer" };
@@ -5217,14 +5455,26 @@ function ResetPasswordScreen({ onDone }) {
 }
 
 function AuthGate({ onAuthenticated }) {
-  const home = hasValidInvite() ? "splash" : "waitlist";   // no invite → waitlist front door
-  const [screen, setScreen]         = useState(() => {
-    if (!hasValidInvite()) return "waitlist";
-    if (isStandalone()) return "splash";
+  // An invite link lands on "You're invited" (design #19) while invite_status() checks it;
+  // a used-up or unknown link falls back to the waitlist. No link → waitlist.
+  const hasInvite = !!readInvite()?.u;
+  const [invite, setInvite]         = useState(inviteStatusMemo);
+  const home = invite?.ok ? "invited" : "waitlist";
+  const [screen, setScreen]         = useState(() => hasInvite && inviteStatusMemo?.ok !== false ? "invited" : "waitlist");
+  useEffect(() => {
+    if (!hasInvite) return;
+    checkInvite().then(d => {
+      setInvite(d || { ok: false });
+      if (!d?.ok) setScreen(s => s === "invited" ? "waitlist" : s);
+    });
+  }, []);
+  const acceptInvite = () => {
+    if (isStandalone()) { setScreen("signup"); return; }
     let skipped = false; try { skipped = sessionStorage.getItem("cabinet_install_skip") === "1"; } catch {}
-    const kind = browserKind();
-    return !skipped && kind !== "desktop" ? "install" : "splash";
-  });
+    setScreen(!skipped && browserKind() !== "desktop" ? "install" : "signup");
+  };
+  const inviterFirst = (invite?.display_name || invite?.username || "").split(" ")[0];
+  const waitNote = invite?.reason === "full" && inviterFirst ? `${inviterFirst}'s invites are all used for now. Join the waitlist and we'll let you in soon.` : null;
   const [pendingUser, setPendingUser] = useState(null);
   const [checking, setChecking]     = useState(true);
 
@@ -5314,8 +5564,9 @@ function AuthGate({ onAuthenticated }) {
     </div>
   );
 
-  if (screen === "waitlist")     return <WaitlistScreen onSignIn={() => setScreen("signin")} />;
-  if (screen === "install")      return <InstallScreen kind={browserKind()} onContinue={() => setScreen("splash")} onSignIn={() => setScreen("signin")} />;
+  if (screen === "waitlist")     return <WaitlistScreen note={waitNote} onSignIn={() => setScreen("signin")} />;
+  if (screen === "invited")      return <InvitedLanding status={invite} onAccept={acceptInvite} onSignIn={() => setScreen("signin")} />;
+  if (screen === "install")      return <InstallScreen kind={browserKind()} onContinue={() => setScreen("signup")} onSignIn={() => setScreen("signin")} />;
   if (screen === "splash")       return <SplashScreen onSignIn={() => setScreen("signin")} onSignUp={() => setScreen("signup")} />;
   if (screen === "signin")       return <SignInScreen onBack={() => setScreen(home)} onForgot={() => setScreen("forgot")} onSuccess={user => { if (user.onboardingComplete === false) { setPendingUser(user); setScreen("onboarding"); } else onAuthenticated(user); }} />;
   if (screen === "signup")       return <SignUpScreen onBack={() => setScreen(home)} onSuccess={user => { setPendingUser(user); setScreen("verify"); }} />;
