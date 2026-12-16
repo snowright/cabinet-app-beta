@@ -147,7 +147,7 @@ async function sendSurvey(key: string) {
   for (const [userId, list] of byUser) {
     if (finished.has(userId)) continue;
     const { data: me } = await sb.from("profiles").select("timezone, deleted_at, created_at, role, is_test").eq("id", userId).maybeSingle();
-    if (!me || me.deleted_at || me.is_test || me.role === "admin" || me.created_at > cutoff) continue;   // not due: no log
+    if (!me || me.deleted_at || me.is_test || me.role === "admin" || new Date(me.created_at) > new Date(cutoff)) continue;   // not due: no log
     const { count: already } = await sb.from("push_log").select("id", { count: "exact", head: true }).eq("recipient_id", userId).eq("activity_id", survey.id).eq("status", "sent");
     if (already) continue;   // one push per survey per person
     const log = (status: string, devices = 0) => sb.from("push_log").insert({ recipient_id: userId, activity_id: survey.id, kind: "survey", status, devices });
