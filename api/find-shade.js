@@ -71,6 +71,7 @@ async function findShade(p, trail, errors) {
   let pages = p.site ? await shopifySearch(p.site, p.name) : [];
   if (!pages.length) pages = await findProductPage(p.brand, `${p.name} ${p.shade}`, 1, errors).catch(() => []);
   for (const page of pages) {
+    if (p.badHosts?.has(hostOf(page))) continue;   // a user flagged a wrong shade photo from this site
     const shop = await shopifyShadePhotos(page, p.shade);
     const step = { page: hostOf(page), shopify: !!shop, variant: shop?.variant || null, candidates: shop?.urls?.length || 0 };
     trail.push(step);
@@ -97,6 +98,7 @@ async function findShade(p, trail, errors) {
     const url = it.original, from = it.link || url;
     if (typeof url !== "string" || !url.startsWith("https://") || isBlocked(url) || isBlocked(from)) continue;
     if (!namesShade(it.title, p.shade)) continue;                    // the listing must name this exact shade
+    if (p.badHosts?.has(hostOf(from))) continue;                     // flagged as wrong by a user
     if (nameMismatch(url, p.brand, p.name, p.shade)) continue;
     if (it.original_width && it.original_width < 500) continue;
     if (!picks.some(x => x.url === url)) picks.push({ url, from });
@@ -118,6 +120,11 @@ async function processOne(p) {
   const trail = [], errors = [];
   errors.ctx = { endpoint: "find-shade", ref: p.product_id };   // cost log
   let best = null;
+  // Sites a user flagged a wrong photo of this shade from (flag_product_photo) are skipped and kept
+  const prev = await sb(`/rest/v1/product_shades?product_id=eq.${p.product_id}&key=eq.${encodeURIComponent(key(p.shade))}&select=metadata&limit=1`)
+    .then(r => r.ok ? r.json() : []).catch(() => []);
+  const badSources = (prev?.[0]?.metadata?.bad_sources || []).filter(h => typeof h === "string");
+  p = { ...p, badHosts: new Set(badSources) };
   try { best = await findShade(p, trail, errors); } catch (e) { errors.push("crash: " + String(e?.message || e).slice(0, 100)); }
   const now = new Date().toISOString();
   const base = { product_id: p.product_id, name: String(p.shade).trim().slice(0, 80), checked_at: now, updated_at: now };
@@ -125,13 +132,13 @@ async function processOne(p) {
     const publicKey = `shade-${p.product_id}-${key(p.shade).slice(0, 40)}`;
     const stored = await toCloudinary(best.dataUri || best.url, publicKey, best.box, best.needsWhite).catch(() => null);
     if (stored) return upsertShade({ ...base, status: "found", image_url: stored.url, hex: best.hex, family: best.family,
-      image_source: best.source, source_url: best.page || null, metadata: { trail, errors, original_url: best.url, treatment: stored.treatment,
-        // approved by the finder's same-product check → the photo audit skips it
-        photo_audit: { at: now, image_url: stored.url, verdict: "match", confidence: "high", by: "finder" } } });
+      image_source: best.source, source_url: best.page || null, metadata: { trail, errors, original_url: best.url, treatment: stored.treatment, bad_sources: badSources,
+        // Only the brand's own variant photo counts as already checked; a Google Images pick gets the nightly audit too
+        ...(best.source === "shopify_variant" ? { photo_audit: { at: now, image_url: stored.url, verdict: "match", confidence: "high", by: "finder" } } : {}) } });
     errors.push("cloudinary upload failed");
   }
   const hardError = errors.some(e => !e.startsWith("page "));
-  return upsertShade({ ...base, status: hardError ? "error" : "not_found", metadata: { trail, errors } });
+  return upsertShade({ ...base, status: hardError ? "error" : "not_found", metadata: { trail, errors, bad_sources: badSources } });
 }
 
 export default async function handler(req, res) {

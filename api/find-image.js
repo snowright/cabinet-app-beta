@@ -366,7 +366,7 @@ async function pickBest(imgs, brand, name, errors, step, pageOf) {
 // Best passing photo from a list of pages, or null
 async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors = []) {
   for (const page of pages) {
-    if (seen.has(page)) continue; seen.add(page);
+    if (seen.has(page) || seen.badHosts?.has(hostOf(page))) continue; seen.add(page);   // badHosts: sites a user flagged a wrong photo from
     let blocked = null;
     const urls = await candidatesFromPage(page, brand, name).catch((e) => { blocked = e?.httpStatus ? `HTTP ${e.httpStatus}` : e?.name === "AbortError" ? "timeout" : "fetch failed"; errors.push(`page ${hostOf(page)}: ${blocked}`); return []; });
     const imgs = (await Promise.all(urls.map(u => loadImage(u).catch(() => null)))).filter(Boolean);
@@ -382,7 +382,7 @@ async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors
 // Google Images, the way a shopper would look: search "brand product", take the top results' full-size
 // images from sites that let us load them (Sephora/Amazon/resale/social stay excluded), judge them by the
 // same house rules. Uses SerpApi (the key Lens already uses); one search per call.
-async function bestFromGoogleImages(brand, name, trail, errors) {
+async function bestFromGoogleImages(brand, name, trail, errors, badHosts = null, badUrl = null) {
   if (!SERPAPI_KEY) return null;
   const step = { page: "google images", candidates: 0, readable: 0 };
   trail.push(step);
@@ -397,6 +397,7 @@ async function bestFromGoogleImages(brand, name, trail, errors) {
   for (const it of results) {
     const url = it.original, from = it.link || url;
     if (typeof url !== "string" || !url.startsWith("https://") || isBlocked(url) || isBlocked(from)) continue;
+    if (badHosts?.has(hostOf(from)) || (badUrl && url === badUrl)) continue;   // a user flagged a wrong photo from here
     if (/\.(gif|svg)(\?|$)/i.test(url)) continue;
     if (it.original_width && it.original_width < 500) continue;           // too small for an 800×800 card
     if (nameMismatch(url, brand, name)) continue;
@@ -490,6 +491,9 @@ export default async function handler(req, res) {
   const patch = (fields) => sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...fields, updated_at: new Date().toISOString() }) });
   try {
     const seen = new Set();
+    // Sites (and the exact photo) a user flagged as showing the wrong product are skipped from now on
+    seen.badHosts = new Set((product.metadata?.image_bad_sources || []).filter(h => typeof h === "string"));
+    const flaggedOriginal = product.metadata?.image_flagged_url ? product.metadata?.image_original_url : null;
     let best = null;
     // a. the brand's own store search, when we know its site (free)
     if (brandRow.website_url) {
@@ -506,7 +510,7 @@ export default async function handler(req, res) {
       }
       best = await bestFrom(pages, brand, name, trail, seen, errors);
     }
-    if (!best) best = await bestFromGoogleImages(brand, name, trail, errors);                                          // Google Images
+    if (!best) best = await bestFromGoogleImages(brand, name, trail, errors, seen.badHosts, flaggedOriginal);                                          // Google Images
     if (!best) best = await bestFrom(await findProductPage(brand, name, 2, errors), brand, name, trail, seen, errors);   // alternative search
     let stored = null;
     if (best) {
@@ -514,11 +518,16 @@ export default async function handler(req, res) {
       if (!stored) errors.push("cloudinary upload failed");
     }
     if (stored) {
+      const fromBrandSite = !!brandRow.website_url && hostOf(best.page) === hostOf(brandRow.website_url);
+      const { photo_audit: _oldAudit, image_flagged_url: _oldFlag, ...keepMeta } = product.metadata || {};
       await patch({
         image_url: stored.url,
-        metadata: { ...(product.metadata || {}), image_source: "auto", image_found_on: hostOf(best.page), image_original_url: best.url,
+        metadata: { ...keepMeta, image_source: "auto", image_found_on: hostOf(best.page), image_original_url: best.url,
           image_needs_review: true, image_status: stored.treatment, image_redo: false, image_trail: record(),
-          photo_audit: { at: new Date().toISOString(), image_url: stored.url, verdict: "match", confidence: "high", by: "finder" } },
+          // Only a photo from the brand's own site counts as already checked. One from a retailer or Google
+          // Images gets the nightly photo audit too (a retailer photo of the wrong product passed the finder's
+          // own check: belif Aqua Bomb from Instacart, Dec 16).
+          ...(fromBrandSite ? { photo_audit: { at: new Date().toISOString(), image_url: stored.url, verdict: "match", confidence: "high", by: "finder" } } : {}) },
       });
       return res.status(200).json({ image_url: stored.url, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail, errors } : {}) });
     }

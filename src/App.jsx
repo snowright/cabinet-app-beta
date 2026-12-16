@@ -659,6 +659,7 @@ const NOTE_MAX = 280;
 function FixMenu({ onPick, onCancel }) {
   const rows = [
     { id: "swap",    label: "It's the wrong product", desc: "Swap in the right one" },
+    { id: "photo",   label: "The photo is wrong",     desc: "Shows a different product, shade or a bad shot" },
     { id: "details", label: "Brand or name is off",   desc: "Typo, wrong brand, missing words" },
     { id: "details", label: "Wrong category",         desc: "Like makeup filed as skincare" },
     { id: "shade",   label: "Wrong shade",            desc: "Pick yours from the shade list" },
@@ -738,6 +739,47 @@ function SwapProductView({ product, onSwap, onCancel }) {
   );
 }
 
+function PhotoFlagView({ product, onFlag, onCancel }) {
+  const [reason, setReason] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const reasons = [
+    { id: "different_product", label: "It's a different product" },
+    ...(product.shade ? [{ id: "wrong_shade", label: `It's not ${product.shade}` }] : []),
+    { id: "bad_photo", label: "Blurry, cropped or not the product alone" },
+    { id: "other", label: "Something else" },
+  ];
+  const send = async () => {
+    setBusy(true);
+    const ok = await onFlag(product, reason);
+    setBusy(false);
+    if (ok) onCancel(true);
+  };
+  return (
+    <div style={{ animation: "fadeUp 0.2s ease" }}>
+      <button onClick={() => onCancel(false)} style={{ background: "none", border: "none", padding: "0 0 10px", fontSize: 13, color: "#8B6F47", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>‹ Back</button>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A" }}>What's wrong with the photo?</div>
+      <div style={{ display: "flex", gap: 12, alignItems: "center", margin: "12px 0 14px" }}>
+        <ProductThumb product={product} width={72} height={72} radius={12} fontSize={26} />
+        <div style={{ fontSize: 13, color: "#4F4F4F", lineHeight: 1.45 }}>We'd rather show no photo than the wrong one. We'll take it down and find a better one.</div>
+      </div>
+      {reasons.map(r => {
+        const on = reason === r.id;
+        return (
+          <button key={r.id} onClick={() => setReason(r.id)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "13px 14px", marginBottom: 8, minHeight: 44, borderRadius: 12, background: on ? "#FFF" : "#F7F3EE", border: on ? "1.5px solid #1A1A1A" : "1px solid #E5DDD2", textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif", fontSize: 15, color: "#1A1A1A" }}>
+            <span aria-hidden="true" style={{ width: 20, height: 20, borderRadius: "50%", border: on ? "2px solid #1A1A1A" : "1.5px solid #BDB4A8", boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+              {on && <span style={{ width: 10, height: 10, borderRadius: "50%", background: "#1A1A1A" }} />}
+            </span>
+            {r.label}
+          </button>
+        );
+      })}
+      <button disabled={!reason || busy} onClick={send} style={{ marginTop: 8, width: "100%", padding: 15, borderRadius: 12, border: "none", background: !reason || busy ? "#BDB4A8" : "#1A1A1A", color: "#FFF", fontSize: 15, fontWeight: 500, fontFamily: "'Jost', sans-serif" }}>
+        {busy ? "Sending…" : "Flag this photo"}
+      </button>
+    </div>
+  );
+}
+
 function FixDetailsView({ product, onFix, onCancel }) {
   const [info, setInfo] = useState(null);   // { own, verified }
   const [brand, setBrand] = useState(product.brand || "");
@@ -802,12 +844,12 @@ function FixDetailsView({ product, onFix, onCancel }) {
   );
 }
 
-function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, onSwapProduct, onFixDetails, ownedShades = [], owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
+function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, onSwapProduct, onFixDetails, onFlagPhoto, ownedShades = [], owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
   const [shade, setShade]       = useState(product?.shade || "");
   const [shadeHex, setShadeHex] = useState(product?.shadeHex || "");
   const sheetShade = useShadePhoto(product?.id, shade);
   const [shadePicker, setShadePicker] = useState(null);   // null | "change" | "add"
-  const [fixView, setFixView] = useState(null);           // null | "menu" | "swap" | "details"
+  const [fixView, setFixView] = useState(null);           // null | "menu" | "swap" | "photo" | "details"
   const saveShade = async (name, hex) => {
     const n = (name || "").trim().slice(0, 60), h = hex || "";
     if (n === shade && h === shadeHex) { setShadePicker(null); return; }
@@ -867,6 +909,8 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
         <FixMenu onCancel={() => setFixView(null)} onPick={(id) => { if (id === "shade") { setFixView(null); if (canEditShade) setShadePicker("change"); } else setFixView(id); }} />
       ) : fixView === "swap" ? (
         <SwapProductView product={{ ...product, shade }} onSwap={onSwapProduct} onCancel={(done) => { if (done) onClose?.(); else setFixView("menu"); }} />
+      ) : fixView === "photo" ? (
+        <PhotoFlagView product={{ ...product, shade }} onFlag={onFlagPhoto} onCancel={(done) => { if (done) onClose?.(); else setFixView("menu"); }} />
       ) : fixView === "details" ? (
         <FixDetailsView product={product} onFix={onFixDetails} onCancel={(done) => { if (done) onClose?.(); else setFixView("menu"); }} />
       ) : shadePicker ? (
@@ -2242,7 +2286,7 @@ function InviteSheet({ user, data: initial, onClose }) {
 }
 
 // ─── PROFILE TAB ─────────────────────────────────────────────────────────────
-function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSwapProduct, onFixDetails, onSignOut, onUpdateUser, loading, openProductId = null, onProductOpened }) {
+function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSwapProduct, onFixDetails, onFlagPhoto, onSignOut, onUpdateUser, loading, openProductId = null, onProductOpened }) {
   const { byProduct } = useActivity();
   const [showThemePicker,  setShowThemePicker]  = useState(false);
   const [showEditProfile,  setShowEditProfile]  = useState(false);
@@ -2356,7 +2400,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
       {showEditProfile  && <EditProfileScreen user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
       {showPrivacy      && <PrivacySettingsSheet user={user} onClose={() => setShowPrivacy(false)} onUpdate={(patch) => onUpdateUser({ ...user, ...patch })} />}
-      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onSwapProduct={onSwapProduct} onFixDetails={onFixDetails} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownedShades={products.filter(x => x.id === selectedProduct.id && x.shade).map(x => x.shade)} ownerId={user?.id} ownerHandle={handle} />}
+      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onSwapProduct={onSwapProduct} onFixDetails={onFixDetails} onFlagPhoto={onFlagPhoto} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownedShades={products.filter(x => x.id === selectedProduct.id && x.shade).map(x => x.shade)} ownerId={user?.id} ownerHandle={handle} />}
     </div>
   );
 }
@@ -6185,6 +6229,21 @@ export default function App() {
     toast(`Swapped to ${target.brand ? target.brand + " " : ""}${target.name}`);
     return true;
   };
+  const handleFlagPhoto = async (product, reason) => {
+    if (!authedUser?.id || !reason) return false;
+    const { data, error } = await supabase.rpc("flag_product_photo", { p_product_id: product.id, p_reason: reason, p_shade: product.shade || null });
+    if (error) {
+      console.warn("[handleFlagPhoto]", error.message);
+      toastError(/limit/i.test(error.message) ? "You've hit today's limit for flags" : "Couldn't flag it — try again");
+      return false;
+    }
+    if (data === "removed" || data === "shade_removed") {
+      if (data === "shade_removed") { shadeStore.rows.set(`${product.id}|${shadeKey(product.shade)}`, null); shadeStore.emit(); }
+      await loadCabinet(authedUser.id, { silent: true });
+      toast("Thanks — photo taken down. We'll find a better one");
+    } else toast("Thanks — we'll take another look at that photo");
+    return true;
+  };
   const handleFixDetails = async (product, fix) => {
     if (!authedUser?.id) return false;
     const { data, error } = await supabase.rpc("fix_product_details", { p_product_id: product.id, p_brand: fix.brand, p_name: fix.name, p_category: fix.category, p_note: fix.note });
@@ -6286,7 +6345,7 @@ export default function App() {
     {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)} openSurveyKey={surveyToOpen} onSurveyOpened={() => setSurveyToOpen(null)}
       me={authedUser} onUserPatch={patchUser} onDiscover={() => { if (profileView) closeProfile(); setDiscoverFilter("people"); setActiveTab("discover"); }} />}
     {activeTab === "discover" && <DiscoverTab initialFilter={discoverFilter} myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
-    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} onSwapProduct={handleSwapProduct} onFixDetails={handleFixDetails} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
+    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} onSwapProduct={handleSwapProduct} onFixDetails={handleFixDetails} onFlagPhoto={handleFlagPhoto} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {profileView && (
       <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId}
         onBack={closeProfile} currentUserId={authedUser?.id} onAddProduct={handleAddProduct}
