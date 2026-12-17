@@ -3575,13 +3575,13 @@ function usePeople(currentUserId) {
     if (!currentUserId) return;
     let cancelled = false;
     (async () => {
-      const { data, error } = await supabase.rpc("cabinets_like_mine", { p_limit: 20 });
+      const { data, error } = await supabase.rpc("cabinets_like_mine", { p_limit: 500 });
       if (error) console.warn("[people]", error.message);
       const list = (data || []).map(p => ({
         ...toUserCard({ id: p.user_id, username: p.username, display_name: p.display_name, avatar_url: p.avatar_url }),
         productCount: p.product_count, inCommon: p.in_common, thumbs: p.thumbs || [], isFollowingInitially: p.is_following,
         likeYou: likeYouLine(p.shared_skin, p.shared_hair),
-        detail: p.in_common > 0 ? `${p.in_common} ${p.in_common === 1 ? "product" : "products"} in common` : (p.is_featured && p.featured_note) || `${p.product_count} ${p.product_count === 1 ? "product" : "products"} in their cabinet`,
+        detail: p.in_common > 0 ? `${p.in_common} ${p.in_common === 1 ? "product" : "products"} in common` : (p.is_featured && p.featured_note) || (p.product_count > 0 ? `${p.product_count} ${p.product_count === 1 ? "product" : "products"} in their cabinet` : "New to cabinet."),
       }));
       if (!cancelled) setPeople(list);
     })();
