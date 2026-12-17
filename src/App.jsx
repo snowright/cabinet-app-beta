@@ -6211,6 +6211,15 @@ function AuthGate({ onAuthenticated }) {
     let cancelled = false;
 
     const hash = window.location.hash;
+    // A used-up or expired email link comes back as #error=…&error_code=otp_expired. Say so instead of
+    // dropping the person on the invite/waitlist screen with no explanation.
+    if (/error_code=(otp_expired|access_denied)|error=access_denied/.test(hash)) {
+      window.history.replaceState(null, "", "/");
+      setResetExpired(true);
+      setChecking(false);
+      setScreen("forgot");
+      return;
+    }
     if (hash.includes("type=recovery")) {
       setChecking(false);
       setScreen("resetPassword");
