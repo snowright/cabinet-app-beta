@@ -2301,11 +2301,12 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   const [showSettings,     setShowSettings]     = useState(false);
   const [showPrivacy,      setShowPrivacy]      = useState(false);
   const [signingOut,       setSigningOut]       = useState(false);
-  const [activeFilter,     setActiveFilter]     = useState(() => { if (window.__openWishlist) { window.__openWishlist = false; return "wishlist"; } return "all"; });
+  const [activeFilter,     setActiveFilter]     = useState("all");
+  const [cabView,          setCabView]          = useState(() => { if (window.__openWishlist) { window.__openWishlist = false; return "wishlist"; } return "cabinet"; });
   const [wishItem,         setWishItem]         = useState(null);
   const myWishlist = useWishlist(user?.id);
   useEffect(() => {
-    const open = () => { window.__openWishlist = false; setActiveFilter("wishlist"); };
+    const open = () => { window.__openWishlist = false; setCabView("wishlist"); };
     window.addEventListener("cabinet:open-wishlist", open);
     return () => window.removeEventListener("cabinet:open-wishlist", open);
   }, []);
@@ -2387,21 +2388,30 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
           </div>
         )}
 
-        <PillScrollRow fadeColor="#FDFAF7">
+        <div role="tablist" style={{ display: "flex", borderBottom: "1.5px solid #EDE9E3", marginBottom: cabView === "cabinet" ? 12 : 0 }}>
+          {[{ id: "cabinet", label: `Cabinet · ${activeProducts.length}` }, { id: "wishlist", label: `Wishlist · ${myWishlist.items.length}` }].map(v => (
+            <button key={v.id} role="tab" aria-selected={cabView === v.id} onClick={() => setCabView(v.id)}
+              style={{ flex: 1, minHeight: 44, background: "none", border: "none", borderBottom: cabView === v.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, fontSize: 14, fontWeight: cabView === v.id ? 500 : 400, color: cabView === v.id ? "#1A1A1A" : "#767676", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, transition: "all 0.2s", cursor: "pointer" }}>
+              {v.id === "wishlist" && <span aria-hidden="true" style={{ color: "#D4006A", fontSize: 13 }}>♥</span>}{v.label}
+            </button>
+          ))}
+        </div>
+
+        {cabView === "cabinet" && <PillScrollRow fadeColor="#FDFAF7">
           {[{ id: "all", label: `All · ${activeProducts.length}` }, ...CATEGORIES.map(cat => {
             const count = activeProducts.filter(p => p.category === cat.id).length;
             if (!count && activeFilter !== cat.id) return null;
             return { id: cat.id, label: `${cat.label} · ${count}` };
-          }).filter(Boolean), { id: "wishlist", label: `♥ Wishlist · ${myWishlist.items.length}` }].map(f => (
-            <button key={f.id} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : f.id === "wishlist" ? "#F4B6D2" : "#E5E0D8"}`, borderRadius: 20, padding: "5px 12px", fontSize: 10, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : f.id === "wishlist" ? "#D4006A" : "#888", whiteSpace: "nowrap", fontFamily: "'DM Mono', monospace", flexShrink: 0, cursor: "pointer", transition: "all 0.2s" }}>{f.label}</button>
+          }).filter(Boolean)].map(f => (
+            <button key={f.id} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : "#E5E0D8"}`, borderRadius: 20, padding: "5px 12px", fontSize: 10, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : "#888", whiteSpace: "nowrap", fontFamily: "'DM Mono', monospace", flexShrink: 0, cursor: "pointer", transition: "all 0.2s" }}>{f.label}</button>
           ))}
-        </PillScrollRow>
+        </PillScrollRow>}
       </div>
 
       <div style={{ height: "0.5px", background: "#EDE9E3" }} />
 
       <div style={{ paddingTop: 12 }}>
-        {activeFilter === "wishlist"
+        {cabView === "wishlist"
           ? <WishlistGrid userId={user?.id} own onOpen={setWishItem} />
           : <CabinetGrid products={products} onProductClick={openOwnProduct} isOwn={true} activeFilter={activeFilter} badges={byProduct} />}
       </div>
