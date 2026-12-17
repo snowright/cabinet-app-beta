@@ -5343,7 +5343,6 @@ function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, 
 }
 
 function OnboardingScreen({ user, onComplete }) {
-  const [confirmLater, setConfirmLater] = useState(false);
   const [phase, setPhase]       = useState("promise");   // promise → build → skin → hair → people → notify
   const [dna, setDna]           = useState(() => dnaFromUser(null));
   const [added, setAdded]       = useState([]);        // products added during onboarding
@@ -5418,22 +5417,12 @@ function OnboardingScreen({ user, onComplete }) {
   if (phase === "people") return <PeopleStep user={user} onBack={() => setPhase("hair")} onDone={afterPeople} finishing={finishing} />;
   if (phase === "notify") return <NotifyStep user={user} onBack={() => setPhase("people")} onDone={() => finish(false)} finishing={finishing} />;
 
-  // No Skip on this step (an empty cabinet breaks matching, prompts and your profile).
-  // A quiet "I'll add later" asks once before letting someone through.
-  const laterLink = { border: "none", background: "none", fontSize: 13, color: "#999", fontFamily: "'Jost', sans-serif", padding: "10px 8px 0", cursor: "pointer" };
+  // No way past this step without ONBOARD_GOAL products: people who skipped it
+  // ended up following almost no one (an empty cabinet breaks matching, prompts and your profile).
   return (
     <OnboardShell step="build" onBack={() => setPhase("promise")}
       footer={<>
         <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => setPhase("skin")} disabled={remaining > 0} />
-        {remaining > 0 && (confirmLater
-          ? <div role="alertdialog" aria-label="Add products later?" style={{ marginTop: 10, textAlign: "center", animation: "fadeUp 0.2s ease" }}>
-              <div style={{ fontSize: 13, color: "#555", lineHeight: 1.4 }}>Your Feed works best with {ONBOARD_GOAL} things. Add later anyway?</div>
-              <div style={{ display: "flex", gap: 8, justifyContent: "center", marginTop: 6 }}>
-                <button onClick={() => setConfirmLater(false)} style={{ ...laterLink, color: "#1A1A1A", fontWeight: 600 }}>Keep adding</button>
-                <button onClick={() => { setConfirmLater(false); setPhase("skin"); }} style={laterLink}>Add later</button>
-              </div>
-            </div>
-          : <div style={{ textAlign: "center" }}><button onClick={() => setConfirmLater(true)} style={laterLink}>I'll add later</button></div>)}
       </>}>
       <input ref={shelfPick}   type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("shelf", e)} />
       <input ref={productPick} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("product", e)} />
