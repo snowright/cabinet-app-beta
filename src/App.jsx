@@ -6678,6 +6678,14 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const u = params.get("u");
     if (u) {
+      // B37 (2026-12-17): the Home Screen icon's start address keeps the invite (?u=inviter, see
+      // api/manifest.js), so it is on EVERY launch, not just the first. Once the person has an
+      // account on this Home Screen app, that ?u is the icon's address, not a link they tapped:
+      // clean it up without opening the inviter's cabinet again.
+      let standalone = false, signedIn = false;
+      try { standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true; } catch {}
+      try { signedIn = Object.keys(localStorage).some(k => k.startsWith("sb-") && k.endsWith("-auth-token")); } catch {}
+      if (standalone && signedIn) { window.history.replaceState(null, "", window.location.pathname); return; }
       try { sessionStorage.setItem("cabinet_pending_link", JSON.stringify({ u, p: params.get("p") })); } catch {}
       try { localStorage.setItem(INVITE_KEY, JSON.stringify({ u: u.toLowerCase().replace(/[^a-z0-9_]/g, ""), p: params.get("p") || null })); } catch {}
       window.history.replaceState(null, "", window.location.pathname);
