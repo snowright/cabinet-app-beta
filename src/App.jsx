@@ -2320,6 +2320,7 @@ function InviteSheet({ user, data: initial, onClose }) {
 
 // ─── PROFILE TAB ─────────────────────────────────────────────────────────────
 function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSwapProduct, onFixDetails, onFlagPhoto, onSignOut, onUpdateUser, loading, openProductId = null, onProductOpened }) {
+  const [myFollowList, setMyFollowList] = useState(null);   // "followers" | "following" when your own list is open
   const { byProduct } = useActivity();
   const [showThemePicker,  setShowThemePicker]  = useState(false);
   const [showEditProfile,  setShowEditProfile]  = useState(false);
@@ -2400,9 +2401,14 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
         <div style={{ display: "flex", gap: 20, marginBottom: 12 }}>
           <div><div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{activeProducts.length}</div><div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>products</div></div>
-          <div><div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{user.followerCount || 0}</div><div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>followers</div></div>
-          <div><div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{user.followingCount || 0}</div><div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>following</div></div>
+          {[["followers", user.followerCount || 0], ["following", user.followingCount || 0]].map(([k, n]) => (
+            <button key={k} onClick={() => setMyFollowList(k)} aria-label={`See your ${n} ${k}`} style={{ background: "none", border: "none", padding: 0, minHeight: 44, textAlign: "left", cursor: "pointer" }}>
+              <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{n}</div>
+              <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>{k}</div>
+            </button>
+          ))}
         </div>
+        {myFollowList && user?.id && <FollowListSheet userId={user.id} handle={user.handle} initialTab={myFollowList} counts={{ followers: user.followerCount || 0, following: user.followingCount || 0 }} onClose={() => setMyFollowList(null)} />}
 
         <DNARow own skinType={user?.skinType} undertone={user?.undertone} hairType={user?.hairType} hairSubtype={user?.hairSubtype} hairThickness={user?.hairThickness}
           privateCount={(user?.skinConcerns || []).length} onEdit={() => setShowEditProfile(true)} />
@@ -3864,6 +3870,141 @@ function InCommon({ dna, me, theirName, common = 0 }) {
   );
 }
 
+// ─── FOLLOWERS / FOLLOWING (Dec 17, F42) ─────────────────────────────────────
+// Tap a profile's counts → this list, sorted by most in common with you (products, then brands).
+// "In common" is counted in the database only for cabinets you're allowed to see.
+function inCommonLine(r) {
+  const total = r.in_products + r.in_brands;
+  if (!total) return "";
+  if (r.in_products > 0) {
+    const parts = [`${r.in_products} ${r.in_products === 1 ? "product" : "products"}`];
+    if (r.in_brands > 0) parts.push(`${r.in_brands} ${r.in_brands === 1 ? "brand" : "brands"}`);
+    return `${total} in common · ${parts.join(", ")}`;
+  }
+  const more = r.in_brands > (r.top_brands || []).length ? ` +${r.in_brands - r.top_brands.length}` : "";
+  return `${total} in common · ${(r.top_brands || []).join(", ")}${more}`;
+}
+
+function FollowListSheet({ userId, handle, initialTab = "followers", counts = {}, onClose }) {
+  const [tab, setTab] = useState(initialTab);
+  const [lists, setLists] = useState({});
+  const [me, setMe] = useState(null);
+  const [mine, setMine] = useState({});   // my follow state per person, so taps flip instantly
+  const [busy, setBusy] = useState({});
+  useEffect(() => { myId().then(setMe); }, []);
+  useEffect(() => {
+    if (lists[tab]) return;
+    let live = true;
+    supabase.rpc("follow_list", { p_user: userId, p_kind: tab }).then(({ data, error }) => {
+      if (error) console.warn("[follow_list]", error.message);
+      if (!live) return;
+      setLists(l => ({ ...l, [tab]: data || [] }));
+      setMine(m => { const n = { ...m }; (data || []).forEach(r => { if (!(r.user_id in n)) n[r.user_id] = r.i_follow; }); return n; });
+    });
+    return () => { live = false; };
+  }, [tab, userId]);
+  useEffect(() => {   // close on back-swipe
+    window.history.pushState({ cabinetFollowList: userId }, "");
+    const pop = () => onClose();
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, []);
+  const close = () => window.history.back();
+  const toggle = async (r) => {
+    if (!me || busy[r.user_id]) return;
+    const next = !mine[r.user_id];
+    setBusy(b => ({ ...b, [r.user_id]: true }));
+    setMine(m => ({ ...m, [r.user_id]: next }));
+    const { error } = next
+      ? await supabase.from("follows").insert({ follower_id: me, following_id: r.user_id })
+      : await supabase.from("follows").delete().eq("follower_id", me).eq("following_id", r.user_id);
+    setBusy(b => ({ ...b, [r.user_id]: false }));
+    if (error && !(next && error.code === "23505")) { setMine(m => ({ ...m, [r.user_id]: !next })); toastError(next ? "Couldn't follow — try again" : "Couldn't unfollow — try again"); return; }
+    followsChanged();
+    toast(next ? `Following ${r.display_name?.split(" ")[0] || r.username} ✓` : `Unfollowed ${r.display_name?.split(" ")[0] || r.username}`);
+  };
+  const rows = lists[tab];
+  const tabBtn = (id, label) => (
+    <button role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+      style={{ flex: 1, height: 46, border: "none", borderBottom: `2px solid ${tab === id ? "#1A1A1A" : "transparent"}`, marginBottom: -1, background: "none", fontSize: 14, fontWeight: tab === id ? 600 : 400, color: tab === id ? "#1A1A1A" : "#767676", fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>{label}</button>
+  );
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 95, background: "#F7F5F2", display: "flex", flexDirection: "column", maxWidth: 480, margin: "0 auto", animation: "slideUp 0.3s cubic-bezier(0.25,0.46,0.45,0.94)" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "12px 12px 4px", flexShrink: 0 }}>
+        <button onClick={close} aria-label="Back" style={{ width: 44, height: 44, border: "none", background: "none", fontSize: 20, color: "#1A1A1A", cursor: "pointer" }}>←</button>
+        <div style={{ fontSize: 16, fontWeight: 600, color: "#1A1A1A" }}>{handle}</div>
+      </div>
+      <div role="tablist" style={{ display: "flex", padding: "0 16px", borderBottom: "1px solid #EDE9E3", flexShrink: 0 }}>
+        {tabBtn("followers", `${counts.followers ?? ""} followers`.trim())}
+        {tabBtn("following", `${counts.following ?? ""} following`.trim())}
+      </div>
+      <div style={{ flex: 1, overflowY: "auto", paddingBottom: 32 }}>
+        {!rows ? (
+          <div style={{ padding: 16 }}>{[1, 2, 3, 4].map(i => <div key={i} className="skeleton" style={{ height: 52, borderRadius: 12, marginBottom: 10 }} />)}</div>
+        ) : rows.length === 0 ? (
+          <div style={{ padding: "48px 32px", textAlign: "center", fontSize: 14, color: "#767676" }}>{tab === "followers" ? "No followers yet." : "Not following anyone yet."}</div>
+        ) : (
+          <>
+            <div style={{ padding: "14px 20px 6px", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: "#767676" }}>Most in common with you</div>
+            {rows.map(r => {
+              const isMe = r.user_id === me;
+              const name = r.display_name || r.username;
+              const line = isMe ? "You" : inCommonLine(r);
+              const on = !!mine[r.user_id];
+              return (
+                <div key={r.user_id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "8px 20px" }}>
+                  <button onClick={() => { if (isMe) return; onClose(); openProfile(r.user_id); }} style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 12, background: "none", border: "none", padding: 0, textAlign: "left", cursor: isMe ? "default" : "pointer" }}>
+                    <Avatar avatarUrl={r.avatar_url} initials={(name || "?").split(/[\s._-]/).map(n => n[0]).filter(Boolean).join("").slice(0, 2).toUpperCase()} size={44} />
+                    <span style={{ minWidth: 0 }}>
+                      <span style={{ display: "block", fontSize: 14, fontWeight: 600, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
+                      {line && <span style={{ display: "block", fontSize: 12, marginTop: 2, color: isMe ? "#767676" : "#8B6F47", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{line}</span>}
+                    </span>
+                  </button>
+                  {!isMe && (
+                    <button onClick={() => toggle(r)} aria-pressed={on}
+                      style={{ height: 36, minWidth: 96, padding: "0 14px", borderRadius: 18, border: on ? "1.5px solid #D4CABF" : "none", background: on ? "#FFF" : "#1A1A1A", color: on ? "#1A1A1A" : "#FFF", fontSize: 13, fontWeight: 500, fontFamily: "'Jost', sans-serif", cursor: "pointer", flexShrink: 0 }}>
+                      {on ? "Following" : "Follow"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </>
+        )}
+        <button onClick={() => { onClose(); appActions.openPeople?.(); }} style={{ margin: "20px 16px 0", width: "calc(100% - 32px)", padding: 16, borderRadius: 14, background: "#FFF", border: "1.5px solid #EDE9E3", display: "flex", alignItems: "center", gap: 12, textAlign: "left", cursor: "pointer" }}>
+          <span style={{ flex: 1 }}>
+            <span style={{ display: "block", fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 500, color: "#1A1A1A" }}>Cabinets like yours</span>
+            <span style={{ display: "block", fontSize: 12, color: "#767676", marginTop: 2 }}>People who love the brands you love</span>
+          </span>
+          <span aria-hidden="true" style={{ fontSize: 16, color: "#1A1A1A" }}>›</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// "Followed by kia, lauren and 4 others you follow" — taps open their followers list.
+function FollowedByRow({ userId, onOpen }) {
+  const [d, setD] = useState(null);
+  useEffect(() => {
+    let live = true;
+    supabase.rpc("followed_by_people_i_follow", { p_user: userId }).then(({ data }) => { if (live) setD(data?.[0] || null); });
+    return () => { live = false; };
+  }, [userId]);
+  if (!d || !d.total) return null;
+  const names = d.names || [];
+  const rest = d.total - names.length;
+  return (
+    <button onClick={onOpen} style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 44, background: "none", border: "none", padding: 0, marginBottom: 12, textAlign: "left", cursor: "pointer" }}>
+      <span style={{ flex: 1, fontSize: 13, color: "#555", lineHeight: 1.4 }}>
+        Followed by {names.map((n, i) => <span key={n}>{i > 0 ? (i === names.length - 1 && rest === 0 ? " and " : ", ") : ""}<b style={{ fontWeight: 600, color: "#1A1A1A" }}>{n}</b></span>)}
+        {rest > 0 ? ` and ${rest} ${rest === 1 ? "other" : "others"} you follow` : ""}
+      </span>
+      <span aria-hidden="true" style={{ color: "#999" }}>›</span>
+    </button>
+  );
+}
+
 function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddProduct, ownedIds = new Set(), initialProductId = null, me = null }) {
   const [tab, setTab]                         = useState("cabinet");
   const [dna, setDna]                         = useState(null);   // their public Beauty DNA (profiles_public)
@@ -3875,6 +4016,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
   const [following, setFollowing]             = useState(null);   // null = still checking, so we never show a wrong "Follow"
   const [followerCount, setFollowerCount]     = useState(user.followers || 0);
   const [followingCount, setFollowingCount]   = useState(user.following || 0);
+  const [followList, setFollowList]           = useState(null);   // "followers" | "following" when the list is open
   // Always read the counts fresh: some entry points (Discover People cards, Feed, comments) build the
   // user without them, which showed 0 followers / 0 following (Dec 17).
   useEffect(() => {
@@ -3999,17 +4141,21 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
               <div style={{ display: "flex", gap: 20 }}>
                 {[
                   { label: "products",  val: loadingProducts ? "—" : products.filter(p => p.status !== "discontinued").length },   // current products, same as Discover and your own cabinet
-                  { label: "followers", val: followerCount.toLocaleString() },
-                  { label: "following", val: followingCount.toLocaleString() }
-                ].map(s => (
-                  <div key={s.label}>
+                  { label: "followers", val: followerCount.toLocaleString(), open: "followers" },
+                  { label: "following", val: followingCount.toLocaleString(), open: "following" }
+                ].map(s => {
+                  const inner = (<>
                     <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{s.val}</div>
                     <div style={{ fontSize: 10, color: "#AAA", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>{s.label}</div>
-                  </div>
-                ))}
+                  </>);
+                  return s.open
+                    ? <button key={s.label} onClick={() => setFollowList(s.open)} aria-label={`See ${s.val} ${s.label}`} style={{ background: "none", border: "none", padding: 0, minHeight: 44, textAlign: "left", cursor: "pointer" }}>{inner}</button>
+                    : <div key={s.label}>{inner}</div>;
+                })}
               </div>
             </div>
           </div>
+          <FollowedByRow userId={user.id} onOpen={() => setFollowList("followers")} />
           {dna && <DNARow skinType={dna.skin_type} undertone={dna.undertone} hairType={dna.hair_type} hairSubtype={dna.hair_subtype} hairThickness={dna.hair_thickness} />}
           <InCommon dna={dna} me={me} theirName={(user.name || "").split(" ")[0] || "them"} common={loadingProducts ? 0 : products.filter(p => ownedIds.has(p.id)).length} />
           <div style={{ display: "flex", gap: 0, borderBottom: "1.5px solid #EDE9E3", marginBottom: 20 }}>
@@ -4029,6 +4175,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
       </div>
       {wishItem && <WishlistItemSheet item={wishItem} listOwnerName={user.name} onClose={() => setWishItem(null)} />}
       {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.hasShade ? ownedIds.hasShade(selectedProduct.id, selectedProduct.shade) : ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.({ ...p, user_product_id: undefined, addedFrom: user.id })} ownerName={user.name} ownerId={user.id} ownerHandle={user.handle} />}
+      {followList && <FollowListSheet userId={user.id} handle={user.handle} initialTab={followList} counts={{ followers: followerCount, following: followingCount }} onClose={() => setFollowList(null)} />}
     </div>
   );
 }
@@ -6557,10 +6704,16 @@ export default function App() {
     return () => { appActions.openProfile = null; };
   }, [authedUser?.id]);
 
+  const profileIdRef = useRef(null); profileIdRef.current = profileView?.user?.id || null;
   useEffect(() => {
-    const onPop = () => setProfileView(null);
+    // Back from a followers list lands on the profile's own history entry: keep that profile open.
+    const onPop = (e) => { if (e.state?.cabinetProfile && e.state.cabinetProfile === profileIdRef.current) return; setProfileView(null); };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  useEffect(() => {
+    appActions.openPeople = () => { if (profileIdRef.current) setProfileView(null); setDiscoverFilter("people"); setActiveTab("discover"); };
+    return () => { appActions.openPeople = null; };
   }, []);
   const closeProfile = () => { if (window.history.state?.cabinetProfile) window.history.back(); else setProfileView(null); };
 
