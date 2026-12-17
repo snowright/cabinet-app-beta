@@ -8,7 +8,7 @@
 // Each function returns results in ONE shape (SerpApi's field names, so callers didn't change much),
 // or null when every provider failed. Failures are pushed onto `errors` as "<label>: <reason>".
 
-const SERPER_KEY = process.env.SERPER_API_KEY;
+const SERPER_KEY = process.env.SERPER_API_KEY || process.env.serper_api_key;   // Vercel can't rename a sensitive var, so accept either
 const SERPAPI_KEY = process.env.SERPAPI_KEY;
 export const HAS_SEARCH = !!(SERPER_KEY || SERPAPI_KEY);
 
@@ -33,7 +33,7 @@ async function serpapi(params, ms) {
 // Try each configured provider in order; first success wins.
 async function tryProviders(label, errors, attempts) {
   for (const [name, fn] of attempts) {
-    try { return await fn(); }
+    try { const out = await fn(); console.log(`[search] ${label} via ${name}: ${out.length} results`); return out; }
     catch (e) { errors.push(`${label} (${name}): ${e?.status ? `HTTP ${e.status}` : why(e)}`); }
   }
   return null;
