@@ -79,11 +79,20 @@ export default async function handler(req, res) {
   // GET: all products with their current image status
   if (req.method === "GET") {
     try {
-      const r = await sb(
-        `/rest/v1/products?select=id,name,image_url,updated_at,metadata,product_lines(name,category,brands(name)),product_shades(name,image_url,status,updated_at)&deleted_at=is.null&order=id&limit=2000`
-      );
-      if (!r.ok) throw new Error("Catalog read failed");
-      const data = await r.json();
+      // Supabase returns at most 1,000 rows per request, so read the catalog in pages until a short page comes back.
+      // (One request with limit=2000 silently stopped at 1,000 and hid the rest of the catalog from Quick Add.)
+      // Each page starts where the last one ended, so this still works if Supabase's row cap is set lower than 1,000.
+      const PAGE = 1000, MAX_PAGES = 50;
+      const data = [];
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const r = await sb(
+          `/rest/v1/products?select=id,name,image_url,updated_at,metadata,product_lines(name,category,brands(name)),product_shades(name,image_url,status,updated_at)&deleted_at=is.null&order=id&offset=${data.length}&limit=${PAGE}`
+        );
+        if (!r.ok) throw new Error("Catalog read failed");
+        const rows = await r.json();
+        if (!rows.length) break;
+        data.push(...rows);
+      }
       const products = data.map((p) => ({
         id: p.id,
         name: p.name,
