@@ -334,6 +334,38 @@
     btn.dataset.armed = ""; document.getElementById("bulkDelete").textContent = "Delete selected";
     updateBulkBar();
   }
+  // Brand backfill, run by hand: asks for the next 5 brands at a time until the queue is empty or you press Stop.
+  const pullRun = { running: false, stop: false, status: "" };
+  async function pullBrands() {
+    Object.assign(pullRun, { running: true, stop: false, status: "Starting…" });
+    const say = (s) => { pullRun.status = s; const m = document.getElementById("pullBrandsMeta"); if (m) m.textContent = s; };
+    const btn = () => document.getElementById("pullBrands");
+    if (btn()) btn().textContent = "Stop";
+    let brands = 0, added = 0, empty = 0, remaining = null;
+    try {
+      for (let round = 0; round < 30 && !pullRun.stop; round++) {
+        say(`Pulling… ${brands} brands done, ${added} products added${remaining != null ? `, ${remaining} brands left` : ""}. Keep this tab open.`);
+        const r = await authedFetch("/api/backfill-brands", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ next: 5 }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "failed");
+        const res = d.results || [];
+        brands += res.length; added += res.reduce((n, x) => n + (x.added || 0), 0);
+        empty += res.filter(x => x.status !== "done").length;
+        remaining = d.remaining;
+        console.log("[pull brands]", res.map(x => `${x.brand}: ${x.status}, +${x.added}`).join(" · "));
+        if (!res.length || remaining === 0) break;
+      }
+      say(`Last run: ${brands} brands, ${added} products added, ${empty} with nothing to add${remaining != null ? `, ${remaining} left` : ""}. Photos come with the nightly run.`);
+      toast(`Pulled ${brands} brands: ${added} products added`);
+    } catch (e) {
+      say(`Stopped: ${e.message}. ${brands} brands done, ${added} products added.`);
+      toast("Brand pull failed: " + e.message, true);
+    } finally {
+      pullRun.running = false;
+      const b = btn(); if (b) { b.disabled = false; b.textContent = "Pull brand lineups"; }
+    }
+  }
+
   async function findPhoto(id, btn) {
     btn.disabled = true; btn.textContent = "Searching…";
     try {
@@ -346,7 +378,9 @@
   function renderReview() {
     const list = document.getElementById("list");
     list.innerHTML = `<div style="display:flex;gap:10px;align-items:center;margin:0 0 12px"><button class="btn" id="checkNames">Check names now</button>
-      <span class="meta">Runs nightly at midnight too: compares new products with the brand's own site. Suggestions show here; nothing is renamed without you.</span></div>` + flagCards() + (review.length ? `
+      <span class="meta">Runs nightly at midnight too: compares new products with the brand's own site. Suggestions show here; nothing is renamed without you.</span></div>
+      <div style="display:flex;gap:10px;align-items:center;margin:0 0 12px"><button class="btn" id="pullBrands">Pull brand lineups</button>
+      <span class="meta" id="pullBrandsMeta">Adds each brand's full lineup from its own site, most-owned brands first, about 5 brands every 3 minutes. Keep this tab open; it stops when you press Stop or the queue is empty. Also runs nightly at 11pm.</span></div>` + flagCards() + (review.length ? `
       <div class="bulkbar" id="bulkbar">
         <label><input type="checkbox" id="selAll" /> Select all</label>
         <span class="count"></span>
@@ -390,6 +424,11 @@
         await loadReview(); renderReview();
       } catch (e) { toast("Name check failed: " + e.message, true); cn.disabled = false; cn.textContent = "Check names now"; }
     };
+    const pb = document.getElementById("pullBrands");
+    if (pb) {
+      if (pullRun.running) { pb.textContent = "Stop"; document.getElementById("pullBrandsMeta").textContent = pullRun.status; }
+      pb.onclick = () => { if (pullRun.running) { pullRun.stop = true; pb.disabled = true; pb.textContent = "Stopping after this batch…"; } else pullBrands(); };
+    }
     for (const id of [...selected]) if (!review.some(r => r.product_id === id)) selected.delete(id);
     const bar = document.getElementById("bulkbar");
     if (bar) {
