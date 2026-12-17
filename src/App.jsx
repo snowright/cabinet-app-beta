@@ -5074,17 +5074,31 @@ function SignInScreen({ onBack, onSuccess, onForgot }) {
   );
 }
 
-function ForgotPasswordScreen({ onBack }) {
+function ForgotPasswordScreen({ onBack, expired = false }) {
   const [email, setEmail]   = useState("");
   const [sent, setSent]     = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError]   = useState("");
+  const [cooldown, setCooldown] = useState(0);   // seconds before another link can be sent
 
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown(c => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  const send = async () => {
+    setLoading(true);
+    const { error: err } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: `${window.location.origin}/reset-password` });
+    setLoading(false);
+    if (err && /rate|seconds|too many/i.test(err.message)) { setError("We just sent one. Give it a minute, then try again."); setCooldown(60); return false; }
+    setCooldown(60);
+    return true;
+  };
   const submit = async () => {
     if (!email.includes("@")) { setError("Enter a valid email address"); return; }
-    setError(""); setLoading(true);
-    await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/reset-password` });
-    setLoading(false); setSent(true);
+    setError("");
+    if (await send()) setSent(true);
   };
 
   return (
@@ -5096,6 +5110,7 @@ function ForgotPasswordScreen({ onBack }) {
       <div style={{ flex: 1, padding: "40px 24px 0", display: "flex", flexDirection: "column" }}>
         {!sent ? (<>
           <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, color: "#1A1A1A", marginBottom: 8 }}>Forgot your password?</div>
+          {expired && <div style={{ fontSize: 13, color: "#8A6D4B", background: "#F0E8DC", borderRadius: 12, padding: "12px 14px", lineHeight: 1.5, marginBottom: 20 }}>That reset link has expired or was already used. Send yourself a fresh one below.</div>}
           <div style={{ fontSize: 14, color: "#AAA", lineHeight: 1.6, marginBottom: 36 }}>Enter your email and we'll send you a reset link.</div>
           <AuthInput label="EMAIL ADDRESS" type="email" value={email} onChange={setEmail} placeholder="you@example.com" error={error} autoFocus />
           <div style={{ marginTop: "auto", paddingBottom: 40 }}><AuthBtn label="Send reset link" onClick={submit} loading={loading} /></div>
@@ -5104,7 +5119,9 @@ function ForgotPasswordScreen({ onBack }) {
             <div style={{ fontSize: 64, marginBottom: 20 }}>📬</div>
             <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A", marginBottom: 10, textAlign: "center" }}>Check your inbox</div>
             <div style={{ fontSize: 14, color: "#AAA", textAlign: "center", lineHeight: 1.7, maxWidth: 280, marginBottom: 36 }}>We sent a reset link to <strong style={{ color: "#1A1A1A" }}>{email}</strong>. Expires in 15 minutes.</div>
+            <div style={{ fontSize: 13, color: "#8A6D4B", background: "#F0E8DC", borderRadius: 12, padding: "12px 14px", textAlign: "center", lineHeight: 1.5, maxWidth: 300, marginBottom: 28 }}>Not there? Check <strong>Spam</strong> and <strong>Promotions</strong> for an email from cabinet. Only the newest link works.</div>
             <AuthBtn label="Back to sign in" onClick={onBack} secondary />
+            <button disabled={cooldown > 0 || loading} onClick={send} style={{ background: "none", border: "none", marginTop: 16, fontSize: 13, color: cooldown > 0 ? "#CCC" : "#C8B8A2", cursor: cooldown > 0 ? "default" : "pointer" }}>{loading ? "Sending…" : cooldown > 0 ? `Resend in ${cooldown}s` : "Resend link"}</button>
           </div>
         )}
       </div>
@@ -6188,6 +6205,7 @@ function AuthGate({ onAuthenticated }) {
   const waitNote = invite?.reason === "full" && inviterFirst ? `${inviterFirst}'s invites are all used for now. Join the waitlist and we'll let you in soon.` : null;
   const [pendingUser, setPendingUser] = useState(null);
   const [checking, setChecking]     = useState(true);
+  const [resetExpired, setResetExpired] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -6197,6 +6215,21 @@ function AuthGate({ onAuthenticated }) {
       setChecking(false);
       setScreen("resetPassword");
       return;
+    }
+
+    // Reset links from our own email template land on my-cabinet.app/auth/confirm?token_hash=…&type=recovery.
+    // The token is only spent here, in the browser, so mail scanners that pre-open links can't use it up.
+    const qs = new URLSearchParams(window.location.search);
+    const tokenHash = qs.get("token_hash");
+    if (window.location.pathname.startsWith("/auth/confirm") && tokenHash && qs.get("type") === "recovery") {
+      window.history.replaceState(null, "", "/");
+      supabase.auth.verifyOtp({ token_hash: tokenHash, type: "recovery" }).then(({ error }) => {
+        if (cancelled) return;
+        if (error) { console.warn("[reset] link rejected:", error.message); setResetExpired(true); setScreen("forgot"); }
+        else setScreen("resetPassword");
+        setChecking(false);
+      });
+      return () => { cancelled = true; };
     }
 
     // Hard guarantee: no matter what happens below — reject, hang, or throw —
@@ -6281,7 +6314,7 @@ function AuthGate({ onAuthenticated }) {
   if (screen === "splash")       return <SplashScreen onSignIn={() => setScreen("signin")} onSignUp={() => setScreen("signup")} />;
   if (screen === "signin")       return <SignInScreen onBack={() => setScreen(home)} onForgot={() => setScreen("forgot")} onSuccess={user => { if (user.onboardingComplete === false) { setPendingUser(user); setScreen("onboarding"); } else onAuthenticated(user); }} />;
   if (screen === "signup")       return <SignUpScreen onBack={() => setScreen(home)} onSuccess={user => { setPendingUser(user); setScreen("verify"); }} />;
-  if (screen === "forgot")       return <ForgotPasswordScreen onBack={() => setScreen("signin")} />;
+  if (screen === "forgot")       return <ForgotPasswordScreen expired={resetExpired} onBack={() => { setResetExpired(false); setScreen("signin"); }} />;
   if (screen === "verify")       return <VerifyEmailScreen user={pendingUser} onVerified={async () => { await ensureProfileBasics(pendingUser); setScreen("onboarding"); }} />;
   if (screen === "resetPassword") return <ResetPasswordScreen onDone={() => setScreen("signin")} />;
   if (screen === "onboarding") return <OnboardingScreen user={pendingUser} onComplete={(theme, cabinetName) => onAuthenticated({ ...pendingUser, cabinetTheme: theme, cabinetName })} />;
