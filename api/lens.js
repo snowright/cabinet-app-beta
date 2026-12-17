@@ -3,17 +3,17 @@
 // matching products online → Claude compares the photo with those matches and picks up to 3 candidates
 // (product + shade) → each is fuzzy-matched to our catalog. The temporary photo is deleted right after.
 //
-// Env (Vercel): SERPAPI_KEY, ANTHROPIC_API_KEY, SUPABASE_SERVICE_KEY, CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET.
+// Env (Vercel): SERPER_API_KEY (or SERPAPI_KEY as a backup), ANTHROPIC_API_KEY, SUPABASE_SERVICE_KEY, CLOUDINARY_CLOUD_NAME/API_KEY/API_SECRET.
 // Optional: LENS_MODEL (defaults to claude-sonnet-5-5: one product, accuracy over speed).
 // Single products only (never shelf photos), and limited per person per day.
 
 import crypto from "crypto";
 
 import { logUsage, chicagoDayStart } from "./_usage.js";
+import { HAS_SEARCH, googleLensResults } from "./_search.js";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
-const SERPAPI_KEY = process.env.SERPAPI_KEY;
 const MODEL = process.env.LENS_MODEL || "claude-sonnet-5-5";
 const CLOUD = process.env.CLOUDINARY_CLOUD_NAME || "dp2r3kmwk";
 const CLD_KEY = process.env.CLOUDINARY_API_KEY;
@@ -62,14 +62,12 @@ async function deleteTemp(publicId) {
 }
 
 async function lens(url) {
-  const q = new URLSearchParams({ engine: "google_lens", url, hl: "en", country: "us", api_key: SERPAPI_KEY });
-  const r = await fetch(`https://serpapi.com/search.json?${q}`, { signal: withTimeout(25000) });
-  if (!r.ok) throw new Error("lens " + r.status);
-  const j = await r.json();
-  const pool = [...(j.visual_matches || []), ...(j.products || [])];
+  const errors = [];
+  const pool = await googleLensResults(url, errors);
+  if (!pool) throw new Error(errors.join("; ") || "lens failed");
   return pool.filter(m => m && m.title).slice(0, 20).map((m, i) => ({
     i, title: clean(m.title, 160), source: clean(m.source || "", 60), link: typeof m.link === "string" ? m.link : "",
-    thumbnail: typeof m.thumbnail === "string" ? m.thumbnail : (typeof m.image === "string" ? m.image : ""),
+    thumbnail: typeof m.thumbnail === "string" ? m.thumbnail : "",
   }));
 }
 
@@ -82,7 +80,7 @@ export default async function handler(req, res) {
   if (req.method === "OPTIONS") return res.status(204).end();
   if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
   const t0 = Date.now();   // scan speed (2026-12-16)
-  if (!SUPABASE_KEY || !ANTHROPIC_KEY || !SERPAPI_KEY || !CLD_KEY || !CLD_SECRET) return res.status(500).json({ error: "Photo lookup isn't set up yet" });
+  if (!SUPABASE_KEY || !ANTHROPIC_KEY || !HAS_SEARCH || !CLD_KEY || !CLD_SECRET) return res.status(500).json({ error: "Photo lookup isn't set up yet" });
 
   const userId = await getUserId(req).catch(() => null);
   if (!userId) return res.status(401).json({ error: "Please sign in again" });

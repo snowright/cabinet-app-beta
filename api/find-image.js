@@ -2,21 +2,23 @@
 //
 // 1. Product page, cheapest source first:
 //    a. the brand's own site, if we know it (brands.website_url): its store search (Shopify) → the product page. Free.
-//    b. a Google web search (SerpApi, one search): the brand's page, else an authorized retailer. Learns the
+//    b. a Google web search (Serper, SerpApi as backup; one search): the brand's page, else an authorized retailer. Learns the
 //       brand's site for next time.
 //    (Claude's own web search is only the last resort, on the small model: it was most of the cost.)
 // 2. We collect EVERY product image on that page (og/twitter/JSON-LD, Shopify product gallery).
 // 3. Claude looks at the candidates and applies the cabinet. photo rules (PHOTO RULES below).
-//    Nothing passes? Google Images (via SerpApi), then a second web search for a clean packshot. Still nothing → no photo.
+//    Nothing passes? Google Images (Serper / SerpApi), then a second web search for a clean packshot. Still nothing → no photo.
 // 4. The winner is cropped to the product (scrubs badges/award seals beside it), trimmed, and
 //    centered on pure white, 800×800 — the same format as the catalog — and stored that way in Cloudinary.
 // 5. products.image_url is set and marked image_source = "auto" for admin review.
 //
 // Who can call it: an admin (any product), or the person who submitted the product (their own, while unverified).
-// Env (Vercel → Production): ANTHROPIC_API_KEY, SUPABASE_SERVICE_KEY, CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET.
+// Env (Vercel → Production): ANTHROPIC_API_KEY, SUPABASE_SERVICE_KEY, CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET,
+//   SERPER_API_KEY (search; SERPAPI_KEY still works as a backup). Optional: IMAGE_RETRY_DAYS (default 7).
 
 import crypto from "crypto";
 import { logUsage, overBudget } from "./_usage.js";
+import { HAS_SEARCH, googleWebResults, googleImageResults } from "./_search.js";
 
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -25,11 +27,15 @@ const MODEL = process.env.FIND_IMAGE_MODEL || "claude-sonnet-5-5";   // Haiku le
 const CLOUD = process.env.CLOUDINARY_CLOUD_NAME || "dp2r3kmwk";
 const CLD_KEY = process.env.CLOUDINARY_API_KEY;
 const CLD_SECRET = process.env.CLOUDINARY_API_SECRET;
-const SERPAPI_KEY = process.env.SERPAPI_KEY;   // Google web + Google Images steps
 const SEARCH_MODEL = process.env.SEARCH_MODEL || "claude-haiku-5-5";   // last-resort page search: finding links needs no big model
 // Photos are shrunk to this size before the AI looks at them (~350 tokens each instead of ~1,300–1,600).
 // The full-size photo is still what gets stored.
 const JUDGE_PX = Number(process.env.JUDGE_IMG_PX || 512);
+// A product that came back "no clean photo" isn't searched again for this many days (one product cost 26 AI calls
+// in two days, Dec 15–16, because the app re-asks every time the product is shown). Admins can pass force: true.
+const RETRY_DAYS = Number(process.env.IMAGE_RETRY_DAYS || 7);
+// Judging stops early once a photo ranks this high (score + white background + front view; max 13)
+const GOOD_ENOUGH = Number(process.env.JUDGE_GOOD_ENOUGH || 10);
 const UA = "Mozilla/5.0 (compatible; cabinetbot/1.0; +https://my-cabinet.app)";
 // Authorized retailers a Google result may come from when the brand's own page isn't in the results
 const RETAILERS = ["ulta.com", "sephora.com", "nordstrom.com", "bluemercury.com", "dermstore.com", "spacenk.com", "cultbeauty.co.uk",
@@ -152,17 +158,12 @@ function looksLikeBrandSite(host, brand) {
 }
 const isRetailer = (u) => RETAILERS.some(h => hostOf(u) === h || hostOf(u).endsWith("." + h));
 
-// Google web search (SerpApi, one search): up to 3 pages, brand's own product pages first, then retailers.
+// Google web search (one search; Serper, SerpApi as backup): up to 3 pages, brand's own product pages first, then retailers.
 // The returned array carries .brandSite (e.g. "https://iliabeauty.com") when the brand's site showed up.
 // null = the search itself failed (caller falls back to Claude's search).
 async function googleWeb(brand, name, errors) {
-  let results;
-  try {
-    const q = new URLSearchParams({ engine: "google", q: `${brand} ${name}`.trim(), num: "10", hl: "en", gl: "us", api_key: SERPAPI_KEY });
-    const r = await fetch(`https://serpapi.com/search.json?${q}`, { signal: withTimeout(20000) });
-    if (!r.ok) { errors.push(`google search: HTTP ${r.status}`); return null; }
-    results = (await r.json()).organic_results || [];
-  } catch (e) { errors.push(`google search: ${e?.name === "AbortError" ? "timeout" : "failed"}`); return null; }
+  const results = await googleWebResults(`${brand} ${name}`.trim(), errors);
+  if (!results) return null;
   const links = results.map(o => o.link).filter(u => typeof u === "string" && u.startsWith("https://") && !isBlocked(u));
   const own = links.filter(u => looksLikeBrandSite(hostOf(u), brand));
   const ownPages = own.filter(u => { try { return new URL(u).pathname.length > 1; } catch { return false; } });   // not the home page
@@ -189,7 +190,7 @@ async function shopifySearch(site, name) {
 
 // The product's page: Google first (pass 1), Claude's web search only as the fallback (pass 2, or no SerpApi)
 async function findProductPage(brand, name, pass = 1, errors = []) {
-  if (pass === 1 && SERPAPI_KEY) {
+  if (pass === 1 && HAS_SEARCH) {
     const urls = await googleWeb(brand, name, errors);
     if (urls) return urls;
   }
@@ -326,12 +327,12 @@ async function judge(brand, name, imgs, errors = []) {
   imgs.forEach((im, i) => { content.push({ type: "text", text: `Image ${i}:` }, { type: "image", source: { type: "base64", media_type: im.judgeType || im.type, data: im.judgeData || im.data } }); });
   content.push({ type: "text", text:
     `These are candidate catalog photos for the beauty product "${brand} ${name}". For EACH image reply with one JSON object:\n` +
-    `{"i":index,"is_this_product":bool (true ONLY if it is clearly this exact product: same product line AND same kind of item — a blush compact is not a liquid blush tube, a perfume is not a candle; read any printed name; unsure → false),"single_product":bool (exactly one item, not a set, not box+product; one product shown with its own cap or lid beside it still counts as single),` +
+    `If an image is NOT this exact product, reply for it with only {"i":index,"is_this_product":false} and skip every other field.\n` +
+    `Otherwise: {"i":index,"is_this_product":bool (true ONLY if it is clearly this exact product: same product line AND same kind of item — a blush compact is not a liquid blush tube, a perfume is not a candle; read any printed name; unsure → false),"single_product":bool (exactly one item, not a set, not box+product; one product shown with its own cap or lid beside it still counts as single),` +
     `"view":"front"|"angled"|"side"|"back"|"top"|"texture"|"other" (back = ingredient/label side; top = straight down from above, e.g. an open compact showing its pan),` +
     `"packaging":"compact"|"pot"|"palette"|"tube"|"bottle"|"stick"|"jar"|"other",` +
     `"name_readable":bool (brand or product name legible on the front),` +
     `"background":"pure_white"|"transparent"|"off_white"|"solid_color"|"scene" (off_white = visibly grey, cream or tinted; solid_color = one plain color; scene = gradients, surfaces, settings),` +
-    `"bg_hex":"#rrggbb" the background color at the image corners,` +
     `"person_or_hands":bool,"props_or_scene":bool (flowers, water, podiums, shadows of props; NOT swatches),` +
     `"swatch_beside":bool (a swatch or smear of the product's color/texture next to it, not touching it),` +
     `"swatch_on_product":bool (a swatch or smear touching or covering the product),` +
@@ -340,8 +341,8 @@ async function judge(brand, name, imgs, errors = []) {
     `"product_box":[x0,y0,x1,y1] tight box around the product only, as fractions 0-1 of width/height,` +
     `"product_color_hex":"#rrggbb" the color of the makeup itself (bullet, pan, liquid, swatch) if visible, else "",` +
     `"score":0-10 (how close to a clean e-commerce packshot)}\n` +
-    `Reply with ONLY a JSON array.` });
-  const out = await claude({ model: MODEL, max_tokens: 1800, messages: [{ role: "user", content }] }, 25000, errors, "judge");
+    `Reply with ONLY a compact JSON array (no spaces or line breaks).` });
+  const out = await claude({ model: MODEL, max_tokens: 1200, messages: [{ role: "user", content }] }, 25000, errors, "judge");
   if (!out) return [];
   const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
   try { return JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)); } catch { return []; }
@@ -350,12 +351,17 @@ async function judge(brand, name, imgs, errors = []) {
 // Judge loaded images against the house format; the best passing one, or null.
 // `pageOf(img)` says which page an image came from (for the record).
 async function pickBest(imgs, brand, name, errors, step, pageOf) {
-  // judge 3 at a time (big batches time out), in parallel; indexes mapped back to imgs
-  const chunks = []; for (let k = 0; k < imgs.length; k += 3) chunks.push(k);
-  const verdicts = (await Promise.all(chunks.map(k => judge(brand, name, imgs.slice(k, k + 3), errors).catch(() => [])
-    .then(vs => vs.filter(v => v && Number.isInteger(v.i)).map(v => ({ ...v, i: v.i + k })))))).flat();
-  step.verdicts = verdicts.map(v => v && `${v.i}: ${v.packaging || "?"}/${v.view}/${v.background}${v.is_this_product ? "" : "/not-this"}${v.single_product ? "" : "/multi"}${v.name_readable ? "" : "/no-name"}${v.person_or_hands ? "/person" : ""}${v.props_or_scene ? "/props" : ""}${v.swatch_beside ? "/swatch-beside" : ""}${v.swatch_on_product ? "/swatch-on-product" : ""}${v.overlay_on_product ? "/badge-on-product" : ""}${PASSES(v) ? " PASS" : ""}`);
+  // judge 3 at a time (big batches time out), ONE BATCH AFTER ANOTHER, stopping once a photo is good enough.
+  // Candidates arrive best-source-first, so the first batch usually decides it; the old parallel version paid
+  // for every batch every time. Indexes mapped back to imgs.
   const rank = (v) => (v.score || 0) + (["pure_white", "transparent"].includes(v.background) ? 2 : 0) + (v.view === "front" ? 1 : 0);
+  const verdicts = [];
+  for (let k = 0; k < imgs.length; k += 3) {
+    const vs = await judge(brand, name, imgs.slice(k, k + 3), errors).catch(() => []);
+    verdicts.push(...vs.filter(v => v && Number.isInteger(v.i)).map(v => ({ ...v, i: v.i + k })));
+    if (verdicts.some(v => v.is_this_product && PASSES(v) && imgs[v.i] && rank(v) >= GOOD_ENOUGH)) break;
+  }
+  step.verdicts = verdicts.map(v => v && `${v.i}: ${v.packaging || "?"}/${v.view}/${v.background}${v.is_this_product ? "" : "/not-this"}${v.single_product ? "" : "/multi"}${v.name_readable ? "" : "/no-name"}${v.person_or_hands ? "/person" : ""}${v.props_or_scene ? "/props" : ""}${v.swatch_beside ? "/swatch-beside" : ""}${v.swatch_on_product ? "/swatch-on-product" : ""}${v.overlay_on_product ? "/badge-on-product" : ""}${PASSES(v) ? " PASS" : ""}`);
   const winner = verdicts.filter(v => v && v.is_this_product && PASSES(v) && imgs[v.i]).sort((a, b) => rank(b) - rank(a))[0];
   if (!winner) return null;
   return { url: imgs[winner.i].url, dataUri: `data:${imgs[winner.i].type};base64,${imgs[winner.i].data}`, box: (winner.overlay || winner.swatch_beside) ? winner.product_box : null, page: pageOf(imgs[winner.i]),
@@ -381,18 +387,13 @@ async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors
 
 // Google Images, the way a shopper would look: search "brand product", take the top results' full-size
 // images from sites that let us load them (Sephora/Amazon/resale/social stay excluded), judge them by the
-// same house rules. Uses SerpApi (the key Lens already uses); one search per call.
+// same house rules. One search per call (Serper, SerpApi as backup).
 async function bestFromGoogleImages(brand, name, trail, errors, badHosts = null, badUrl = null) {
-  if (!SERPAPI_KEY) return null;
+  if (!HAS_SEARCH) return null;
   const step = { page: "google images", candidates: 0, readable: 0 };
   trail.push(step);
-  let results = [];
-  try {
-    const q = new URLSearchParams({ engine: "google_images", q: `${brand} ${name}`.trim(), hl: "en", gl: "us", api_key: SERPAPI_KEY });
-    const r = await fetch(`https://serpapi.com/search.json?${q}`, { signal: withTimeout(20000) });
-    if (!r.ok) { errors.push(`google images: HTTP ${r.status}`); return null; }
-    results = (await r.json()).images_results || [];
-  } catch (e) { errors.push(`google images: ${e?.name === "AbortError" ? "timeout" : "failed"}`); return null; }
+  const results = await googleImageResults(`${brand} ${name}`.trim(), errors);
+  if (!results) return null;
   const picks = [];
   for (const it of results) {
     const url = it.original, from = it.link || url;
@@ -467,7 +468,7 @@ export default async function handler(req, res) {
   const caller = await getCaller(req).catch(() => null);
   if (!caller) return res.status(401).json({ error: "Please sign in again" });
 
-  const { productId } = req.body || {};
+  const { productId, force = false } = req.body || {};
   if (typeof productId !== "string" || !UUID_RE.test(productId)) return res.status(400).json({ error: "Invalid productId" });
 
   const pr = await sb(`/rest/v1/products?id=eq.${productId}&deleted_at=is.null&select=id,image_url,is_verified,created_by,metadata,product_lines(name,brands(id,name,website_url))&limit=1`);
@@ -476,6 +477,14 @@ export default async function handler(req, res) {
   const ownsIt = product.created_by === caller.id && !product.is_verified;
   if (!caller.isAdmin && !ownsIt) return res.status(403).json({ error: "Not allowed" });
   if (product.image_url && !caller.isAdmin) return res.status(200).json({ image_url: product.image_url, found: true });
+
+  // Searched recently and nothing passed: don't pay to search again yet (a redo request or admin force still runs)
+  const meta = product.metadata || {};
+  const lastTry = Date.parse(meta.image_trail?.at || "");
+  if (meta.image_status === "no_clean_photo" && !meta.image_redo && !(caller.isAdmin && force) &&
+      Number.isFinite(lastTry) && Date.now() - lastTry < RETRY_DAYS * 86400000) {
+    return res.status(200).json({ found: false, cooldown: true, error: "No photo matched the house format — upload one" });
+  }
 
   // Daily AI budget (AI_DAILY_BUDGET_USD): stop for today without marking the product, so it's retried tomorrow
   if (await overBudget()) return res.status(200).json({ found: false, error: "Today's AI budget is used up — photo finding picks up again tomorrow" });
