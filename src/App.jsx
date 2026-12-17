@@ -1876,11 +1876,12 @@ function FeedPostCard({ post, index, owned = false }) {
             {owned && !mine && <InCabinetChip />}
           </div>
         </div>
+        {!mine && <SavePill ownerId={post.ownerId} productId={post.product.id} />}
       </div>
       {post.note && (
         <div style={{ fontSize: 13, color: "#555", lineHeight: 1.6, fontStyle: "italic", borderLeft: "2px solid #E8D5BC", padding: "2px 0 2px 12px", margin: "-2px 0 14px" }}>"{post.note}"</div>
       )}
-      <SocialBar ownerId={post.ownerId} productId={post.product.id} ownerHandle={post.handle} productName={post.product.name} initial={post.social} mine={mine} />
+      <SocialBar ownerId={post.ownerId} productId={post.product.id} ownerHandle={post.handle} productName={post.product.name} initial={post.social} mine={mine} showSave={false} />
     </div>
   );
 }
@@ -2340,8 +2341,11 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   useEffect(() => { window.__wishlistTabOpen = cabView === "wishlist"; return () => { window.__wishlistTabOpen = false; }; }, [cabView]);
   useEffect(() => {
     const open = () => { window.__openWishlist = false; setCabView("wishlist"); };
+    const openPosts = () => { window.__openPosts = false; setCabView("posts"); };
+    if (window.__openPosts) openPosts();
     window.addEventListener("cabinet:open-wishlist", open);
-    return () => window.removeEventListener("cabinet:open-wishlist", open);
+    window.addEventListener("cabinet:open-posts", openPosts);
+    return () => { window.removeEventListener("cabinet:open-wishlist", open); window.removeEventListener("cabinet:open-posts", openPosts); };
   }, []);
 
   const rawName     = user?.name || "";
@@ -2422,7 +2426,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
         )}
 
         <div role="tablist" style={{ display: "flex", borderBottom: "1.5px solid #EDE9E3", marginBottom: cabView === "cabinet" ? 12 : 0 }}>
-          {[{ id: "cabinet", label: `Cabinet · ${activeProducts.length}` }, { id: "wishlist", label: `Wishlist · ${myWishlist.items.length}` }].map(v => (
+          {[{ id: "cabinet", label: `Cabinet · ${activeProducts.length}` }, { id: "wishlist", label: `Wishlist · ${myWishlist.items.length}` }, { id: "posts", label: "Posts" }].map(v => (
             <button key={v.id} role="tab" aria-selected={cabView === v.id} onClick={() => setCabView(v.id)}
               style={{ flex: 1, minHeight: 44, background: "none", border: "none", borderBottom: cabView === v.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, fontSize: 14, fontWeight: cabView === v.id ? 500 : 400, color: cabView === v.id ? "#1A1A1A" : "#767676", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, transition: "all 0.2s", cursor: "pointer" }}>
               {v.id === "wishlist" && <span aria-hidden="true" style={{ color: "#D4006A", fontSize: 13 }}>♥</span>}{v.label}
@@ -2446,6 +2450,8 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
       <div style={{ paddingTop: 12 }}>
         {cabView === "wishlist"
           ? <WishlistGrid userId={user?.id} own onOpen={setWishItem} />
+          : cabView === "posts"
+          ? <PostsList userId={user?.id} own />
           : <CabinetGrid products={products} onProductClick={openOwnProduct} isOwn={true} activeFilter={activeFilter} badges={byProduct} />}
       </div>
       {wishItem && <WishlistItemSheet item={wishItem} own onClose={() => setWishItem(null)} onAddProduct={onAddProduct} />}
@@ -2522,7 +2528,7 @@ function PromptCard({ prompt, answers, people, me, onOpen }) {
   );
 }
 
-function AnswerRow({ answer, person, products, onClose, ownedIds = null }) {
+function AnswerRow({ answer, person, products, onClose, ownedIds = null, showSave = false }) {
   const items = answer.product_ids.map(id => products[id]).filter(Boolean);
   return (
     <div style={{ padding: "12px 0", borderBottom: "0.5px solid #F0EDE8" }}>
@@ -2534,14 +2540,17 @@ function AnswerRow({ answer, person, products, onClose, ownedIds = null }) {
       {answer.note && <div style={{ fontSize: 14, color: "#333", lineHeight: 1.5, margin: "6px 0 0 36px" }}>{answer.note}</div>}
       <div style={{ display: "flex", gap: 8, margin: "8px 0 0 36px", overflowX: "auto" }}>
         {items.map(p => (
-          <button key={p.id} onClick={() => { onClose?.(); openProfile(answer.user_id, { productId: p.id }); }} style={{ display: "flex", alignItems: "center", gap: 8, background: "#F7F4F0", border: "none", borderRadius: 12, padding: 6, paddingRight: 10, flexShrink: 0, maxWidth: 220, textAlign: "left", cursor: "pointer" }}>
-            <ProductThumb product={p} width={34} height={42} radius={7} fontSize={14} />
-            <span style={{ minWidth: 0 }}>
-              <span style={{ display: "block", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.brand}</span>
-              <span style={{ display: "block", fontSize: 12, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}{answer.shades?.[p.id] ? ` · ${answer.shades[p.id]}` : ""}</span>
-              {ownedIds?.has(p.id) && <span style={{ display: "block", fontSize: 9, color: "#1F5C38", fontFamily: "'DM Mono', monospace", marginTop: 1 }}>In your cabinet</span>}
-            </span>
-          </button>
+          <span key={p.id} style={{ display: "flex", alignItems: "center", gap: 6, background: "#F7F4F0", borderRadius: 12, paddingRight: showSave ? 6 : 0, flexShrink: 0 }}>
+            <button onClick={() => { onClose?.(); openProfile(answer.user_id, { productId: p.id }); }} style={{ display: "flex", alignItems: "center", gap: 8, background: "none", border: "none", borderRadius: 12, padding: 6, paddingRight: showSave ? 2 : 10, maxWidth: 200, textAlign: "left", cursor: "pointer" }}>
+              <ProductThumb product={p} width={34} height={42} radius={7} fontSize={14} />
+              <span style={{ minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 9, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.brand}</span>
+                <span style={{ display: "block", fontSize: 12, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{p.name}{answer.shades?.[p.id] ? ` · ${answer.shades[p.id]}` : ""}</span>
+                {ownedIds?.has(p.id) && <span style={{ display: "block", fontSize: 9, color: "#1F5C38", fontFamily: "'DM Mono', monospace", marginTop: 1 }}>In your cabinet</span>}
+              </span>
+            </button>
+            {showSave && !ownedIds?.has(p.id) && <SavePill ownerId={answer.user_id} productId={p.id} small />}
+          </span>
         ))}
       </div>
     </div>
@@ -2672,8 +2681,135 @@ function AnswerFeedCard({ post, index, ownedIds }) {
     <div className="fade-up" style={{ background: "#FFF", borderRadius: 20, border: "1.5px solid #EDE9E3", padding: "14px 18px 6px", marginBottom: 12, animationDelay: `${index * 0.07}s`, opacity: 0 }}>
       <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>{mine ? "YOU ANSWERED" : "ANSWERED"}</div>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, lineHeight: 1.15, color: "#1A1A1A", margin: "2px 0 0" }}>{post.question}</div>
-      <AnswerRow answer={post.answer} person={post.person} products={post.products} ownedIds={mine ? null : ownedIds} />
+      <AnswerRow answer={post.answer} person={post.person} products={post.products} ownedIds={mine ? null : ownedIds} showSave={!mine} />
+      <div style={{ marginLeft: 36, paddingBottom: 4 }}><AnswerLikeBar answerId={post.answer.id} mine={mine} /></div>
     </div>
+  );
+}
+
+// ─── POSTS TAB (Dec 17) ──────────────────────────────────────────────────────
+// A profile's Feed history as compact cards: prompt answers, notes and rebuys, newest first.
+// One source, two views: a note lives on the product; a removed product takes its note card with it.
+function usePosts(userId) {
+  const [st, setSt] = useState({ items: [], loaded: false });
+  useEffect(() => {
+    if (!userId) return;
+    let live = true;
+    (async () => {
+      const [{ data: notes }, { data: answers }, { data: owned }] = await Promise.all([
+        supabase.from("feed_posts").select("id, product_id, note, created_at").eq("user_id", userId).eq("post_type", "note").order("created_at", { ascending: false }).limit(60),
+        supabase.from("prompt_answers").select("id, prompt_id, product_ids, note, created_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(60),
+        supabase.from("user_products").select("product_id, status, updated_at").eq("user_id", userId).is("deleted_at", null),
+      ]);
+      const ownedIds = new Set((owned || []).map(r => r.product_id));
+      const rebuys = (owned || []).filter(r => r.status === "repurchased");
+      const promptIds = [...new Set((answers || []).map(a => a.prompt_id))];
+      const pids = [...new Set([...(notes || []).map(n => n.product_id), ...rebuys.map(r => r.product_id), ...(answers || []).flatMap(a => a.product_ids || [])])];
+      const [{ data: prompts }, { data: prods }] = await Promise.all([
+        promptIds.length ? supabase.from("prompts").select("id, question").in("id", promptIds) : Promise.resolve({ data: [] }),
+        pids.length ? supabase.from("products").select("id, name, image_url, product_lines ( name, category, brands ( name ) )").in("id", pids) : Promise.resolve({ data: [] }),
+      ]);
+      const qBy = Object.fromEntries((prompts || []).map(p => [p.id, p.question]));
+      const prBy = Object.fromEntries((prods || []).map(pr => { const pl = pr.product_lines, cat = pl?.category || "other";
+        return [pr.id, { id: pr.id, name: pl?.name || pr.name, brand: pl?.brands?.name || "", image_url: pr.image_url || null, category: cat, emoji: categoryEmoji(cat), color: categoryColor(cat) }]; }));
+      const items = [
+        ...(answers || []).map(a => ({ kind: "answer", id: "a-" + a.id, answerId: a.id, at: a.created_at, title: qBy[a.prompt_id] || "Prompt", text: a.note || "",
+          products: (a.product_ids || []).map(id => prBy[id]).filter(Boolean) })),
+        ...(notes || []).filter(n => n.note && ownedIds.has(n.product_id) && prBy[n.product_id]).map(n => ({ kind: "note", id: "n-" + n.id, at: n.created_at, product: prBy[n.product_id], text: n.note })),
+        ...rebuys.filter(r => prBy[r.product_id]).map(r => ({ kind: "rebuy", id: "r-" + r.product_id, at: r.updated_at, product: prBy[r.product_id], text: "" })),
+      ].sort((x, y) => new Date(y.at) - new Date(x.at));
+      // Like + comment counts in two batch calls
+      const prodItems = items.filter(i => i.product);
+      const ansItems = items.filter(i => i.kind === "answer");
+      const [{ data: social }, { data: aSocial }] = await Promise.all([
+        prodItems.length ? supabase.rpc("item_social", { p_owner_ids: prodItems.map(() => userId), p_product_ids: prodItems.map(i => i.product.id) }) : Promise.resolve({ data: [] }),
+        ansItems.length ? supabase.rpc("answer_social", { p_answer_ids: ansItems.map(i => i.answerId) }) : Promise.resolve({ data: [] }),
+      ]);
+      const sBy = Object.fromEntries((social || []).map(r => [r.product_id, r]));
+      const aBy = Object.fromEntries((aSocial || []).map(r => [r.answer_id, r]));
+      items.forEach(i => {
+        const r = i.product ? sBy[i.product.id] : aBy[i.answerId];
+        i.likes = Number(r?.likes || 0); i.comments = Number(r?.comments || 0);
+      });
+      if (live) setSt({ items, loaded: true });
+    })().catch(e => { console.warn("[posts]", e); if (live) setSt({ items: [], loaded: true }); });
+    return () => { live = false; };
+  }, [userId]);
+  return st;
+}
+
+function PostsList({ userId, own = false, theirName = "They" }) {
+  const { items, loaded } = usePosts(userId);
+  if (!loaded) return <div style={{ padding: "0 16px" }}>{[1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 84, borderRadius: 14, marginBottom: 10 }} />)}</div>;
+  if (!items.length) return (
+    <div style={{ textAlign: "center", padding: "48px 24px", color: "#888" }}>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, color: "#1A1A1A", marginBottom: 6 }}>No posts yet</div>
+      <div style={{ fontSize: 13, lineHeight: 1.5 }}>{own ? "Answer a prompt or add a note to a product, and it shows up here." : `When ${theirName} answers a prompt or leaves a note, it shows up here.`}</div>
+    </div>
+  );
+  const open = (i) => { if (!i.product) return; own ? appActions.openOwnProduct?.(i.product.id) : openProfile(userId, { productId: i.product.id }); };
+  const label = { answer: "Prompt", note: "Note", rebuy: "↻ Rebuy" };
+  const mono = { fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase" };
+  return (
+    <div style={{ padding: "0 16px", display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ fontSize: 12, color: "#888" }}>{own ? "Everything you've shared to the Feed, newest first" : "Everything they've shared to the Feed, newest first"}</div>
+      {items.map(i => {
+        const Tag = i.product ? "button" : "div";
+        const meta = [i.likes > 0 ? `♡ ${i.likes}` : "", i.comments > 0 ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+        return (
+          <Tag key={i.id} {...(i.product ? { onClick: () => open(i) } : {})}
+            style={{ display: "flex", gap: 12, width: "100%", textAlign: "left", background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 14, padding: 14, cursor: i.product ? "pointer" : "default", fontFamily: "'Jost', sans-serif", boxSizing: "border-box" }}>
+            {i.product && <ProductThumb product={i.product} width={44} height={54} radius={8} fontSize={16} style={{ border: "1px solid #EDE9E3", flexShrink: 0 }} />}
+            <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 4 }}>
+              <span style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                <span style={{ ...mono, color: i.kind === "rebuy" ? "#1F5C38" : "#8B6F47" }}>{label[i.kind]}</span>
+                <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#888" }}>{timeAgo(i.at)}</span>
+              </span>
+              <span style={{ fontSize: 13, fontWeight: 600, color: "#1A1A1A" }}>{i.product ? `${i.product.brand ? i.product.brand + " · " : ""}${i.product.name}` : i.title}</span>
+              {i.text && <span style={{ fontSize: 14, color: "#333", lineHeight: 1.45 }}>{i.text}</span>}
+              {i.kind === "answer" && i.products.length > 0 && <span style={{ fontSize: 12, color: "#767676" }}>{i.products.map(p => p.name).join(", ")}</span>}
+              {meta && <span style={{ fontSize: 12, color: "#767676" }}>{meta}</span>}
+            </span>
+          </Tag>
+        );
+      })}
+    </div>
+  );
+}
+
+// ♡ on a prompt answer (prompt_answer_likes). Your own answer shows the count only.
+function AnswerLikeBar({ answerId, mine = false }) {
+  const [likes, setLikes] = useState(0);
+  const [liked, setLiked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!answerId) return;
+    let live = true;
+    supabase.rpc("answer_social", { p_answer_ids: [answerId] }).then(({ data }) => {
+      const r = data?.[0]; if (!live || !r) return;
+      setLikes(Number(r.likes)); setLiked(!!r.liked_by_me);
+    });
+    return () => { live = false; };
+  }, [answerId]);
+  const toggle = async () => {
+    if (busy) return;
+    const me = await myId(); if (!me) return;
+    setBusy(true);
+    const next = !liked; setLiked(next); setLikes(n => Math.max(0, n + (next ? 1 : -1)));
+    const { error } = next
+      ? await supabase.from("prompt_answer_likes").insert({ answer_id: answerId })
+      : await supabase.from("prompt_answer_likes").delete().eq("answer_id", answerId).eq("user_id", me);
+    if (error && error.code !== "23505") { setLiked(!next); setLikes(n => Math.max(0, n + (next ? -1 : 1))); toastError("Couldn't like that — try again"); }
+    setBusy(false);
+  };
+  if (mine) return likes > 0
+    ? <span aria-label={`${likes} likes`} style={{ display: "inline-flex", alignItems: "center", gap: 5, minHeight: 40, fontSize: 14, fontWeight: 500, color: "#D4006A" }}><HeartIcon on size={18} />{likes}</span>
+    : null;
+  return (
+    <button onClick={toggle} aria-label={liked ? "Unlike answer" : "Like answer"} aria-pressed={liked}
+      style={{ display: "inline-flex", alignItems: "center", gap: 5, minHeight: 44, minWidth: 44, padding: 0, background: "none", border: "none", fontSize: 14, fontWeight: 500, color: liked ? "#D4006A" : "#888", cursor: "pointer" }}>
+      <HeartIcon on={liked} />{likes > 0 ? likes : ""}
+    </button>
   );
 }
 
@@ -3201,6 +3337,7 @@ function ActivitySheet({ onClose }) {
     if (a.kind === "like") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> liked your <b style={{ fontWeight: 600 }}>{p}</b></>;
     if (a.kind === "save") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> saved <b style={{ fontWeight: 600 }}>{p}</b> from your cabinet to their wishlist</>;
     if (a.kind === "add_from") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> added <b style={{ fontWeight: 600 }}>{p}</b> from your cabinet</>;
+    if (a.kind === "answer_like") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> liked your answer{a.body ? <> to <b style={{ fontWeight: 600 }}>{a.body}</b></> : ""}</>;
     return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> started following you</>;
   };
   const fresh = items.filter(a => !a.read_at), earlier = items.filter(a => a.read_at);
@@ -3308,8 +3445,7 @@ async function saveToWishlist(ownerId, productId) {
   const me = session?.user?.id;
   ownerId = ownerId || me;
   if (!me || !productId) return false;
-  // an older plain like on the same product blocks the insert (same key): swap it for a save
-  await supabase.from("cabinet_likes").delete().eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", me).eq("wishlist", false);
+  // A like and a save can sit side by side (Dec 17: key includes wishlist), so a save never removes your like.
   const { error } = await supabase.from("cabinet_likes").insert({ owner_id: ownerId, product_id: productId, wishlist: true });
   if (error && error.code !== "23505") { console.warn("[save]", error.message); return false; }
   wishlistChanged();
@@ -3409,12 +3545,70 @@ function WishlistItemSheet({ item, own = false, listOwnerName = "", onClose, onA
   );
 }
 
-function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false }) {
+// ─── LIKE vs SAVE (Dec 17) ───────────────────────────────────────────────────
+// ♡ Like = the post (for a note/rebuy/add card that's the cabinet item: cabinet_likes, wishlist = false).
+// + Save = the product → your wishlist (cabinet_likes, wishlist = true). Each icon sits on what it acts on.
+let myIdPromise = null;
+const myId = () => (myIdPromise ||= supabase.auth.getSession().then(({ data: { session } }) => session?.user?.id || null));
+supabase.auth.onAuthStateChange?.(() => { myIdPromise = null; });
+
+function HeartIcon({ on, size = 20 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill={on ? "#D4006A" : "none"} stroke={on ? "#D4006A" : "#888"} strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true"
+      style={{ transform: on ? "scale(1.12)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>
+      <path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.1a4.3 4.3 0 0 1 7.5 2.7C19.5 15.4 12 20 12 20z" />
+    </svg>
+  );
+}
+
+// The Save pill that sits on a product. Hidden on your own products.
+function SavePill({ ownerId, productId, small = false }) {
+  const [me, setMe] = useState(null);
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    myId().then(id => {
+      if (!live) return; setMe(id);
+      if (!id || !ownerId || !productId || id === ownerId) return;
+      supabase.from("cabinet_likes").select("wishlist").eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", id).eq("wishlist", true).maybeSingle()
+        .then(({ data }) => { if (live) setSaved(!!data); });
+    });
+    const sync = () => { if (me && ownerId && productId) supabase.from("cabinet_likes").select("wishlist").eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", me).eq("wishlist", true).maybeSingle().then(({ data }) => { if (live) setSaved(!!data); }); };
+    window.addEventListener("cabinet:wishlist", sync);
+    return () => { live = false; window.removeEventListener("cabinet:wishlist", sync); };
+  }, [ownerId, productId, me]);
+  if (!me || !ownerId || !productId || me === ownerId) return null;
+  const toggle = async (e) => {
+    e.stopPropagation();
+    if (busy) return;
+    setBusy(true);
+    const next = !saved; setSaved(next);
+    const ok = next ? await saveToWishlist(ownerId, productId) : await removeFromWishlist(ownerId, productId);
+    if (!ok) { setSaved(!next); toastError(next ? "Couldn't save that one — try again" : undefined); }
+    else if (next) toast("Saved to your wishlist", { action: { label: "View", onClick: openMyWishlist } });
+    else toast("Removed from your wishlist");
+    setBusy(false);
+  };
+  return (
+    <button onClick={toggle} aria-label={saved ? "Saved to your wishlist. Tap to remove" : "Save to your wishlist"} aria-pressed={saved}
+      style={{ flexShrink: 0, minHeight: small ? 32 : 36, minWidth: 44, padding: small ? "0 10px" : "0 14px", borderRadius: 20, fontSize: small ? 12 : 13, fontWeight: 600,
+        border: `1.5px solid ${saved ? "#D4006A" : "#1A1A1A"}`, background: saved ? "#D4006A" : "#FFF", color: saved ? "#FFF" : "#1A1A1A",
+        fontFamily: "'Jost', sans-serif", cursor: "pointer", transition: "all 0.2s" }}>
+      {saved ? "Saved" : "+ Save"}
+    </button>
+  );
+}
+
+function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false, showSave = true }) {
   const [likes, setLikes]       = useState(initial?.likes ?? 0);
   const [liked, setLiked]       = useState(initial?.liked_by_me ?? false);
   const [comments, setComments] = useState(initial?.comments ?? 0);
   const [showComments, setShowComments] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [me, setMe] = useState(null);
+  useEffect(() => { myId().then(setMe); }, []);
+  const isMine = mine || (!!me && me === ownerId);
 
   useEffect(() => {
     if (initial || !ownerId || !productId) return;
@@ -3424,28 +3618,15 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
     });
   }, [ownerId, productId]);
 
-  // Save = wishlist. An older plain like reads as not saved, so tapping Save swaps it for a save.
-  const [saved, setSaved] = useState(false);
-  useEffect(() => {
-    if (mine || !ownerId || !productId) return;
-    let live = true;
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      const me = session?.user?.id; if (!me) return;
-      supabase.from("cabinet_likes").select("wishlist").eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", me).maybeSingle()
-        .then(({ data }) => { if (live) setSaved(!!data?.wishlist); });
-    });
-    return () => { live = false; };
-  }, [ownerId, productId, mine]);
   const toggleLike = async () => {
-    if (busy || !ownerId || !productId) return;
+    if (busy || !ownerId || !productId || !me) return;
     setBusy(true);
-    const next = !saved;
-    const wasLiked = liked;
-    setSaved(next); setLiked(next);
-    if (next && !wasLiked) setLikes(n => n + 1); else if (!next) setLikes(n => Math.max(0, n - 1));   // optimistic
-    const ok = next ? await saveToWishlist(ownerId, productId) : await removeFromWishlist(ownerId, productId);
-    if (!ok) { setSaved(!next); setLiked(wasLiked); toastError(next ? "Couldn't save that one — try again" : undefined); }
-    else if (next) toast("Saved to your wishlist", { action: { label: "View", onClick: openMyWishlist } });
+    const next = !liked;
+    setLiked(next); setLikes(n => Math.max(0, n + (next ? 1 : -1)));   // optimistic
+    const { error } = next
+      ? await supabase.from("cabinet_likes").insert({ owner_id: ownerId, product_id: productId, wishlist: false })
+      : await supabase.from("cabinet_likes").delete().eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", me).eq("wishlist", false);
+    if (error && error.code !== "23505") { setLiked(!next); setLikes(n => Math.max(0, n + (next ? -1 : 1))); toastError("Couldn't like that — try again"); }
     setBusy(false);
   };
 
@@ -3453,19 +3634,21 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
   return (
     <>
       <div style={{ display: "flex", gap: compact ? 14 : 16, alignItems: "center" }}>
-        {mine
-          ? (likes > 0 && <span aria-label={`${likes} likes`} style={{ ...btn, cursor: "default", color: "#D4006A" }}><span style={{ fontSize: 18 }}>♥</span>{likes}</span>)
-          : <button onClick={toggleLike} aria-label={saved ? "Remove from your wishlist" : "Save to your wishlist"} aria-pressed={saved}
-              style={{ ...btn, color: saved ? "#D4006A" : "#888", background: saved ? "#FCEAF3" : "transparent", border: `1px solid ${saved ? "#F4B6D2" : "#E5E0D8"}`, borderRadius: 20, padding: "4px 12px 4px 10px", fontSize: 13 }}>
-              <span style={{ fontSize: 15, transform: saved ? "scale(1.15)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>{saved ? "♥" : "♡"}</span>
-              {saved ? "Saved" : "Save"}
+        {isMine
+          ? (likes > 0 && <span aria-label={`${likes} likes`} style={{ ...btn, cursor: "default", color: "#D4006A", minHeight: 44 }}><HeartIcon on size={18} />{likes}</span>)
+          : <button onClick={toggleLike} aria-label={liked ? "Unlike" : "Like"} aria-pressed={liked}
+              style={{ ...btn, color: liked ? "#D4006A" : "#888", minHeight: 44, minWidth: 44 }}>
+              <HeartIcon on={liked} />{likes > 0 ? likes : ""}
             </button>}
         <button onClick={() => setShowComments(true)} aria-label="Comments" style={{ ...btn, color: "#999" }}>
           <span style={{ fontSize: 15 }}>💬</span>{comments > 0 ? comments : (compact ? "" : "Comment")}
         </button>
-        <button onClick={() => shareLink({ handle: ownerHandle, productId, title: productName, text: `${productName} on cabinet.` })} aria-label="Share" style={{ ...btn, color: "#999", marginLeft: "auto" }}>
-          <span style={{ fontSize: 15 }}>↗</span>{!compact && "Share"}
-        </button>
+        <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 14 }}>
+          {showSave && !isMine && <SavePill ownerId={ownerId} productId={productId} small={compact} />}
+          <button onClick={() => shareLink({ handle: ownerHandle, productId, title: productName, text: `${productName} on cabinet.` })} aria-label="Share" style={{ ...btn, color: "#999", minHeight: 44 }}>
+            <span style={{ fontSize: 15 }}>↗</span>{!compact && !(showSave && !isMine) && "Share"}
+          </button>
+        </span>
       </div>
       {showComments && <CommentsSheet ownerId={ownerId} productId={productId} productName={productName} onClose={() => setShowComments(false)} onCountChange={setComments} />}
     </>
@@ -3832,16 +4015,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
             : <CabinetGrid products={products} onProductClick={setSelectedProduct} isOwn={false} />
         )}
         {tab === "wishlist" && <WishlistGrid userId={user.id} theirName={(user.name || "").split(" ")[0] || "They"} onOpen={setWishItem} />}
-        {tab === "posts" && (
-          <div style={{ padding: "0 16px" }}>
-            {(user.posts || []).length === 0 ? (
-              <div style={{ textAlign: "center", padding: "48px 0", color: "#CCC" }}>
-                <div style={{ fontSize: 32, marginBottom: 8 }}>✦</div>
-                <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 16 }}>No posts yet</div>
-              </div>
-            ) : user.posts.map((post, i) => <FeedPostCard key={post.id} post={{ ...post, user: user.name, handle: user.handle, avatar: user.avatar, avatarColor: user.avatarColor }} index={i} />)}
-          </div>
-        )}
+        {tab === "posts" && <PostsList userId={user.id} theirName={(user.name || "").split(" ")[0] || "they"} />}
       </div>
       {wishItem && <WishlistItemSheet item={wishItem} listOwnerName={user.name} onClose={() => setWishItem(null)} />}
       {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.hasShade ? ownedIds.hasShade(selectedProduct.id, selectedProduct.shade) : ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.({ ...p, user_product_id: undefined, addedFrom: user.id })} ownerName={user.name} ownerId={user.id} ownerHandle={user.handle} />}
@@ -6114,6 +6288,79 @@ function AuthGate({ onAuthenticated }) {
   return null;
 }
 
+// ─── WHAT'S NEW (Dec 17) ─────────────────────────────────────────────────────
+// One-time sheets that turn on at a set time. A tester sees each once, the first time they open the app
+// after it goes live, never two in one visit. People who joined after it went live skip it (nothing's "new").
+const ANNOUNCEMENTS = [
+  { key: "like-save-2026-12-17", at: "2026-12-17T09:00:00-06:00",
+    title: <>Love a post? ♡ it.<br />Want the product? Save it.</>,
+    body: "The heart is back for posts, so friends see what you loved. Save sits on the product and goes straight to your wishlist.",
+    demo: "like-save", cta: "Got it" },
+  { key: "posts-tab-2026-12-17", at: "2026-12-17T16:00:00-06:00",
+    title: "Every profile has a Posts tab now",
+    body: "Your prompt answers, notes and rebuys live in one place. Tap a friend's Posts to see everything they've shared.",
+    demo: "posts", cta: "See my Posts", later: "Later", go: () => { window.__openPosts = true; window.dispatchEvent(new Event("cabinet:open-posts")); } },
+];
+const seenKey = (k) => `cabinet_seen_${k}`;
+function WhatsNew({ blocked = false }) {
+  const [current, setCurrent] = useState(null);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {   // re-check when the app comes back to the front, so a sheet that went live while it sat open still shows
+    const t = () => { if (document.visibilityState === "visible") setTick(n => n + 1); else window.__whatsNewShown = false; };   // leaving the app ends the visit
+    document.addEventListener("visibilitychange", t);
+    const iv = setInterval(() => setTick(n => n + 1), 5 * 60e3);
+    return () => { document.removeEventListener("visibilitychange", t); clearInterval(iv); };
+  }, []);
+  useEffect(() => {
+    if (blocked || current) return;
+    let live = true;
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      const joined = session?.user?.created_at ? new Date(session.user.created_at).getTime() : 0;
+      const seen = (k) => { try { return !!localStorage.getItem(seenKey(k)); } catch { return false; } };
+      const due = ANNOUNCEMENTS.find(a => Date.now() >= new Date(a.at).getTime() && !seen(a.key) && joined && joined < new Date(a.at).getTime());
+      if (live && due && !window.__whatsNewShown) { window.__whatsNewShown = true; setCurrent(due); }   // once per visit
+    });
+    return () => { live = false; };
+  }, [blocked, tick, current]);
+  if (!current) return null;
+  const close = (go) => { try { localStorage.setItem(seenKey(current.key), new Date().toISOString()); } catch {} setCurrent(null); if (go) current.go?.(); };
+  const mono = { fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase" };
+  return (
+    <BottomSheet onClose={() => close(false)} padding="4px 24px 28px">
+      <div style={{ ...mono, color: "#D4006A", marginBottom: 6 }}>New in cabinet.</div>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 28, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A", marginBottom: 16 }}>{current.title}</div>
+      {current.demo === "like-save" && (
+        <div style={{ border: "1.5px solid #EDE9E3", borderRadius: 16, padding: 14, marginBottom: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, background: "#F7F4F0", borderRadius: 12, padding: 10 }}>
+            <div style={{ width: 40, height: 48, borderRadius: 8, background: "#FFF", border: "1px solid #EDE9E3" }} />
+            <div style={{ flex: 1, fontSize: 14, color: "#1A1A1A" }}>A product in a friend's post</div>
+            <span style={{ minHeight: 32, padding: "0 12px", borderRadius: 20, background: "#D4006A", color: "#FFF", fontSize: 12, fontWeight: 600, display: "inline-flex", alignItems: "center", boxShadow: "0 0 0 4px #FBD5E1" }}>+ Save</span>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span style={{ width: 36, height: 36, borderRadius: "50%", display: "inline-flex", alignItems: "center", justifyContent: "center", boxShadow: "0 0 0 4px #FBD5E1" }}><HeartIcon on size={20} /></span>
+            <span style={{ fontSize: 13, color: "#767676" }}>Tells your friend you loved it</span>
+          </div>
+        </div>
+      )}
+      {current.demo === "posts" && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 16 }}>
+          {[["Prompt", "#8B6F47", "Your answers to the week's prompts"], ["Note", "#8B6F47", "What you wrote about a product"], ["↻ Rebuy", "#1F5C38", "The things you'd buy again"]].map(([l, c, t]) => (
+            <div key={l} style={{ border: "1.5px solid #EDE9E3", borderRadius: 12, padding: 12 }}>
+              <div style={{ ...mono, color: c, marginBottom: 3 }}>{l}</div>
+              <div style={{ fontSize: 14, color: "#1A1A1A" }}>{t}</div>
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ fontSize: 15, lineHeight: 1.5, color: "#555", marginBottom: 20 }}>{current.body}</div>
+      <div style={{ display: "flex", gap: 10 }}>
+        {current.later && <button onClick={() => close(false)} style={{ flex: 1, height: 52, borderRadius: 14, border: "1.5px solid #1A1A1A", background: "#FFF", color: "#1A1A1A", fontSize: 15, fontWeight: 500, fontFamily: "'Jost', sans-serif" }}>{current.later}</button>}
+        <button onClick={() => close(true)} style={{ flex: 1, height: 52, borderRadius: 14, border: "none", background: "#1A1A1A", color: "#FFF", fontSize: 15, fontWeight: 500, fontFamily: "'Jost', sans-serif" }}>{current.cta}</button>
+      </div>
+    </BottomSheet>
+  );
+}
+
 // ─── ROOT APP ────────────────────────────────────────────────────────────────
 export default function App() {
   const [authedUser, setAuthedUser]     = useState(null);
@@ -6121,7 +6368,8 @@ export default function App() {
   useEffect(() => {
     const go = () => setActiveTab("cabinet");
     window.addEventListener("cabinet:open-wishlist", go);
-    return () => window.removeEventListener("cabinet:open-wishlist", go);
+    window.addEventListener("cabinet:open-posts", go);
+    return () => { window.removeEventListener("cabinet:open-wishlist", go); window.removeEventListener("cabinet:open-posts", go); };
   }, []);
   const [discoverFilter, setDiscoverFilter] = useState("all");   // which Discover pill opens first
   const [cabinetTheme, setCabinetTheme] = useState(CABINET_THEMES[0]);
@@ -6567,6 +6815,7 @@ export default function App() {
     )}
     {needsAgree && <AgreeSheet user={authedUser} onDone={patchUser} />}
     {showNotifyAsk && termsSettled && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {} setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
+    <WhatsNew blocked={needsAgree || showNotifyAsk || !!showAddModal} />
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={ownedIndex(myProducts)} userId={authedUser?.id} initialMode={showAddModal} />}
     <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); if (t === "discover") setDiscoverFilter("all"); setActiveTab(t); }} onAddPress={() => setShowAddModal(activeTab === "cabinet" && !profileView && window.__wishlistTabOpen ? "wishlist" : "cabinet")} hidden={keyboardOpen} />
   </>);
