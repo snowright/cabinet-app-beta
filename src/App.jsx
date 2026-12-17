@@ -1143,7 +1143,11 @@ async function photoToBase64(file, maxDim = 1600) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
+function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), userId = null, initialMode = "cabinet" }) {
+  const [mode, setMode]                         = useState(initialMode === "wishlist" ? "wishlist" : "cabinet");   // where a pick goes
+  const wish = mode === "wishlist";
+  const myWishlist = useWishlist(userId);
+  const wishedIds = new Set(myWishlist.items.map(i => i.id));
   const [searchQuery, setSearchQuery]           = useState("");
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [browseProducts, setBrowseProducts]     = useState([]);
@@ -1162,7 +1166,15 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
 
   const [shadeFor, setShadeFor] = useState(null);   // product id whose "another shade" box is open
   const [shadeText, setShadeText] = useState("");
+  const handleWish = async (product) => {
+    if (wishedIds.has(product.id)) { toast("Already on your wishlist ♥"); return; }
+    const ok = await saveToWishlist(null, product.id);
+    if (!ok) { toastError("Couldn't save that one — try again"); return; }
+    toast("Saved to your wishlist", { action: { label: "View", onClick: openMyWishlist } });
+    onClose();
+  };
   const handleAdd = (product) => {
+    if (wish) { handleWish(product); return; }
     if (ownedIds.has(product.id)) {
       if (needsShade(product) && !product.shade) { setShadeFor(product.id); setShadeText(""); return; }   // another shade of it
       if (!ownedIds.hasShade || ownedIds.hasShade(product.id, product.shade)) { toast("Already in your cabinet ✓"); return; }
@@ -1178,7 +1190,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
   const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
 
   if (scan) return <ScanFlow mode={scan.mode} file={scan.file} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { onBulkAdd(list); onClose(); }} />;
-  if (manual) return <AddItYourselfSheet initialName={searchQuery} onClose={() => setManual(false)} onAdded={(p) => { handleAdd(p); }} />;
+  if (manual) return <AddItYourselfSheet initialName={searchQuery} toWishlist={wish} onClose={() => setManual(false)} onAdded={(p) => { handleAdd(p); }} />;
 
   const SearchRow = ({ product }) => (
     <button className="search-result" onClick={() => handleAdd(product)} style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", padding: "10px 12px", borderRadius: 12, marginBottom: 6, cursor: "pointer", border: "1.5px solid #EDE9E3", background: "#FFF", textAlign: "left", fontFamily: "'Jost', sans-serif" }}>
@@ -1187,7 +1199,11 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
         <span style={{ display: "block", fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase", color: "#999", fontFamily: "'DM Mono', monospace" }}>{product.brand}</span>
         <span style={{ display: "block", fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>{product.name}</span>
       </span>
-      {ownedIds.has(product.id) && <span style={{ fontSize: 10, color: "#4A7C59", fontFamily: "'DM Mono', monospace", flexShrink: 0, textAlign: "right" }}>✓ In cabinet{needsShade(product) ? <><br />+ another shade</> : null}</span>}
+      {wish
+        ? (wishedIds.has(product.id)
+            ? <span style={{ fontSize: 10, color: "#D4006A", fontFamily: "'DM Mono', monospace", flexShrink: 0 }}>♥ Saved</span>
+            : <span aria-hidden="true" style={{ fontSize: 18, color: "#D4006A", flexShrink: 0 }}>♡</span>)
+        : ownedIds.has(product.id) && <span style={{ fontSize: 10, color: "#4A7C59", fontFamily: "'DM Mono', monospace", flexShrink: 0, textAlign: "right" }}>✓ In cabinet{needsShade(product) ? <><br />+ another shade</> : null}</span>}
     </button>
   );
   const shadeBox = (product) => shadeFor === product.id ? (
@@ -1206,8 +1222,15 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
       <input ref={pickers.product} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("product", e)} />
       <input ref={pickers.order}   type="file" accept="image/*" style={{ display: "none" }} onChange={e => startScan("order", e)} />
 
-      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 14 }}>
-        {selectedCategory ? CATEGORIES.find(c => c.id === selectedCategory)?.label : "Add to cabinet"}
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 12 }}>
+        {selectedCategory ? CATEGORIES.find(c => c.id === selectedCategory)?.label : wish ? "Add to wishlist" : "Add to cabinet"}
+      </div>
+
+      <div role="tablist" aria-label="Where it goes" style={{ display: "flex", background: "#F0EDE8", borderRadius: 12, padding: 3, marginBottom: 14 }}>
+        {[{ id: "cabinet", label: "I own it" }, { id: "wishlist", label: "♡ I want it" }].map(m => (
+          <button key={m.id} role="tab" aria-selected={mode === m.id} onClick={() => setMode(m.id)}
+            style={{ flex: 1, minHeight: 40, border: "none", borderRadius: 10, background: mode === m.id ? "#FFF" : "transparent", boxShadow: mode === m.id ? "0 1px 3px rgba(0,0,0,0.08)" : "none", fontSize: 13, fontWeight: mode === m.id ? 500 : 400, color: mode === m.id ? (m.id === "wishlist" ? "#D4006A" : "#1A1A1A") : "#767676", fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>{m.label}</button>
+        ))}
       </div>
 
       {!selectedCategory && (
@@ -1232,6 +1255,15 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
           <button onClick={() => setSelectedCategory(null)} style={{ background: "none", border: "none", color: "#8B6F47", fontSize: 13, marginBottom: 12, padding: 0, cursor: "pointer" }}>← Back</button>
           {browseProducts.length === 0 ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />) : browseProducts.map(p => <Fragment key={p.id}><SearchRow product={p} />{shadeBox(p)}</Fragment>)}
         </div>
+      ) : wish ? (
+        <>
+          <div style={{ fontSize: 13, color: "#888", lineHeight: 1.5, marginBottom: 16 }}>Search for something you want to try. It goes on your wishlist, and when you buy it, one tap moves it into your cabinet.</div>
+          <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", marginBottom: 10 }}>Or browse</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 20 }}>
+            {CATEGORIES.map(c => <button key={c.id} onClick={() => setSelectedCategory(c.id)} style={{ border: "1.5px solid #E5E0D8", background: "#FFF", borderRadius: 20, padding: "8px 14px", fontSize: 12, color: "#555", cursor: "pointer" }}>{c.label}</button>)}
+          </div>
+          <div style={{ textAlign: "center", fontSize: 13, color: "#888" }}>Can't find it? <button onClick={() => setManual(true)} style={{ background: "none", border: "none", padding: 0, color: "#8B6F47", fontWeight: 500, fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Add it yourself</button></div>
+        </>
       ) : (
         <>
           <button onClick={() => pickers.shelf.current?.click()} style={{ width: "100%", background: "#1A140F", border: "none", borderRadius: 20, padding: 20, textAlign: "left", display: "flex", alignItems: "center", gap: 16, cursor: "pointer", marginBottom: 12 }}>
@@ -1270,7 +1302,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set() }) {
 
 // Add a product that isn't in the catalog. Checks for a close match first ("Did you mean…?"),
 // then submit_product() creates it — visible to everyone, unverified until approved.
-function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = "skincare", onClose, onAdded }) {
+function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = "skincare", toWishlist = false, onClose, onAdded }) {
   const [brand, setBrand] = useState(initialBrand);
   const [name, setName]   = useState(initialName);
   const [cat, setCat]     = useState(CATEGORIES.some(c => c.id === initialCat) ? initialCat : "skincare");
@@ -1312,10 +1344,10 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
             <button disabled={busy} onClick={async () => { const p = await loadProduct(suggest.product_id); if (p) { onAdded(p); onClose(); } }} style={{ flex: 1, height: 50, background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>Yes, that's it</button>
             <button disabled={busy} onClick={create} style={{ flex: 1, height: 50, background: "#F0EDE8", color: "#555", border: "none", borderRadius: 12, fontSize: 14 }}>No, add mine</button>
           </div>
-        : <button disabled={busy} onClick={submit} style={{ width: "100%", height: 50, background: busy ? "#AAA" : "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 15, fontWeight: 500 }}>{busy ? "Checking…" : "Add to my cabinet"}</button>
+        : <button disabled={busy} onClick={submit} style={{ width: "100%", height: 50, background: busy ? "#AAA" : "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 15, fontWeight: 500 }}>{busy ? "Checking…" : toWishlist ? "Save to my wishlist" : "Add to my cabinet"}</button>
     } keepFooter>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 4 }}>Add it yourself</div>
-      <div style={{ fontSize: 13, color: "#888", marginBottom: 18, lineHeight: 1.5 }}>It goes in your cabinet now and into the catalog for everyone.</div>
+      <div style={{ fontSize: 13, color: "#888", marginBottom: 18, lineHeight: 1.5 }}>It goes {toWishlist ? "on your wishlist" : "in your cabinet"} now and into the catalog for everyone.</div>
       {suggest ? (
         <div style={{ background: "#F7F4F0", borderRadius: 14, padding: 14 }}>
           <div style={{ fontSize: 13, color: "#555", marginBottom: 10 }}>Did you mean…</div>
@@ -2305,6 +2337,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   const [cabView,          setCabView]          = useState(() => { if (window.__openWishlist) { window.__openWishlist = false; return "wishlist"; } return "cabinet"; });
   const [wishItem,         setWishItem]         = useState(null);
   const myWishlist = useWishlist(user?.id);
+  useEffect(() => { window.__wishlistTabOpen = cabView === "wishlist"; return () => { window.__wishlistTabOpen = false; }; }, [cabView]);
   useEffect(() => {
     const open = () => { window.__openWishlist = false; setCabView("wishlist"); };
     window.addEventListener("cabinet:open-wishlist", open);
@@ -3260,7 +3293,8 @@ function useWishlist(userId) {
     const load = () => supabase.rpc("wishlist_items", { p_user: userId }).then(({ data, error }) => {
       if (!live) return;
       if (error) console.warn("[wishlist]", error.message);
-      setSt({ items: (data || []).map(mapWishlistRow), loaded: true });
+      // owner = the list's own person: saved straight from search, not from anyone's cabinet
+      setSt({ items: (data || []).map(r => { const m = mapWishlistRow(r); return m.ownerId === userId ? { ...m, self: true, ownerHandle: "", ownerName: "", ownerNote: "", ownerRepurchased: false } : m; }), loaded: true });
     });
     load();
     window.addEventListener("cabinet:wishlist", load);
@@ -3268,10 +3302,12 @@ function useWishlist(userId) {
   }, [userId]);
   return st;
 }
+// ownerId = whose cabinet it came from; leave it empty for something found in search (stored with you as owner).
 async function saveToWishlist(ownerId, productId) {
   const { data: { session } } = await supabase.auth.getSession();
   const me = session?.user?.id;
-  if (!me || !ownerId || !productId) return false;
+  ownerId = ownerId || me;
+  if (!me || !productId) return false;
   // an older plain like on the same product blocks the insert (same key): swap it for a save
   await supabase.from("cabinet_likes").delete().eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", me).eq("wishlist", false);
   const { error } = await supabase.from("cabinet_likes").insert({ owner_id: ownerId, product_id: productId, wishlist: true });
@@ -3296,7 +3332,7 @@ function WishlistGrid({ userId, own = false, theirName = "", onOpen }) {
     <div style={{ textAlign: "center", padding: "40px 24px", color: "#999" }}>
       <div style={{ fontSize: 26, color: "#D4006A", marginBottom: 8 }}>♡</div>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 17, color: "#1A1A1A", marginBottom: 6 }}>{own ? "Nothing saved yet" : `${theirName} hasn't saved anything yet`}</div>
-      {own && <div style={{ fontSize: 13, lineHeight: 1.5 }}>Tap Save on anything in someone's cabinet. It lands here, and when you buy it, one tap moves it into your cabinet.</div>}
+      {own && <div style={{ fontSize: 13, lineHeight: 1.5 }}>Tap Save on anything in someone's cabinet, or tap + and search for it. It lands here, and when you buy it, one tap moves it into your cabinet.</div>}
     </div>
   );
   return (
@@ -3325,7 +3361,7 @@ function WishlistItemSheet({ item, own = false, listOwnerName = "", onClose, onA
   const [mySaved, setMySaved] = useState(false);
   const gotIt = async () => {
     if (busy) return; setBusy(true);
-    await onAddProduct?.({ id: item.id, name: item.name, brand: item.brand, category: item.category, image_url: item.image_url, price: item.price, shade: item.shade, color: item.color, emoji: item.emoji, addedFrom: item.ownerId });
+    await onAddProduct?.({ id: item.id, name: item.name, brand: item.brand, category: item.category, image_url: item.image_url, price: item.price, shade: item.shade, color: item.color, emoji: item.emoji, addedFrom: item.self ? undefined : item.ownerId });
     await removeFromWishlist(item.ownerId, item.id);
     setBusy(false); onClose?.();
   };
@@ -3337,7 +3373,7 @@ function WishlistItemSheet({ item, own = false, listOwnerName = "", onClose, onA
   };
   const saveMine = async () => {
     if (busy) return; setBusy(true);
-    const ok = await saveToWishlist(item.ownerId, item.id);
+    const ok = await saveToWishlist(item.self ? null : item.ownerId, item.id);
     setBusy(false);
     if (ok) { setMySaved(true); toast("Saved to your wishlist", { action: { label: "View", onClick: () => { onClose?.(); openMyWishlist(); } } }); }
     else toastError("Couldn't save that one — try again");
@@ -6527,7 +6563,7 @@ export default function App() {
     )}
     {needsAgree && <AgreeSheet user={authedUser} onDone={patchUser} />}
     {showNotifyAsk && termsSettled && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {} setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
-    {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={ownedIndex(myProducts)} />}
-    <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); if (t === "discover") setDiscoverFilter("all"); setActiveTab(t); }} onAddPress={() => setShowAddModal(true)} hidden={keyboardOpen} />
+    {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={ownedIndex(myProducts)} userId={authedUser?.id} initialMode={showAddModal} />}
+    <BottomNav active={activeTab} onChange={(t) => { if (profileView) closeProfile(); if (t === "discover") setDiscoverFilter("all"); setActiveTab(t); }} onAddPress={() => setShowAddModal(activeTab === "cabinet" && !profileView && window.__wishlistTabOpen ? "wishlist" : "cabinet")} hidden={keyboardOpen} />
   </>);
 }
