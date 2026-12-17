@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, Fragment } from "react";
+import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
 
@@ -844,7 +844,7 @@ function FixDetailsView({ product, onFix, onCancel }) {
   );
 }
 
-function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, onSwapProduct, onFixDetails, onFlagPhoto, ownedShades = [], owned = false, ownerName = "", ownerId = null, ownerHandle = "" }) {
+function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, isOwn, onAdd, onSaveNote, onSaveShade, onAddShade, onSwapProduct, onFixDetails, onFlagPhoto, ownedShades = [], owned = false, ownerName = "", ownerId = null, ownerHandle = "", openComments = false }) {
   const [shade, setShade]       = useState(product?.shade || "");
   const [shadeHex, setShadeHex] = useState(product?.shadeHex || "");
   const sheetShade = useShadePhoto(product?.id, shade);
@@ -965,7 +965,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
                 {canEditShade && product.shadeFromScan && shade && <span style={{ fontSize: 11, color: "#999" }}>from your photo</span>}
               </div>
             )}
-            {ownerId && <div style={{ marginTop: 12 }}><SocialBar ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} productName={product.name} /></div>}
+            {ownerId && <div style={{ marginTop: 12 }}><SocialBar ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} productName={product.name} autoOpenComments={openComments} /></div>}
           </div>
 
           {isOwn && (
@@ -3236,7 +3236,7 @@ function FeedEmptyState() {
 
 
 // ─── ACTIVITY — bell + sheet + product badges (2026-12-10) ───────────────────
-// Rows are written by DB triggers (comment, like, follow, add_from). This store
+// Rows are written by DB triggers (comment, like, follow, add_from, mention). This store
 // keeps one copy for the whole app; polled every 60s and when the app regains focus.
 const activityStore = {
   items: [], loaded: false, listeners: new Set(),
@@ -3246,7 +3246,7 @@ const activityStore = {
   },
   async load() {
     const { data, error } = await supabase.from("activity")
-      .select("id, actor_id, kind, product_id, body, created_at, read_at")
+      .select("id, actor_id, kind, product_id, comment_id, cabinet_owner_id, body, created_at, read_at")
       .order("created_at", { ascending: false }).limit(60);
     if (error) { console.warn("[activity]", error.message); return; }
     const actorIds = [...new Set((data || []).map(a => a.actor_id))];
@@ -3325,6 +3325,7 @@ function ActivitySheet({ onClose }) {
     activityStore.markRead([a.id]);
     onClose();
     if (a.kind === "follow") openProfile(a.actor_id);
+    else if (a.kind === "mention" && a.cabinet_owner_id && a.product_id) openProfile(a.cabinet_owner_id, { productId: a.product_id, openComments: true });
     else if (a.product_id) appActions.openOwnProduct?.(a.product_id);
   };
   const followBack = async (e, a) => {
@@ -3339,6 +3340,7 @@ function ActivitySheet({ onClose }) {
   };
   const line = (a) => {
     const p = a.product?.name || "a product";
+    if (a.kind === "mention") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> mentioned you on <b style={{ fontWeight: 600 }}>{p}</b>{a.body ? `: "${a.body}"` : ""}</>;
     if (a.kind === "comment") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> commented on your <b style={{ fontWeight: 600 }}>{p}</b>{a.body ? `: "${a.body}"` : ""}</>;
     if (a.kind === "like") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> liked your <b style={{ fontWeight: 600 }}>{p}</b></>;
     if (a.kind === "save") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> saved <b style={{ fontWeight: 600 }}>{p}</b> from your cabinet to their wishlist</>;
@@ -3606,11 +3608,11 @@ function SavePill({ ownerId, productId, small = false }) {
   );
 }
 
-function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false, showSave = true }) {
+function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false, showSave = true, autoOpenComments = false }) {
   const [likes, setLikes]       = useState(initial?.likes ?? 0);
   const [liked, setLiked]       = useState(initial?.liked_by_me ?? false);
   const [comments, setComments] = useState(initial?.comments ?? 0);
-  const [showComments, setShowComments] = useState(false);
+  const [showComments, setShowComments] = useState(autoOpenComments);
   const [busy, setBusy] = useState(false);
   const [me, setMe] = useState(null);
   useEffect(() => { myId().then(setMe); }, []);
@@ -3656,19 +3658,37 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
           </button>
         </span>
       </div>
-      {showComments && <CommentsSheet ownerId={ownerId} productId={productId} productName={productName} onClose={() => setShowComments(false)} onCountChange={setComments} />}
+      {showComments && <CommentsSheet ownerId={ownerId} ownerHandle={ownerHandle} productId={productId} productName={productName} onClose={() => setShowComments(false)} onCountChange={setComments} />}
     </>
   );
 }
 
 // ─── COMMENTS SHEET ──────────────────────────────────────────────────────────
-function CommentsSheet({ ownerId, productId, productName, onClose, onCountChange }) {
+// @mentions (2026-12-17): typing @ suggests people (this thread first, then people you follow, then
+// anyone by name or handle). The DB reads @username from the saved comment and notifies them.
+const MENTION_RE = /(^|[^a-zA-Z0-9_.])@([a-zA-Z0-9_.]{1,30})/g;
+function CommentBody({ body, onOpenUser }) {
+  const parts = []; let last = 0;
+  for (const m of body.matchAll(MENTION_RE)) {
+    const handle = m[2].replace(/\.+$/, ""), at = m.index + m[1].length;
+    parts.push(body.slice(last, at));
+    parts.push(<span key={at} role="button" tabIndex={0} onClick={() => onOpenUser(handle.toLowerCase())} style={{ fontWeight: 600, color: "#1A1A1A", cursor: "pointer" }}>@{handle}</span>);
+    last = at + 1 + handle.length;
+  }
+  parts.push(body.slice(last));
+  return <>{parts}</>;
+}
+
+function CommentsSheet({ ownerId, ownerHandle = "", productId, productName, onClose, onCountChange }) {
   const [items, setItems]   = useState(null);
   const [people, setPeople] = useState({});
   const [me, setMe]         = useState(null);
   const [text, setText]     = useState("");
   const [posting, setPosting] = useState(false);
-  const listEnd = useRef(null);
+  const [following, setFollowing] = useState([]);     // profiles_public rows of people I follow
+  const [mention, setMention] = useState(null);       // { q, start, end } while typing @…
+  const [remote, setRemote]   = useState([]);
+  const listEnd = useRef(null), ta = useRef(null);
   const MAX = 500;
 
   const load = async () => {
@@ -3676,7 +3696,7 @@ function CommentsSheet({ ownerId, productId, productName, onClose, onCountChange
       .select("id, author_id, body, created_at").eq("owner_id", ownerId).eq("product_id", productId)
       .order("created_at", { ascending: true }).limit(200);
     if (error) { toastError("Couldn't load comments"); setItems([]); return; }
-    const ids = [...new Set((data || []).map(c => c.author_id))];
+    const ids = [...new Set([ownerId, ...(data || []).map(c => c.author_id)].filter(Boolean))];
     if (ids.length) {
       const { data: ppl } = await supabase.from("profiles_public").select("id, username, display_name, avatar_url").in("id", ids);
       setPeople(Object.fromEntries((ppl || []).map(x => [x.id, x])));
@@ -3684,8 +3704,62 @@ function CommentsSheet({ ownerId, productId, productName, onClose, onCountChange
     setItems(data || []);
     onCountChange?.((data || []).length);
   };
-  useEffect(() => { supabase.auth.getUser().then(({ data }) => setMe(data.user?.id || null)); load(); }, []);
+  useEffect(() => {
+    supabase.auth.getUser().then(async ({ data }) => {
+      const uid = data.user?.id || null; setMe(uid);
+      if (!uid) return;
+      const { data: f } = await supabase.from("follows").select("following_id").eq("follower_id", uid).limit(300);
+      const fids = (f || []).map(r => r.following_id);
+      if (fids.length) {
+        const { data: ppl } = await supabase.from("profiles_public").select("id, username, display_name, avatar_url").in("id", fids);
+        setFollowing(ppl || []);
+      }
+    });
+    load();
+  }, []);
   useEffect(() => { listEnd.current?.scrollIntoView({ block: "end" }); }, [items?.length]);
+
+  // Is the caret right after "@something"?
+  const readMention = (value, caret) => {
+    const m = value.slice(0, caret).match(/(?:^|[^a-zA-Z0-9_.])@([a-zA-Z0-9_.]{0,30})$/);
+    setMention(m ? { q: m[1].toLowerCase(), start: caret - m[1].length - 1, end: caret } : null);
+  };
+  const onType = (e) => { const v = e.target.value.slice(0, MAX); setText(v); readMention(v, e.target.selectionStart ?? v.length); };
+
+  // Thread people first (newest commenters, then the owner), then people I follow
+  const local = useMemo(() => {
+    const seen = new Set(), out = [];
+    const add = (p) => { if (p?.username && p.id !== me && !seen.has(p.id)) { seen.add(p.id); out.push(p); } };
+    [...(items || [])].reverse().forEach(c => add(people[c.author_id]));
+    add(people[ownerId]);
+    following.forEach(add);
+    return out;
+  }, [items, people, following, me, ownerId]);
+  const matches = (p, q) => !q || p.username.startsWith(q) || (p.display_name || "").toLowerCase().split(/\s+/).some(w => w.startsWith(q));
+  const localHits = mention ? local.filter(p => matches(p, mention.q)).slice(0, 5) : [];
+  useEffect(() => {   // not enough nearby? look up anyone by handle or name
+    const q = (mention?.q || "").replace(/[^a-z0-9_]/g, "");
+    if (!mention || q.length < 2 || localHits.length >= 5) { setRemote([]); return; }
+    let alive = true;
+    const t = setTimeout(async () => {
+      const { data } = await supabase.from("profiles_public").select("id, username, display_name, avatar_url")
+        .or(`username.ilike.${q}%,display_name.ilike.%${q}%`).limit(6);
+      if (alive) setRemote(data || []);
+    }, 200);
+    return () => { alive = false; clearTimeout(t); };
+  }, [mention?.q, localHits.length]);
+  const suggestions = mention
+    ? [...localHits, ...remote.filter(r => r.username && r.id !== me && !localHits.some(l => l.id === r.id))].slice(0, 5)
+    : [];
+
+  const pick = (p) => {
+    if (!mention) return;
+    const insert = `@${p.username} `;
+    const v = (text.slice(0, mention.start) + insert + text.slice(mention.end)).slice(0, MAX);
+    const caret = Math.min(mention.start + insert.length, v.length);
+    setText(v); setMention(null); setRemote([]);
+    requestAnimationFrame(() => { ta.current?.focus(); ta.current?.setSelectionRange(caret, caret); });
+  };
 
   const post = async () => {
     const body = text.trim().slice(0, MAX);
@@ -3694,7 +3768,7 @@ function CommentsSheet({ ownerId, productId, productName, onClose, onCountChange
     const { error } = await supabase.from("cabinet_comments").insert({ owner_id: ownerId, product_id: productId, body });
     setPosting(false);
     if (error) { toastError("Couldn't post — try again"); return; }
-    setText("");
+    setText(""); setMention(null);
     toast("Comment posted ✓");
     load();
   };
@@ -3707,11 +3781,29 @@ function CommentsSheet({ ownerId, productId, productName, onClose, onCountChange
   };
 
   const composer = (
-    <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
-      <textarea value={text} onChange={e => setText(e.target.value.slice(0, MAX))} placeholder="Add a comment…" rows={1}
-        style={{ flex: 1, resize: "none", border: "1.5px solid #E5E0D8", borderRadius: 12, padding: "10px 12px", fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", background: "#FFF", maxHeight: 110, lineHeight: 1.4 }} />
-      <button onMouseDown={e => e.preventDefault()} onClick={post} disabled={!text.trim() || posting}
-        style={{ background: text.trim() ? "#1A1A1A" : "#D8D2CA", color: "#FFF", border: "none", borderRadius: 12, padding: "11px 16px", fontSize: 14, fontWeight: 500 }}>{posting ? "…" : "Post"}</button>
+    <div>
+      {suggestions.length > 0 && (
+        <div role="listbox" aria-label="Mention someone" style={{ marginBottom: 8, background: "#FFF", border: "1px solid #EDE9E3", borderRadius: 14, overflow: "hidden", boxShadow: "0 6px 20px rgba(0,0,0,0.06)", animation: "popIn 0.18s ease" }}>
+          {suggestions.map(p => {
+            const name = p.display_name || p.username;
+            return (
+              <button key={p.id} role="option" onMouseDown={e => e.preventDefault()} onClick={() => pick(p)}
+                style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", padding: "9px 12px", border: "none", borderBottom: "1px solid #F4F1EC", background: "none", textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif", minHeight: 44 }}>
+                <Avatar avatarUrl={p.avatar_url} initials={name.slice(0, 2).toUpperCase()} size={28} />
+                <span style={{ fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>{name}</span>
+                <span style={{ fontSize: 11, color: "#999", fontFamily: "'DM Mono', monospace" }}>@{p.username}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
+        <textarea ref={ta} value={text} onChange={onType} onSelect={e => readMention(e.target.value, e.target.selectionStart ?? 0)} onBlur={() => setTimeout(() => setMention(null), 150)}
+          placeholder="Add a comment… use @ to tag someone" rows={1}
+          style={{ flex: 1, resize: "none", border: "1.5px solid #E5E0D8", borderRadius: 12, padding: "10px 12px", fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", background: "#FFF", maxHeight: 110, lineHeight: 1.4 }} />
+        <button onMouseDown={e => e.preventDefault()} onClick={post} disabled={!text.trim() || posting}
+          style={{ background: text.trim() ? "#1A1A1A" : "#D8D2CA", color: "#FFF", border: "none", borderRadius: 12, padding: "11px 16px", fontSize: 14, fontWeight: 500 }}>{posting ? "…" : "Post"}</button>
+      </div>
     </div>
   );
 
@@ -3737,7 +3829,9 @@ function CommentsSheet({ ownerId, productId, productName, onClose, onCountChange
                       <span onClick={() => { onClose(); openProfile(c.author_id); }} style={{ fontWeight: 600, color: "#1A1A1A", cursor: "pointer" }}>{name}</span>
                       <span style={{ color: "#BBB", fontFamily: "'DM Mono', monospace", fontSize: 10, marginLeft: 6 }}>{timeAgo(c.created_at)}</span>
                     </div>
-                    <div style={{ fontSize: 14, color: "#333", lineHeight: 1.5, marginTop: 2, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{c.body}</div>
+                    <div style={{ fontSize: 14, color: "#333", lineHeight: 1.5, marginTop: 2, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                      <CommentBody body={c.body} onOpenUser={(username) => { onClose(); openProfile({ username }); }} />
+                    </div>
                     {canDelete && <button onClick={() => remove(c.id)} style={{ background: "none", border: "none", padding: 0, marginTop: 4, fontSize: 10, color: "#C8A0A0", fontFamily: "'DM Mono', monospace", cursor: "pointer" }}>Delete</button>}
                   </div>
                 </div>
@@ -4005,7 +4099,8 @@ function FollowedByRow({ userId, onOpen }) {
   );
 }
 
-function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddProduct, ownedIds = new Set(), initialProductId = null, me = null }) {
+function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddProduct, ownedIds = new Set(), initialProductId = null, initialOpenComments = false, me = null }) {
+  const [commentsFor, setCommentsFor]         = useState(initialOpenComments ? initialProductId : null);   // opened from an @mention: open that thread once
   const [tab, setTab]                         = useState("cabinet");
   const [dna, setDna]                         = useState(null);   // their public Beauty DNA (profiles_public)
   useEffect(() => {
@@ -4174,7 +4269,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
         {tab === "posts" && <PostsList userId={user.id} theirName={(user.name || "").split(" ")[0] || "they"} />}
       </div>
       {wishItem && <WishlistItemSheet item={wishItem} listOwnerName={user.name} onClose={() => setWishItem(null)} />}
-      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.hasShade ? ownedIds.hasShade(selectedProduct.id, selectedProduct.shade) : ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.({ ...p, user_product_id: undefined, addedFrom: user.id })} ownerName={user.name} ownerId={user.id} ownerHandle={user.handle} />}
+      {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => { setSelectedProduct(null); setCommentsFor(null); }} openComments={commentsFor === selectedProduct.id} isOwn={false} owned={ownedIds.hasShade ? ownedIds.hasShade(selectedProduct.id, selectedProduct.shade) : ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.({ ...p, user_product_id: undefined, addedFrom: user.id })} ownerName={user.name} ownerId={user.id} ownerHandle={user.handle} />}
       {followList && <FollowListSheet userId={user.id} handle={user.handle} initialTab={followList} counts={{ followers: followerCount, following: followingCount }} onClose={() => setFollowList(null)} />}
     </div>
   );
@@ -6630,7 +6725,7 @@ export default function App() {
     return () => { appActions.openOwnProduct = null; };
   }, []);
 
-  // Opened from a notification (?open=mine:<productId> | user:<username>, &n=<activity id>)
+  // Opened from a notification (?open=mine:<productId> | user:<username> | thread:<ownerId>:<productId>, &n=<activity id>)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const open = params.get("open"), n = params.get("n");
@@ -6645,8 +6740,9 @@ export default function App() {
       supabase.rpc("mark_push_opened", { p_activity: pending.n }).then(({ error }) => { if (error) console.warn("[push opened]", error.message); });
       activityStore.markRead([pending.n]);
     }
-    const [kind, val] = (pending.open || "").split(":");
-    if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val), 300);
+    const [kind, val, extra] = (pending.open || "").split(":");
+    if (kind === "thread" && val && extra) setTimeout(() => openProfile(val, { productId: extra, openComments: true }), 300);
+    else if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val), 300);
     else if (kind === "user" && val) setTimeout(() => openProfile({ username: val }), 300);
     else if (kind === "prompt" && val) { setProfileView(null); setActiveTab("feed"); setPromptToOpen(val); }
     else if (kind === "survey" && val) { setProfileView(null); setActiveTab("feed"); setSurveyToOpen(val); }
@@ -6707,7 +6803,7 @@ export default function App() {
       if (user.id === authedUser?.id) { setProfileView(null); setActiveTab("cabinet"); return; }
       // Push a history entry so iOS back-swipe / browser back closes the profile instead of leaving the app
       window.history.pushState({ cabinetProfile: user.id }, "");
-      setProfileView({ user, productId: opts.productId || null });
+      setProfileView({ user, productId: opts.productId || null, openComments: !!opts.openComments });
     };
     return () => { appActions.openProfile = null; };
   }, [authedUser?.id]);
@@ -7027,7 +7123,7 @@ export default function App() {
     {activeTab === "discover" && <DiscoverTab initialFilter={discoverFilter} myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
     {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} onSwapProduct={handleSwapProduct} onFixDetails={handleFixDetails} onFlagPhoto={handleFlagPhoto} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {profileView && (
-      <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId}
+      <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId} initialOpenComments={profileView.openComments}
         onBack={closeProfile} currentUserId={authedUser?.id} onAddProduct={handleAddProduct}
         ownedIds={ownedIndex(myProducts)} me={authedUser}
         onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
