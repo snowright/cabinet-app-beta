@@ -2301,7 +2301,14 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   const [showSettings,     setShowSettings]     = useState(false);
   const [showPrivacy,      setShowPrivacy]      = useState(false);
   const [signingOut,       setSigningOut]       = useState(false);
-  const [activeFilter,     setActiveFilter]     = useState("all");
+  const [activeFilter,     setActiveFilter]     = useState(() => { if (window.__openWishlist) { window.__openWishlist = false; return "wishlist"; } return "all"; });
+  const [wishItem,         setWishItem]         = useState(null);
+  const myWishlist = useWishlist(user?.id);
+  useEffect(() => {
+    const open = () => { window.__openWishlist = false; setActiveFilter("wishlist"); };
+    window.addEventListener("cabinet:open-wishlist", open);
+    return () => window.removeEventListener("cabinet:open-wishlist", open);
+  }, []);
 
   const rawName     = user?.name || "";
   const displayName = rawName.includes("@") ? rawName.split("@")[0] : rawName || "User";
@@ -2385,8 +2392,8 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
             const count = activeProducts.filter(p => p.category === cat.id).length;
             if (!count && activeFilter !== cat.id) return null;
             return { id: cat.id, label: `${cat.label} · ${count}` };
-          }).filter(Boolean)].map(f => (
-            <button key={f.id} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : "#E5E0D8"}`, borderRadius: 20, padding: "5px 12px", fontSize: 10, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : "#888", whiteSpace: "nowrap", fontFamily: "'DM Mono', monospace", flexShrink: 0, cursor: "pointer", transition: "all 0.2s" }}>{f.label}</button>
+          }).filter(Boolean), { id: "wishlist", label: `♥ Wishlist · ${myWishlist.items.length}` }].map(f => (
+            <button key={f.id} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : f.id === "wishlist" ? "#F4B6D2" : "#E5E0D8"}`, borderRadius: 20, padding: "5px 12px", fontSize: 10, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : f.id === "wishlist" ? "#D4006A" : "#888", whiteSpace: "nowrap", fontFamily: "'DM Mono', monospace", flexShrink: 0, cursor: "pointer", transition: "all 0.2s" }}>{f.label}</button>
           ))}
         </PillScrollRow>
       </div>
@@ -2394,8 +2401,11 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
       <div style={{ height: "0.5px", background: "#EDE9E3" }} />
 
       <div style={{ paddingTop: 12 }}>
-        <CabinetGrid products={products} onProductClick={openOwnProduct} isOwn={true} activeFilter={activeFilter} badges={byProduct} />
+        {activeFilter === "wishlist"
+          ? <WishlistGrid userId={user?.id} own onOpen={setWishItem} />
+          : <CabinetGrid products={products} onProductClick={openOwnProduct} isOwn={true} activeFilter={activeFilter} badges={byProduct} />}
       </div>
+      {wishItem && <WishlistItemSheet item={wishItem} own onClose={() => setWishItem(null)} onAddProduct={onAddProduct} />}
 
 
       {showEditProfile  && <EditProfileScreen user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
@@ -3088,7 +3098,7 @@ function useActivity() {
   for (const a of unread) {
     if (!a.product_id) continue;
     const b = (byProduct[a.product_id] ||= { comments: 0, likes: 0, adds: 0 });
-    if (a.kind === "comment") b.comments++; else if (a.kind === "like") b.likes++; else if (a.kind === "add_from") b.adds++;
+    if (a.kind === "comment") b.comments++; else if (a.kind === "like" || a.kind === "save") b.likes++; else if (a.kind === "add_from") b.adds++;
   }
   return { ...st, unreadCount: unread.length, byProduct };
 }
@@ -3146,6 +3156,7 @@ function ActivitySheet({ onClose }) {
     const p = a.product?.name || "a product";
     if (a.kind === "comment") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> commented on your <b style={{ fontWeight: 600 }}>{p}</b>{a.body ? `: "${a.body}"` : ""}</>;
     if (a.kind === "like") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> liked your <b style={{ fontWeight: 600 }}>{p}</b></>;
+    if (a.kind === "save") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> saved <b style={{ fontWeight: 600 }}>{p}</b> from your cabinet to their wishlist</>;
     if (a.kind === "add_from") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> added <b style={{ fontWeight: 600 }}>{p}</b> from your cabinet</>;
     return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> started following you</>;
   };
@@ -3174,7 +3185,7 @@ function ActivitySheet({ onClose }) {
       {!loaded
         ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 60, marginBottom: 8 }} />)
         : items.length === 0
-          ? <div style={{ textAlign: "center", padding: "32px 12px", color: "#999", fontSize: 13, lineHeight: 1.6 }}>Nothing yet. When people comment on, like, or add from your cabinet, you'll see it here.</div>
+          ? <div style={{ textAlign: "center", padding: "32px 12px", color: "#999", fontSize: 13, lineHeight: 1.6 }}>Nothing yet. When people comment on, save, or add from your cabinet, you'll see it here.</div>
           : <>
               {fresh.length > 0 && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", marginBottom: 8 }}>New</div>}
               {fresh.map(a => <Row key={a.id} a={a} />)}
@@ -3218,6 +3229,140 @@ async function shareLink({ handle, productId, title, text }) {
 
 // ─── SOCIAL BAR — like · comment · share for a product in someone's cabinet ──
 // One thread per (owner, product): the feed card and the cabinet product sheet share it.
+// ─── WISHLIST (2026-12-16) ────────────────────────────────────────────────────
+// A save is a cabinet_likes row with wishlist = true. wishlist_items(user) lists one person's saves
+// (anyone who can see their cabinet can see them). Older plain likes never show here.
+const wishlistChanged = () => window.dispatchEvent(new Event("cabinet:wishlist"));
+const firstName = (s) => (s || "").split(" ")[0] || "them";
+const shortDay = (iso) => { try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" }); } catch { return ""; } };
+function mapWishlistRow(r) {
+  const cat = r.category || "other";
+  return { id: r.product_id, name: r.name || "", brand: r.brand || "", category: cat, image_url: r.image_url || null,
+    price: r.price_usd ? `$${r.price_usd}` : "", shade: r.shade || "", color: categoryColor(cat), emoji: categoryEmoji(cat),
+    ownerId: r.owner_id, ownerHandle: r.owner_username || "", ownerName: r.owner_name || r.owner_username || "",
+    ownerNote: r.owner_note || "", ownerRepurchased: !!r.owner_repurchased, savedAt: r.saved_at };
+}
+function useWishlist(userId) {
+  const [st, setSt] = useState({ items: [], loaded: false });
+  useEffect(() => {
+    if (!userId) return;
+    let live = true;
+    const load = () => supabase.rpc("wishlist_items", { p_user: userId }).then(({ data, error }) => {
+      if (!live) return;
+      if (error) console.warn("[wishlist]", error.message);
+      setSt({ items: (data || []).map(mapWishlistRow), loaded: true });
+    });
+    load();
+    window.addEventListener("cabinet:wishlist", load);
+    return () => { live = false; window.removeEventListener("cabinet:wishlist", load); };
+  }, [userId]);
+  return st;
+}
+async function saveToWishlist(ownerId, productId) {
+  const { data: { session } } = await supabase.auth.getSession();
+  const me = session?.user?.id;
+  if (!me || !ownerId || !productId) return false;
+  // an older plain like on the same product blocks the insert (same key): swap it for a save
+  await supabase.from("cabinet_likes").delete().eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", me).eq("wishlist", false);
+  const { error } = await supabase.from("cabinet_likes").insert({ owner_id: ownerId, product_id: productId, wishlist: true });
+  if (error && error.code !== "23505") { console.warn("[save]", error.message); return false; }
+  wishlistChanged();
+  return true;
+}
+async function removeFromWishlist(ownerId, productId) {
+  const { data: { session } } = await supabase.auth.getSession();
+  const me = session?.user?.id;
+  const { error } = await supabase.from("cabinet_likes").delete().eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", me).eq("wishlist", true);
+  if (error) { console.warn("[unsave]", error.message); return false; }
+  wishlistChanged();
+  return true;
+}
+const openMyWishlist = () => { window.__openWishlist = true; window.dispatchEvent(new Event("cabinet:open-wishlist")); };
+
+function WishlistGrid({ userId, own = false, theirName = "", onOpen }) {
+  const { items, loaded } = useWishlist(userId);
+  if (!loaded) return <div style={{ textAlign: "center", padding: "48px 0", color: "#CCC", fontFamily: "'DM Mono', monospace", fontSize: 11, letterSpacing: "0.08em" }}>loading wishlist…</div>;
+  if (!items.length) return (
+    <div style={{ textAlign: "center", padding: "40px 24px", color: "#999" }}>
+      <div style={{ fontSize: 26, color: "#D4006A", marginBottom: 8 }}>♡</div>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 17, color: "#1A1A1A", marginBottom: 6 }}>{own ? "Nothing saved yet" : `${theirName} hasn't saved anything yet`}</div>
+      {own && <div style={{ fontSize: 13, lineHeight: 1.5 }}>Tap Save on anything in someone's cabinet. It lands here, and when you buy it, one tap moves it into your cabinet.</div>}
+    </div>
+  );
+  return (
+    <div style={{ padding: "0 16px" }}>
+      <div style={{ fontSize: 13, color: "#888", lineHeight: 1.5, margin: "0 4px 12px" }}>
+        {own ? "Things you want to try. Tap one when you buy it and it moves into your cabinet." : `What ${theirName} wants to try next.`}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+        {items.map((it, i) => (
+          <button key={it.id + it.ownerId} onClick={() => onOpen?.(it)} style={{ textAlign: "left", background: "none", border: "none", padding: 0, cursor: "pointer", animation: `fadeUp 0.3s ease ${Math.min(i, 8) * 0.04}s both` }}>
+            <div style={{ aspectRatio: "1 / 0.85", background: "#FFF", border: "1px solid #EDE9E3", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+              {it.image_url ? <img src={it.image_url} alt="" loading="lazy" style={{ maxWidth: "78%", maxHeight: "78%", objectFit: "contain" }} /> : <span style={{ fontSize: 30 }}>{it.emoji}</span>}
+            </div>
+            <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#AAA", letterSpacing: "0.08em", textTransform: "uppercase", marginTop: 8 }}>{it.brand}</div>
+            <div style={{ fontSize: 13, color: "#1A1A1A", lineHeight: 1.3, marginTop: 2 }}>{it.name}{it.shade ? ` · ${it.shade}` : ""}</div>
+            {it.ownerHandle && <div style={{ fontSize: 11, color: "#AAA", marginTop: 4 }}>from @{it.ownerHandle}</div>}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function WishlistItemSheet({ item, own = false, listOwnerName = "", onClose, onAddProduct }) {
+  const [busy, setBusy] = useState(false);
+  const [mySaved, setMySaved] = useState(false);
+  const gotIt = async () => {
+    if (busy) return; setBusy(true);
+    await onAddProduct?.({ id: item.id, name: item.name, brand: item.brand, category: item.category, image_url: item.image_url, price: item.price, shade: item.shade, color: item.color, emoji: item.emoji, addedFrom: item.ownerId });
+    await removeFromWishlist(item.ownerId, item.id);
+    setBusy(false); onClose?.();
+  };
+  const remove = async () => {
+    if (busy) return; setBusy(true);
+    const ok = await removeFromWishlist(item.ownerId, item.id);
+    setBusy(false);
+    if (ok) { toast("Removed from your wishlist", { action: { label: "Undo", onClick: () => saveToWishlist(item.ownerId, item.id) } }); onClose?.(); } else toastError();
+  };
+  const saveMine = async () => {
+    if (busy) return; setBusy(true);
+    const ok = await saveToWishlist(item.ownerId, item.id);
+    setBusy(false);
+    if (ok) { setMySaved(true); toast("Saved to your wishlist", { action: { label: "View", onClick: () => { onClose?.(); openMyWishlist(); } } }); }
+    else toastError("Couldn't save that one — try again");
+  };
+  const who = firstName(item.ownerName);
+  return (
+    <div onClick={onClose} style={{ position: "fixed", inset: 0, zIndex: 120, background: "rgba(26,26,26,0.45)", display: "flex", alignItems: "flex-end", justifyContent: "center", animation: "fadeIn 0.2s ease" }}>
+      <div onClick={e => e.stopPropagation()} style={{ width: "100%", maxWidth: 480, background: "#FDFAF7", borderRadius: "20px 20px 0 0", padding: "18px 20px calc(24px + env(safe-area-inset-bottom))", animation: "slideUp 0.3s cubic-bezier(0.25,0.46,0.45,0.94)", maxHeight: "88vh", overflowY: "auto" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+          <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, letterSpacing: "0.12em", color: "#D4006A" }}>♥ {own ? "ON YOUR WISHLIST" : `ON ${firstName(listOwnerName).toUpperCase()}'S WISHLIST`}</div>
+          <button onClick={onClose} aria-label="Close" style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 32, height: 32, color: "#666", fontSize: 14 }}>✕</button>
+        </div>
+        <div style={{ height: 170, background: "#FFF", border: "1px solid #EDE9E3", borderRadius: 14, display: "flex", alignItems: "center", justifyContent: "center", marginBottom: 14 }}>
+          {item.image_url ? <img src={item.image_url} alt="" style={{ maxWidth: "70%", maxHeight: "85%", objectFit: "contain" }} /> : <span style={{ fontSize: 44 }}>{item.emoji}</span>}
+        </div>
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9, color: "#AAA", letterSpacing: "0.1em", textTransform: "uppercase" }}>{item.brand}</div>
+        <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, color: "#1A1A1A", lineHeight: 1.15, margin: "2px 0 12px" }}>{item.name}{item.shade ? ` · ${item.shade}` : ""}</div>
+        {item.ownerHandle && (
+          <div style={{ background: "#F3EFEA", borderRadius: 12, padding: "10px 12px", marginBottom: 16, fontSize: 12, color: "#666", lineHeight: 1.5 }}>
+            Saved from <b style={{ color: "#1A1A1A", fontWeight: 600 }}>@{item.ownerHandle}</b>'s cabinet{item.savedAt ? ` · ${shortDay(item.savedAt)}` : ""}
+            {item.ownerNote && <div style={{ color: "#1A1A1A", marginTop: 4 }}>"{item.ownerNote}"</div>}
+            {item.ownerRepurchased && <div style={{ color: "#4A7C59", marginTop: 4 }}>↻ {who} has repurchased it</div>}
+          </div>
+        )}
+        {own ? (<>
+          <button onClick={gotIt} disabled={busy} style={{ width: "100%", background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, padding: "14px 0", fontSize: 14, fontWeight: 500, opacity: busy ? 0.6 : 1 }}>I got it · move to my cabinet</button>
+          <button onClick={remove} disabled={busy} style={{ width: "100%", background: "none", border: "none", color: "#999", fontSize: 12, textDecoration: "underline", padding: "14px 0 0" }}>Remove from wishlist</button>
+        </>) : (
+          <button onClick={saveMine} disabled={busy || mySaved} style={{ width: "100%", background: mySaved ? "#FCEAF3" : "#1A1A1A", color: mySaved ? "#D4006A" : "#FFF", border: "none", borderRadius: 12, padding: "14px 0", fontSize: 14, fontWeight: 500 }}>{mySaved ? "♥ Saved to your wishlist" : "♡ Save to my wishlist"}</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false }) {
   const [likes, setLikes]       = useState(initial?.likes ?? 0);
   const [liked, setLiked]       = useState(initial?.liked_by_me ?? false);
@@ -3233,19 +3378,28 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
     });
   }, [ownerId, productId]);
 
+  // Save = wishlist. An older plain like reads as not saved, so tapping Save swaps it for a save.
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (mine || !ownerId || !productId) return;
+    let live = true;
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      const me = session?.user?.id; if (!me) return;
+      supabase.from("cabinet_likes").select("wishlist").eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", me).maybeSingle()
+        .then(({ data }) => { if (live) setSaved(!!data?.wishlist); });
+    });
+    return () => { live = false; };
+  }, [ownerId, productId, mine]);
   const toggleLike = async () => {
     if (busy || !ownerId || !productId) return;
     setBusy(true);
-    const next = !liked;
-    setLiked(next); setLikes(n => Math.max(0, n + (next ? 1 : -1)));          // optimistic
-    const { data: { user } } = await supabase.auth.getUser();
-    const { error } = next
-      ? await supabase.from("cabinet_likes").insert({ owner_id: ownerId, product_id: productId })
-      : await supabase.from("cabinet_likes").delete().eq("owner_id", ownerId).eq("product_id", productId).eq("user_id", user?.id);
-    if (error && error.code !== "23505") {
-      setLiked(!next); setLikes(n => Math.max(0, n + (next ? -1 : 1)));       // roll back
-      toastError();
-    }
+    const next = !saved;
+    const wasLiked = liked;
+    setSaved(next); setLiked(next);
+    if (next && !wasLiked) setLikes(n => n + 1); else if (!next) setLikes(n => Math.max(0, n - 1));   // optimistic
+    const ok = next ? await saveToWishlist(ownerId, productId) : await removeFromWishlist(ownerId, productId);
+    if (!ok) { setSaved(!next); setLiked(wasLiked); toastError(next ? "Couldn't save that one — try again" : undefined); }
+    else if (next) toast("Saved to your wishlist", { action: { label: "View", onClick: openMyWishlist } });
     setBusy(false);
   };
 
@@ -3255,9 +3409,10 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
       <div style={{ display: "flex", gap: compact ? 14 : 16, alignItems: "center" }}>
         {mine
           ? (likes > 0 && <span aria-label={`${likes} likes`} style={{ ...btn, cursor: "default", color: "#D4006A" }}><span style={{ fontSize: 18 }}>♥</span>{likes}</span>)
-          : <button onClick={toggleLike} aria-label={liked ? "Unlike" : "Like"} style={{ ...btn, color: liked ? "#D4006A" : "#BBB" }}>
-              <span style={{ fontSize: 18, transform: liked ? "scale(1.15)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>{liked ? "♥" : "♡"}</span>
-              {likes > 0 && likes}
+          : <button onClick={toggleLike} aria-label={saved ? "Remove from your wishlist" : "Save to your wishlist"} aria-pressed={saved}
+              style={{ ...btn, color: saved ? "#D4006A" : "#888", background: saved ? "#FCEAF3" : "transparent", border: `1px solid ${saved ? "#F4B6D2" : "#E5E0D8"}`, borderRadius: 20, padding: "4px 12px 4px 10px", fontSize: 13 }}>
+              <span style={{ fontSize: 15, transform: saved ? "scale(1.15)" : "scale(1)", transition: "transform 0.2s cubic-bezier(0.34,1.56,0.64,1)", display: "block" }}>{saved ? "♥" : "♡"}</span>
+              {saved ? "Saved" : "Save"}
             </button>}
         <button onClick={() => setShowComments(true)} aria-label="Comments" style={{ ...btn, color: "#999" }}>
           <span style={{ fontSize: 15 }}>💬</span>{comments > 0 ? comments : (compact ? "" : "Comment")}
@@ -3494,6 +3649,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
   const [products, setProducts]               = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [selectedProduct, setSelectedProduct] = useState(null);
+  const [wishItem, setWishItem]               = useState(null);
 
   // Check if current user already follows this user
   useEffect(() => {
@@ -3620,7 +3776,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           {dna && <DNARow skinType={dna.skin_type} undertone={dna.undertone} hairType={dna.hair_type} hairSubtype={dna.hair_subtype} hairThickness={dna.hair_thickness} />}
           <InCommon dna={dna} me={me} theirName={(user.name || "").split(" ")[0] || "them"} common={loadingProducts ? 0 : products.filter(p => ownedIds.has(p.id)).length} />
           <div style={{ display: "flex", gap: 0, borderBottom: "1.5px solid #EDE9E3", marginBottom: 20 }}>
-            {[{ id: "cabinet", label: "🪞 Cabinet" }, { id: "posts", label: "⚡ Posts" }].map(t => (
+            {[{ id: "cabinet", label: "🪞 Cabinet" }, { id: "wishlist", label: "♥ Wishlist" }, { id: "posts", label: "⚡ Posts" }].map(t => (
               <button key={t.id} onClick={() => setTab(t.id)} style={{ flex: 1, background: "none", border: "none", padding: "10px 0", fontSize: 13, fontWeight: 500, color: tab === t.id ? "#1A1A1A" : "#BBB", borderBottom: tab === t.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, transition: "all 0.2s" }}>{t.label}</button>
             ))}
           </div>
@@ -3631,6 +3787,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
             ? <div style={{ textAlign: "center", padding: "48px 0", color: "#CCC", fontFamily: "'DM Mono', monospace", fontSize: 11, letterSpacing: "0.08em" }}>loading cabinet…</div>
             : <CabinetGrid products={products} onProductClick={setSelectedProduct} isOwn={false} />
         )}
+        {tab === "wishlist" && <WishlistGrid userId={user.id} theirName={(user.name || "").split(" ")[0] || "They"} onOpen={setWishItem} />}
         {tab === "posts" && (
           <div style={{ padding: "0 16px" }}>
             {(user.posts || []).length === 0 ? (
@@ -3642,6 +3799,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           </div>
         )}
       </div>
+      {wishItem && <WishlistItemSheet item={wishItem} listOwnerName={user.name} onClose={() => setWishItem(null)} />}
       {selectedProduct && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} isOwn={false} owned={ownedIds.hasShade ? ownedIds.hasShade(selectedProduct.id, selectedProduct.shade) : ownedIds.has(selectedProduct.id)} onAdd={(p) => onAddProduct?.({ ...p, user_product_id: undefined, addedFrom: user.id })} ownerName={user.name} ownerId={user.id} ownerHandle={user.handle} />}
     </div>
   );
@@ -5910,6 +6068,11 @@ function AuthGate({ onAuthenticated }) {
 export default function App() {
   const [authedUser, setAuthedUser]     = useState(null);
   const [activeTab, setActiveTab]       = useState("feed");
+  useEffect(() => {
+    const go = () => setActiveTab("cabinet");
+    window.addEventListener("cabinet:open-wishlist", go);
+    return () => window.removeEventListener("cabinet:open-wishlist", go);
+  }, []);
   const [discoverFilter, setDiscoverFilter] = useState("all");   // which Discover pill opens first
   const [cabinetTheme, setCabinetTheme] = useState(CABINET_THEMES[0]);
   const [myProducts, setMyProducts]     = useState([]);

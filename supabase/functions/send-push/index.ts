@@ -36,7 +36,7 @@ Deno.serve(async (req) => {
   if (!a) return json({ skipped: "no activity" });
   const log = (status: string, devices = 0) => sb.from("push_log").insert({ recipient_id: a.recipient_id, activity_id: a.id, kind: a.kind, status, devices });
 
-  if (!["comment", "add_from", "follow"].includes(a.kind)) { await log("skipped_kind"); return json({ skipped: "kind" }); }
+  if (!["comment", "add_from", "follow", "save"].includes(a.kind)) { await log("skipped_kind"); return json({ skipped: "kind" }); }
   if (a.read_at) { await log("skipped_read"); return json({ skipped: "read" }); }
 
   const { data: me } = await sb.from("profiles").select("timezone, deleted_at").eq("id", a.recipient_id).maybeSingle();
@@ -58,6 +58,7 @@ Deno.serve(async (req) => {
   }
   const text = a.kind === "comment" ? `commented on your ${product}${a.body ? `: “${String(a.body).slice(0, 90)}”` : ""}`
     : a.kind === "add_from" ? `added ${product} from your cabinet`
+    : a.kind === "save" ? `saved your ${product} to their wishlist`
     : "started following you";
   const url = a.kind === "follow" && actor?.username ? `/?open=user:${actor.username}&n=${a.id}` : a.product_id ? `/?open=mine:${a.product_id}&n=${a.id}` : `/?n=${a.id}`;
   const { count: unread } = await sb.from("activity").select("id", { count: "exact", head: true }).eq("recipient_id", a.recipient_id).is("read_at", null);
