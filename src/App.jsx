@@ -1190,7 +1190,16 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
   const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
 
   if (scan) return <ScanFlow mode={scan.mode} file={scan.file} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { onBulkAdd(list); onClose(); }} />;
-  if (manual) return <AddItYourselfSheet initialName={searchQuery} toWishlist={wish} onClose={() => setManual(false)} onAdded={(p) => { handleAdd(p); }} />;
+  // B38 (2026-12-17): the "Add it yourself" path decides everything here and always closes. It used
+  // to go through handleAdd, which for a product you already own (another shade) opened a shade box
+  // that only exists in search results, so "Yes, that's it" just dropped you back on this page.
+  const addManual = (p) => {
+    if (wish) { if (wishedIds.has(p.id)) { toast("Already on your wishlist ♥"); onClose(); return; } handleWish(p); return; }
+    const owned = ownedIds.hasShade ? ownedIds.hasShade(p.id, p.shade) : ownedIds.has(p.id);
+    if (owned) { toast(p.shade ? `${p.shade} is already in your cabinet ✓` : "Already in your cabinet ✓"); onClose(); return; }
+    onAdd(p); onClose();
+  };
+  if (manual) return <AddItYourselfSheet initialName={searchQuery} toWishlist={wish} askShade onClose={() => setManual(false)} onAdded={addManual} />;
 
   const SearchRow = ({ product }) => (
     <button className="search-result" onClick={() => handleAdd(product)} style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", padding: "10px 12px", borderRadius: 12, marginBottom: 6, cursor: "pointer", border: "1.5px solid #EDE9E3", background: "#FFF", textAlign: "left", fontFamily: "'Jost', sans-serif" }}>
@@ -1302,12 +1311,16 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
 
 // Add a product that isn't in the catalog. Checks for a close match first ("Did you mean…?"),
 // then submit_product() creates it — visible to everyone, unverified until approved.
-function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = "skincare", toWishlist = false, onClose, onAdded }) {
+function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = "skincare", toWishlist = false, askShade = false, onClose, onAdded }) {
   const [brand, setBrand] = useState(initialBrand);
   const [name, setName]   = useState(initialName);
   const [cat, setCat]     = useState(CATEGORIES.some(c => c.id === initialCat) ? initialCat : "skincare");
   const [busy, setBusy]   = useState(false);
   const [suggest, setSuggest] = useState(null);
+  const [shadeFor, setShadeFor] = useState(null);   // picked product that takes a shade: ask which one before adding
+  const [shade, setShade] = useState("");
+  const finish = (p) => { if (askShade && !toWishlist && needsShade(p)) { setShadeFor(p); return; } onAdded(p); onClose(); };
+  const addWithShade = () => { const s = shade.trim().slice(0, 60); onAdded(s ? { ...shadeFor, shade: s } : shadeFor); onClose(); };
   const field = { width: "100%", padding: "12px 14px", background: "#FFF", border: "1.5px solid #E5E0D8", borderRadius: 12, fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A", boxSizing: "border-box" };
   const label = { display: "block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: "#888", margin: "0 0 6px" };
 
@@ -1322,7 +1335,7 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
     const p = await loadProduct(data?.[0]?.product_id);
     setBusy(false);
     if (p) {
-      onAdded(p); onClose();
+      finish(p);
       if (!data?.[0]?.matched && !p.image_url) findImageFor(p.id);   // fills in the photo shortly after
       if (!data?.[0]?.matched) fillBrandFor(p.id);
     }
@@ -1339,16 +1352,26 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
 
   return (
     <BottomSheet onClose={onClose} padding="4px 20px 28px" footer={
-      suggest
+      shadeFor
+        ? <button onClick={addWithShade} style={{ width: "100%", height: 50, background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 15, fontWeight: 500 }}>{shade.trim() ? `Add ${shade.trim()}` : "Add without a shade"}</button>
+      : suggest
         ? <div style={{ display: "flex", gap: 8 }}>
-            <button disabled={busy} onClick={async () => { const p = await loadProduct(suggest.product_id); if (p) { onAdded(p); onClose(); } }} style={{ flex: 1, height: 50, background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>Yes, that's it</button>
+            <button disabled={busy} onClick={async () => { setBusy(true); const p = await loadProduct(suggest.product_id); setBusy(false); if (p) finish(p); else toastError("Couldn't load that one — try again"); }} style={{ flex: 1, height: 50, background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>Yes, that's it</button>
             <button disabled={busy} onClick={create} style={{ flex: 1, height: 50, background: "#F0EDE8", color: "#555", border: "none", borderRadius: 12, fontSize: 14 }}>No, add mine</button>
           </div>
         : <button disabled={busy} onClick={submit} style={{ width: "100%", height: 50, background: busy ? "#AAA" : "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 15, fontWeight: 500 }}>{busy ? "Checking…" : toWishlist ? "Save to my wishlist" : "Add to my cabinet"}</button>
     } keepFooter>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 4 }}>Add it yourself</div>
       <div style={{ fontSize: 13, color: "#888", marginBottom: 18, lineHeight: 1.5 }}>It goes {toWishlist ? "on your wishlist" : "in your cabinet"} now and into the catalog for everyone.</div>
-      {suggest ? (
+      {shadeFor ? (
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, background: "#F7F4F0", borderRadius: 14, padding: 14, marginBottom: 14 }}>
+            <ProductThumb product={shadeFor} width={44} height={60} radius={8} fontSize={18} />
+            <div><div style={{ fontSize: 10, letterSpacing: "0.06em", textTransform: "uppercase", color: "#888", fontFamily: "'DM Mono', monospace" }}>{shadeFor.brand}</div><div style={{ fontSize: 15, fontWeight: 500 }}>{shadeFor.name}</div></div>
+          </div>
+          <label style={{ display: "block" }}><span style={label}>Which shade?</span><input autoFocus value={shade} onChange={e => setShade(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addWithShade(); }} placeholder="e.g. Chestnut" style={field} /></label>
+        </div>
+      ) : suggest ? (
         <div style={{ background: "#F7F4F0", borderRadius: 14, padding: 14 }}>
           <div style={{ fontSize: 13, color: "#555", marginBottom: 10 }}>Did you mean…</div>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
