@@ -4,6 +4,10 @@
 // The caller must send a signed-in Supabase session token (Authorization: Bearer <jwt>),
 // and that user's profiles.role must be 'admin'. The service key stays server-side only.
 
+import { toCloudinary } from "./find-image.js";
+
+export const config = { maxDuration: 120 };   // background removal on an upload can take a while
+
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 
@@ -121,16 +125,36 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: `Image must be an https URL on: ${ALLOWED_IMAGE_HOSTS.join(", ")}` });
     }
     try {
+      const pr = await sb(`/rest/v1/products?id=eq.${productId}&deleted_at=is.null&select=metadata&limit=1`);
+      const [product] = pr.ok ? await pr.json() : [];
+      if (!product) return res.status(404).json({ error: "Product not found" });
+
+      // Uploads get the same house format as found photos: background removed, trimmed, centered on white, 800×800.
+      // If background removal fails (e.g. quota), the photo keeps its own background rather than being color-keyed.
+      // If Cloudinary fails entirely, the upload is saved as it came so the work isn't lost.
+      const stored = await toCloudinary(imageUrl, productId, null, true).catch(() => null);
+      const finalUrl = stored?.url || imageUrl;
+      const treatment = stored?.treatment || "unprocessed";
+      const md = product.metadata || {};
+      const now = new Date().toISOString();
+
       const r = await sb(`/rest/v1/products?id=eq.${productId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json", Prefer: "return=representation" },
-        body: JSON.stringify({ image_url: imageUrl, updated_at: new Date().toISOString() }),
+        body: JSON.stringify({
+          image_url: finalUrl,
+          updated_at: now,
+          // image_source "upload" keeps the photo finder from ever clearing it; the audit entry marks it checked
+          // so the nightly photo audit doesn't take down a photo you placed by hand.
+          metadata: { ...md, image_source: "upload", image_status: treatment, image_redo: false, image_needs_review: false,
+            image_original_url: imageUrl, photo_audit: { at: now, image_url: finalUrl, verdict: "match", confidence: "high", by: "admin_upload" } },
+        }),
       });
       if (!r.ok) throw new Error("Update failed");
       const rows = await r.json();
       if (!rows.length) return res.status(404).json({ error: "Product not found" });
       console.info("[save-image] admin", adminId, "set image for", productId);
-      return res.status(200).json({ success: true });
+      return res.status(200).json({ success: true, image_url: finalUrl, treatment });
     } catch (err) {
       console.error("[save-image POST]", err);
       return res.status(500).json({ error: "Could not save image" });

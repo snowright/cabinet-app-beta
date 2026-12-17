@@ -835,6 +835,7 @@
       if (result?.event === "close") widgetOpen = false;
       if (error || !result || result.event !== "success") return;
       const imageUrl = result.info.secure_url;
+      toast("Cleaning up the background…");
       try {
         const r = await authedFetch(API, {
           method: "POST",
@@ -844,10 +845,12 @@
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.error || "Save failed");
         const p = products.find(x => x.id === productId);
-        if (p) { p.image_url = imageUrl; p.updated_at = new Date().toISOString(); p.redo = false; }
+        if (p) { p.image_url = data.image_url || imageUrl; p.updated_at = new Date().toISOString(); p.redo = false; }
         if (fromReview) await loadReview();
         render();
-        toast("Image saved ✓");
+        toast(data.treatment === "bg_removed" ? "Image saved ✓ background removed"
+          : data.treatment === "kept_bg" ? "Image saved, but the background couldn't be removed — kept as is" 
+          : data.treatment === "unprocessed" ? "Image saved as uploaded (cleanup failed)" : "Image saved ✓");
       } catch (err) {
         if (err.message !== "Unauthorized" && err.message !== "Not signed in") toast("Not saved: " + err.message, true);
       }
