@@ -69,7 +69,7 @@ Deno.serve(async (req) => {
     : a.kind === "save" ? `saved your ${product} to their wishlist`
     : "started following you";
   const url = a.kind === "mention" && a.cabinet_owner_id && a.product_id ? `/?open=thread:${a.cabinet_owner_id}:${a.product_id}&n=${a.id}`
-    : a.kind === "follow" && actor?.username ? `/?open=user:${actor.username}&n=${a.id}` : a.product_id ? `/?open=mine:${a.product_id}&n=${a.id}` : `/?n=${a.id}`;
+    : a.kind === "follow" && actor?.username ? `/?open=user:${actor.username}&n=${a.id}` : a.product_id ? `/?open=mine:${a.product_id}${a.kind === "comment" ? ":c" : ""}&n=${a.id}` : `/?n=${a.id}`;
   const { count: unread } = await sb.from("activity").select("id", { count: "exact", head: true }).eq("recipient_id", a.recipient_id).is("read_at", null);
   const payload = JSON.stringify({ title: who, body: text, url, badge: unread || 0, tag: `${a.kind}-${a.product_id || a.actor_id}` });
 

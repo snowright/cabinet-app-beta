@@ -2319,17 +2319,18 @@ function InviteSheet({ user, data: initial, onClose }) {
 }
 
 // ─── PROFILE TAB ─────────────────────────────────────────────────────────────
-function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSwapProduct, onFixDetails, onFlagPhoto, onSignOut, onUpdateUser, loading, openProductId = null, onProductOpened }) {
+function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSwapProduct, onFixDetails, onFlagPhoto, onSignOut, onUpdateUser, loading, openProductId = null, openProductComments = false, onProductOpened }) {
   const [myFollowList, setMyFollowList] = useState(null);   // "followers" | "following" when your own list is open
   const { byProduct } = useActivity();
   const [showThemePicker,  setShowThemePicker]  = useState(false);
   const [showEditProfile,  setShowEditProfile]  = useState(false);
   const [selectedProduct,  setSelectedProduct]  = useState(null);
+  const [commentsFor,      setCommentsFor]      = useState(null);   // opened from a comment alert: slide its comments open once
   const openOwnProduct = (p) => { setSelectedProduct(p); if (p) activityStore.markProduct(p.id); };
   useEffect(() => {
     if (!openProductId || !products.length) return;
     const hit = products.find(p => p.id === openProductId);
-    if (hit) openOwnProduct(hit); else toast("That product isn't in your cabinet anymore");
+    if (hit) { setCommentsFor(openProductComments ? hit.id : null); openOwnProduct(hit); } else toast("That product isn't in your cabinet anymore");
     onProductOpened?.();
   }, [openProductId, products.length]);
   const [showSettings,     setShowSettings]     = useState(false);
@@ -2465,7 +2466,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
 
       {showEditProfile  && <EditProfileScreen user={user} onClose={() => setShowEditProfile(false)} onUpdate={onUpdateUser} />}
       {showPrivacy      && <PrivacySettingsSheet user={user} onClose={() => setShowPrivacy(false)} onUpdate={(patch) => onUpdateUser({ ...user, ...patch })} />}
-      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => setSelectedProduct(null)} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onSwapProduct={onSwapProduct} onFixDetails={onFixDetails} onFlagPhoto={onFlagPhoto} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownedShades={products.filter(x => x.id === selectedProduct.id && x.shade).map(x => x.shade)} ownerId={user?.id} ownerHandle={handle} />}
+      {selectedProduct  && <ProductDetailModal product={selectedProduct} onClose={() => { setSelectedProduct(null); setCommentsFor(null); }} openComments={commentsFor === selectedProduct.id} onRemove={handleRemove} onRepurchaseChange={handleRepurchase} onSaveNote={onSaveNote} onSaveShade={onSaveShade} onSwapProduct={onSwapProduct} onFixDetails={onFixDetails} onFlagPhoto={onFlagPhoto} onAddShade={(p, sh) => onAddProduct?.({ ...p, user_product_id: undefined, shade: sh, shadeHex: "", note: "" })} isOwn={true} ownedShades={products.filter(x => x.id === selectedProduct.id && x.shade).map(x => x.shade)} ownerId={user?.id} ownerHandle={handle} />}
     </div>
   );
 }
@@ -3326,6 +3327,7 @@ function ActivitySheet({ onClose }) {
     onClose();
     if (a.kind === "follow") openProfile(a.actor_id);
     else if (a.kind === "mention" && a.cabinet_owner_id && a.product_id) openProfile(a.cabinet_owner_id, { productId: a.product_id, openComments: true });
+    else if (a.kind === "comment" && a.product_id) appActions.openOwnProduct?.(a.product_id, { openComments: true });
     else if (a.product_id) appActions.openOwnProduct?.(a.product_id);
   };
   const followBack = async (e, a) => {
@@ -3612,7 +3614,15 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
   const [likes, setLikes]       = useState(initial?.likes ?? 0);
   const [liked, setLiked]       = useState(initial?.liked_by_me ?? false);
   const [comments, setComments] = useState(initial?.comments ?? 0);
-  const [showComments, setShowComments] = useState(autoOpenComments);
+  const [showComments, setShowComments] = useState(false);
+  // Opened from a comment/mention alert: let the product sheet finish sliding up, then slide comments
+  // in on top. Opening both at once stacked comments UNDER the product sheet (same layer, mounted
+  // first), and the 💬 button then did nothing because comments were already "open" (2026-12-17).
+  useEffect(() => {
+    if (!autoOpenComments) return;
+    const t = setTimeout(() => setShowComments(true), 420);
+    return () => clearTimeout(t);
+  }, [autoOpenComments]);
   const [busy, setBusy] = useState(false);
   const [me, setMe] = useState(null);
   useEffect(() => { myId().then(setMe); }, []);
@@ -6681,6 +6691,7 @@ export default function App() {
   const [profileView, setProfileView]   = useState(null);   // { user, productId } — someone else's cabinet, openable from anywhere
   const [followVersion, setFollowVersion] = useState(0);    // bump → Discover reloads who you follow
   const [ownProductToOpen, setOwnProductToOpen] = useState(null);
+  const [ownCommentsToOpen, setOwnCommentsToOpen] = useState(false);
   const [promptToOpen, setPromptToOpen] = useState(null);
   const [surveyToOpen, setSurveyToOpen] = useState(null);   // a survey key from a notification or link
   useImageUpdates((id, url) => setMyProducts(prev => prev.map(withImage(id, url))));
@@ -6721,7 +6732,7 @@ export default function App() {
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVis); };
   }, [authedUser?.id]);
   useEffect(() => {
-    appActions.openOwnProduct = (productId) => { setProfileView(null); setActiveTab("cabinet"); setOwnProductToOpen(productId); };
+    appActions.openOwnProduct = (productId, opts = {}) => { setProfileView(null); setActiveTab("cabinet"); setOwnCommentsToOpen(!!opts.openComments); setOwnProductToOpen(productId); };
     return () => { appActions.openOwnProduct = null; };
   }, []);
 
@@ -6742,7 +6753,7 @@ export default function App() {
     }
     const [kind, val, extra] = (pending.open || "").split(":");
     if (kind === "thread" && val && extra) setTimeout(() => openProfile(val, { productId: extra, openComments: true }), 300);
-    else if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val), 300);
+    else if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val, { openComments: extra === "c" }), 300);
     else if (kind === "user" && val) setTimeout(() => openProfile({ username: val }), 300);
     else if (kind === "prompt" && val) { setProfileView(null); setActiveTab("feed"); setPromptToOpen(val); }
     else if (kind === "survey" && val) { setProfileView(null); setActiveTab("feed"); setSurveyToOpen(val); }
@@ -7121,7 +7132,7 @@ export default function App() {
     {activeTab === "feed"     && <FeedTab currentUserId={authedUser?.id} myProducts={myProducts} onAddProduct={handleAddProduct} openPromptId={promptToOpen} onPromptOpened={() => setPromptToOpen(null)} openSurveyKey={surveyToOpen} onSurveyOpened={() => setSurveyToOpen(null)}
       me={authedUser} onUserPatch={patchUser} onDiscover={() => { if (profileView) closeProfile(); setDiscoverFilter("people"); setActiveTab("discover"); }} />}
     {activeTab === "discover" && <DiscoverTab initialFilter={discoverFilter} myProducts={myProducts} onAddProduct={handleAddProduct} currentUserId={authedUser?.id} followVersion={followVersion} onFollowChange={(delta) => setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + delta) }))} />}
-    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} onSwapProduct={handleSwapProduct} onFixDetails={handleFixDetails} onFlagPhoto={handleFlagPhoto} openProductId={ownProductToOpen} onProductOpened={() => setOwnProductToOpen(null)} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
+    {activeTab === "cabinet"  && <ProfileTab user={authedUser} products={myProducts} theme={cabinetTheme} onThemeChange={handleThemeChange} onAddProduct={handleAddProduct} onRemoveProduct={handleRemoveProduct} onRestoreProduct={handleRestoreProduct} onRepurchaseChange={handleRepurchaseChange} onSaveNote={handleSaveNote} onSaveShade={handleSaveShade} onSwapProduct={handleSwapProduct} onFixDetails={handleFixDetails} onFlagPhoto={handleFlagPhoto} openProductId={ownProductToOpen} openProductComments={ownCommentsToOpen} onProductOpened={() => { setOwnProductToOpen(null); setOwnCommentsToOpen(false); }} onSignOut={handleSignOut} onUpdateUser={u => setAuthedUser(u)} loading={loadingCabinet} />}
     {profileView && (
       <UserProfileView key={profileView.user.id + (profileView.productId || "")} user={profileView.user} initialProductId={profileView.productId} initialOpenComments={profileView.openComments}
         onBack={closeProfile} currentUserId={authedUser?.id} onAddProduct={handleAddProduct}
