@@ -13,12 +13,12 @@
 // or Vercel cron (GET, Bearer CRON_SECRET) for the nightly backfill.
 
 import { overBudget } from "./_usage.js";
+import { HAS_SEARCH, googleImageResults } from "./_search.js";
 import { galleryFor, photosOfVariant, shopifySearch, nameMismatch, sb, claude, findProductPage, candidatesFromPage, loadImage, pickBest, toCloudinary, hostOf, isBlocked, withTimeout } from "./find-image.js";
 
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const ANTHROPIC_KEY = process.env.ANTHROPIC_API_KEY;
-const SERPAPI_KEY = process.env.SERPAPI_KEY;
 const CRON_SECRET = process.env.CRON_SECRET;
 const ALLOWED_ORIGINS = ["https://cabinetappbeta.vercel.app", "https://my-cabinet.app", "https://www.my-cabinet.app"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -83,16 +83,11 @@ async function findShade(p, trail, errors) {
     if (best) return { ...best, source: "shopify_variant", family: shop.family || null };
   }
   // 2. Google Images, only results whose title names this shade
-  if (!SERPAPI_KEY) return null;
+  if (!HAS_SEARCH) return null;
   const step = { page: "google images", candidates: 0, readable: 0 };
   trail.push(step);
-  let results = [];
-  try {
-    const q = new URLSearchParams({ engine: "google_images", q: `${p.brand} ${p.name} "${p.shade}"`, hl: "en", gl: "us", api_key: SERPAPI_KEY });
-    const r = await fetch(`https://serpapi.com/search.json?${q}`, { signal: withTimeout(20000) });
-    if (!r.ok) { errors.push(`google images: HTTP ${r.status}`); return null; }
-    results = (await r.json()).images_results || [];
-  } catch (e) { errors.push("google images: failed"); return null; }
+  const results = await googleImageResults(`${p.brand} ${p.name} "${p.shade}"`, errors);
+  if (!results) return null;
   const picks = [];
   for (const it of results) {
     const url = it.original, from = it.link || url;
