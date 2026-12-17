@@ -3874,6 +3874,17 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
   }, [user.id]);
   const [following, setFollowing]             = useState(null);   // null = still checking, so we never show a wrong "Follow"
   const [followerCount, setFollowerCount]     = useState(user.followers || 0);
+  const [followingCount, setFollowingCount]   = useState(user.following || 0);
+  // Always read the counts fresh: some entry points (Discover People cards, Feed, comments) build the
+  // user without them, which showed 0 followers / 0 following (Dec 17).
+  useEffect(() => {
+    if (!user.id) return;
+    supabase.from("profiles_public").select("follower_count, following_count").eq("id", user.id).maybeSingle()
+      .then(({ data, error }) => {
+        if (error) { console.warn("[their counts]", error.message); return; }
+        if (data) { setFollowerCount(data.follower_count || 0); setFollowingCount(data.following_count || 0); }
+      });
+  }, [user.id]);
   const [loadingFollow, setLoadingFollow]     = useState(false);
   const [products, setProducts]               = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
@@ -3908,8 +3919,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
         `)
         .eq("user_id", user.id)
         .is("deleted_at", null)
-        .order("created_at", { ascending: false })
-        .limit(50);
+        .order("created_at", { ascending: false });   // whole cabinet: a 50-row cap cut off big cabinets (Dec 17)
 
       if (error) console.warn("[UserProfileView fetchProducts]", error.message);
 
@@ -3988,9 +3998,9 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
               <div style={{ fontSize: 13, color: "#888", lineHeight: 1.5, marginBottom: 12 }}>{user.bio}</div>
               <div style={{ display: "flex", gap: 20 }}>
                 {[
-                  { label: "products",  val: loadingProducts ? "—" : products.length },
+                  { label: "products",  val: loadingProducts ? "—" : products.filter(p => p.status !== "discontinued").length },   // current products, same as Discover and your own cabinet
                   { label: "followers", val: followerCount.toLocaleString() },
-                  { label: "following", val: user.following || 0 }
+                  { label: "following", val: followingCount.toLocaleString() }
                 ].map(s => (
                   <div key={s.label}>
                     <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{s.val}</div>
