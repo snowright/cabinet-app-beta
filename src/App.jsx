@@ -3689,7 +3689,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
     supabase.from("profiles_public").select("skin_type, undertone, hair_type, hair_subtype, hair_thickness").eq("id", user.id).maybeSingle()
       .then(({ data, error }) => { if (error) console.warn("[their dna]", error.message); else setDna(data || null); });
   }, [user.id]);
-  const [following, setFollowing]             = useState(false);
+  const [following, setFollowing]             = useState(null);   // null = still checking, so we never show a wrong "Follow"
   const [followerCount, setFollowerCount]     = useState(user.followers || 0);
   const [loadingFollow, setLoadingFollow]     = useState(false);
   const [products, setProducts]               = useState([]);
@@ -3706,7 +3706,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
       .eq("follower_id", currentUserId)
       .eq("following_id", user.id)
       .then(({ count, error }) => {
-        if (error) console.warn("[checkFollow]", error.message);
+        if (error) { console.warn("[checkFollow]", error.message); setFollowing(false); }
         else setFollowing(count > 0);
       });
   }, [currentUserId, user.id]);
@@ -3760,29 +3760,27 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
     fetchProducts();
   }, [user.id]);
 
+  // Optimistic: flip the button right away, save in the background, undo if the save fails
   const handleFollowToggle = async () => {
-    if (!currentUserId || loadingFollow) return;
-    setLoadingFollow(true);
-
+    if (!currentUserId || loadingFollow || following === null) return;
     const first = (user.name || "").split(" ")[0] || "them";
-    if (following) {
-      const { error } = await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", user.id);
-      if (error) { toastError("Couldn't unfollow — try again"); setLoadingFollow(false); return; }
-    followsChanged();
-      setFollowing(false);
-      setFollowerCount(c => Math.max(0, c - 1));
-      onFollowChange?.(user.id, false);
-      toast(`Unfollowed ${first}`);
-    } else {
-      const { error } = await supabase.from("follows").insert({ follower_id: currentUserId, following_id: user.id });
-      if (error && error.code !== "23505") { toastError("Couldn't follow — try again"); setLoadingFollow(false); return; }
-    followsChanged();
-      setFollowing(true);
-      setFollowerCount(c => c + 1);
-      onFollowChange?.(user.id, true);
-      toast(`Following ${first} ✓`);
-    }
+    const next = !following;
+    setLoadingFollow(true);
+    setFollowing(next);
+    setFollowerCount(c => Math.max(0, c + (next ? 1 : -1)));
+    const { error } = next
+      ? await supabase.from("follows").insert({ follower_id: currentUserId, following_id: user.id })
+      : await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", user.id);
     setLoadingFollow(false);
+    if (error && !(next && error.code === "23505")) {
+      setFollowing(!next);
+      setFollowerCount(c => Math.max(0, c + (next ? -1 : 1)));
+      toastError(next ? "Couldn't follow — try again" : "Couldn't unfollow — try again");
+      return;
+    }
+    followsChanged();
+    onFollowChange?.(user.id, next);
+    toast(next ? `Following ${first} ✓` : `Unfollowed ${first}`);
   };
 
   return (
@@ -3794,8 +3792,8 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           <div style={{ fontSize: 11, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>{user.handle}</div>
         </div>
         <button onClick={() => shareLink({ handle: user.handle, title: user.name, text: `${user.name}'s cabinet on cabinet.` })} aria-label="Share this cabinet" style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 15, color: "#666", flexShrink: 0 }}>↗</button>
-        <button onClick={handleFollowToggle} disabled={loadingFollow} style={{ background: following ? "#F0EDE8" : "#1A1A1A", border: "none", borderRadius: 20, padding: "8px 18px", fontSize: 13, fontWeight: 500, color: following ? "#666" : "#FFF", transition: "all 0.2s", flexShrink: 0, opacity: loadingFollow ? 0.6 : 1 }}>
-          {loadingFollow ? "..." : following ? "Following" : "Follow"}
+        <button onClick={handleFollowToggle} disabled={following === null} aria-pressed={!!following} style={{ background: following ? "#F0EDE8" : "#1A1A1A", border: "none", borderRadius: 20, padding: "8px 18px", fontSize: 13, fontWeight: 500, color: following ? "#666" : "#FFF", transition: "all 0.2s", flexShrink: 0, opacity: following === null ? 0.4 : 1, minWidth: 92 }}>
+          {following === null ? "·····" : following ? "Following" : "Follow"}
         </button>
       </div>
 
@@ -3954,13 +3952,18 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
   const inputRef = useRef(null);
   const dismissKeyboard = () => { if (document.activeElement === inputRef.current) inputRef.current.blur(); };
 
-  // Load existing follows on mount
+  // Load existing follows on mount, and again whenever a follow changes anywhere in the app
+  const pendingFollows = useRef(new Set());   // ids with a save in flight — ignore repeat taps
   useEffect(() => {
     if (!currentUserId) return;
-    supabase.from("follows").select("following_id").eq("follower_id", currentUserId)
+    let alive = true;
+    const load = () => supabase.from("follows").select("following_id").eq("follower_id", currentUserId)
       .then(({ data }) => {
-        if (data) setFollowedIds(new Set(data.map(r => r.following_id)));
+        if (alive && data && pendingFollows.current.size === 0) setFollowedIds(new Set(data.map(r => r.following_id)));
       });
+    load();
+    window.addEventListener("cabinet:follows", load);
+    return () => { alive = false; window.removeEventListener("cabinet:follows", load); };
   }, [currentUserId, followVersion]);
   const people = usePeople(currentUserId);
   const promptData = usePrompts(currentUserId);
@@ -3969,26 +3972,27 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
   const livePrompt = promptData.prompts?.find(p => !p.is_evergreen) || promptData.prompts?.find(p => p.is_evergreen) || null;
   const discoverOwned = new Set(myProducts.filter(p => p.status !== "discontinued").map(p => p.id));
 
+  // Optimistic: flip the button right away, save in the background, undo if the save fails
   const handleFollowFromRow = async (e, userId, personName = "") => {
     e.stopPropagation();
-    if (!currentUserId) return;
-    const isFollowing = followedIds.has(userId);
+    if (!currentUserId || pendingFollows.current.has(userId)) return;
+    const next = !followedIds.has(userId);
     const first = (personName || userResults.find(u => u.id === userId)?.name || "").split(" ")[0] || "them";
-    if (isFollowing) {
-      const { error } = await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", userId);
-      if (error) { toastError("Couldn't unfollow — try again"); return; }
-    followsChanged();
-      setFollowedIds(prev => { const s = new Set(prev); s.delete(userId); return s; });
-      onFollowChange?.(-1);
-      toast(`Unfollowed ${first}`);
-    } else {
-      const { error } = await supabase.from("follows").insert({ follower_id: currentUserId, following_id: userId });
-      if (error && error.code !== "23505") { toastError("Couldn't follow — try again"); return; }
-    followsChanged();
-      setFollowedIds(prev => new Set([...prev, userId]));
-      onFollowChange?.(1);
-      toast(`Following ${first} ✓`);
+    const setOn = (on) => setFollowedIds(prev => { const s = new Set(prev); on ? s.add(userId) : s.delete(userId); return s; });
+    pendingFollows.current.add(userId);
+    setOn(next);
+    const { error } = next
+      ? await supabase.from("follows").insert({ follower_id: currentUserId, following_id: userId })
+      : await supabase.from("follows").delete().eq("follower_id", currentUserId).eq("following_id", userId);
+    pendingFollows.current.delete(userId);
+    if (error && !(next && error.code === "23505")) {
+      setOn(!next);
+      toastError(next ? "Couldn't follow — try again" : "Couldn't unfollow — try again");
+      return;
     }
+    onFollowChange?.(next ? 1 : -1);
+    toast(next ? `Following ${first} ✓` : `Unfollowed ${first}`);
+    followsChanged();
   };
 
   const { results: productResults, searching } = useProductSearch(query);
