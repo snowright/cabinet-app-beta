@@ -5342,8 +5342,10 @@ function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, 
   );
 }
 
-function OnboardingScreen({ user, onComplete }) {
-  const [phase, setPhase]       = useState("promise");   // promise → build → skin → hair → people → notify
+// catchUp (2026-12-17): people who finished onboarding with fewer than ONBOARD_GOAL products
+// are sent back to the Build step alone on their next open, then on to their Feed.
+function OnboardingScreen({ user, onComplete, catchUp = false }) {
+  const [phase, setPhase]       = useState(catchUp ? "build" : "promise");   // promise → build → skin → hair → people → notify
   const [dna, setDna]           = useState(() => dnaFromUser(null));
   const [added, setAdded]       = useState([]);        // products added during onboarding
   const [scan, setScan]         = useState(null);      // { mode, file }
@@ -5420,16 +5422,16 @@ function OnboardingScreen({ user, onComplete }) {
   // No way past this step without ONBOARD_GOAL products: people who skipped it
   // ended up following almost no one (an empty cabinet breaks matching, prompts and your profile).
   return (
-    <OnboardShell step="build" onBack={() => setPhase("promise")}
+    <OnboardShell step="build" onBack={catchUp ? undefined : () => setPhase("promise")}
       footer={<>
-        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => setPhase("skin")} disabled={remaining > 0} />
+        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => catchUp ? onComplete(CABINET_THEMES[0], user?.cabinetName || null) : setPhase("skin")} disabled={remaining > 0} />
       </>}>
       <input ref={shelfPick}   type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("shelf", e)} />
       <input ref={productPick} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("product", e)} />
 
       <div>
         <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Let's fill your cabinet</h1>
-        <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.45, color: "#666" }}>Add {ONBOARD_GOAL} things you actually use. Most people do it in one photo.</p>
+        <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.45, color: "#666" }}>{catchUp ? `Your Feed and matches start with ${ONBOARD_GOAL} things you actually use. Most people do it in one photo.` : `Add ${ONBOARD_GOAL} things you actually use. Most people do it in one photo.`}</p>
       </div>
 
       <button onClick={() => shelfPick.current?.click()} style={{ background: "#1A140F", border: "none", borderRadius: 20, padding: "18px 18px", textAlign: "left", display: "flex", alignItems: "center", gap: 16, cursor: "pointer", flexShrink: 0 }}>
@@ -6274,8 +6276,7 @@ function AuthGate({ onAuthenticated }) {
         const savedThemeId = localStorage.getItem("cabinet_theme_" + session.user.id);
         const savedTheme = savedThemeId ? CABINET_THEMES.find(t => t.id === savedThemeId) || CABINET_THEMES[0] : CABINET_THEMES[0];
 
-        clearTimeout(timeout);
-        onAuthenticated({
+        const authedUser = {
           id:           session.user.id,
           email:        session.user.email,
           name:         profile?.display_name || session.user.email,
@@ -6290,7 +6291,22 @@ function AuthGate({ onAuthenticated }) {
           cabinetName:  profile?.cabinet_name || null,
           cabinetTheme: savedTheme,
           role:         profile?.role || "user",
-        });
+        };
+        // Fewer than ONBOARD_GOAL products → back to the Build step first (admins excluded).
+        // If the count can't be read we let them in, never trap.
+        if (profile && profile.role !== "admin") {
+          const { count, error: cErr } = await supabase.from("user_products").select("id", { count: "exact", head: true })
+            .eq("user_id", session.user.id).is("deleted_at", null);
+          if (cancelled) return;
+          if (!cErr && typeof count === "number" && count < ONBOARD_GOAL) {
+            clearTimeout(timeout);
+            setPendingUser(authedUser);
+            setScreen("catchup"); setChecking(false);
+            return;
+          }
+        }
+        clearTimeout(timeout);
+        onAuthenticated(authedUser);
       } catch (e) {
         clearTimeout(timeout);
         failToLogin(e?.message || e);
@@ -6315,6 +6331,7 @@ function AuthGate({ onAuthenticated }) {
   if (screen === "forgot")       return <ForgotPasswordScreen expired={resetExpired} onBack={() => { setResetExpired(false); setScreen("signin"); }} />;
   if (screen === "verify")       return <VerifyEmailScreen user={pendingUser} onVerified={async () => { await ensureProfileBasics(pendingUser); setScreen("onboarding"); }} />;
   if (screen === "resetPassword") return <ResetPasswordScreen onDone={() => setScreen("signin")} />;
+  if (screen === "catchup") return <OnboardingScreen user={pendingUser} catchUp onComplete={() => onAuthenticated(pendingUser)} />;
   if (screen === "onboarding") return <OnboardingScreen user={pendingUser} onComplete={(theme, cabinetName) => onAuthenticated({ ...pendingUser, cabinetTheme: theme, cabinetName })} />;
   return null;
 }
