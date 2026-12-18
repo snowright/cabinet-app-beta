@@ -1190,8 +1190,8 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
   };
   const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
 
-  if (listOpen) return <AddListSheet onClose={() => setListOpen(false)} onFind={(text) => { setListOpen(false); setScan({ mode: "list", text }); }} />;
-  if (scan) return <ScanFlow mode={scan.mode} file={scan.file} text={scan.text} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { onBulkAdd(list); onClose(); }} />;
+  if (listOpen) return <AddListSheet onClose={() => setListOpen(false)} onFind={(text) => { lastListText = text; setListOpen(false); setScan({ mode: "list", text }); }} />;
+  if (scan) return <ScanFlow mode={scan.mode} file={scan.file} text={scan.text} onRetry={scan.mode === "list" ? () => { setScan(null); setListOpen(true); } : null} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { onBulkAdd(list); onClose(); }} />;
   // B38 (2026-12-17): the "Add it yourself" path decides everything here and always closes. It used
   // to go through handleAdd, which for a product you already own (another shade) opened a shade box
   // that only exists in search results, so "Yes, that's it" just dropped you back on this page.
@@ -1324,8 +1324,9 @@ const listCount = (t) => {
   if (lines.length > 1) return lines.length;
   return lines.length ? lines[0].split(/,|;|\band\b/i).map(l => l.trim()).filter(l => l.length > 2).length : 0;
 };
+let lastListText = "";   // kept if a read fails, so "Try again" doesn't lose what they typed or said
 function AddListSheet({ onClose, onFind }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(lastListText);
   const n = listCount(text);
   return (
     <BottomSheet onClose={onClose} maxHeight="92dvh" padding="4px 20px 16px" keepFooter footer={<>
@@ -1484,7 +1485,7 @@ function FlipOverScreen({ row, onShoot, onType, onClose }) {
     </div>, document.body);
 }
 
-function ScanFlow({ mode, file, text = "", ownedIds, onClose, onDone }) {
+function ScanFlow({ mode, file, text = "", ownedIds, onClose, onDone, onRetry = null }) {
   const isList = mode === "list";
   const [phase, setPhase]   = useState("reading");   // reading | lens | pick | review | error
   const [lensHint, setLensHint] = useState(null);    // { brand, type } from the label
@@ -1529,6 +1530,7 @@ function ScanFlow({ mode, file, text = "", ownedIds, onClose, onDone }) {
           if (cancelled) return;
           setManual({ brand: hint.brand, name: "", cat: "makeup" }); reportTime(); return;
         }
+        if (isList) lastListText = "";   // read fine: next list starts empty
         setRows(built); setPhase("review"); reportTime();
       } catch (e) { if (!cancelled) { setError(e.message); setPhase("error"); } }
     })();
@@ -1603,7 +1605,7 @@ function ScanFlow({ mode, file, text = "", ownedIds, onClose, onDone }) {
       <div style={{ padding: "0 24px calc(32px + env(safe-area-inset-bottom))", textAlign: "center", maxWidth: 440 }}>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600 }}>{phase === "error" ? "Hmm, that didn't work" : title}</div>
         <div style={{ fontSize: 13, color: "#C8B8A2", marginTop: 6, lineHeight: 1.5 }}>{phase === "error" ? error : isList ? "Matching each one to the cabinet catalog." : "Matching labels to the cabinet catalog. Your photo isn't saved."}</div>
-        {phase === "error" && <button onClick={onClose} style={{ marginTop: 16, background: "#FDFAF7", color: "#1A1A1A", border: "none", borderRadius: 20, padding: "12px 22px", fontSize: 14, fontWeight: 500 }}>Try again</button>}
+        {phase === "error" && <button onClick={isList ? onRetry || onClose : onClose} style={{ marginTop: 16, background: "#FDFAF7", color: "#1A1A1A", border: "none", borderRadius: 20, padding: "12px 22px", fontSize: 14, fontWeight: 500 }}>{isList ? "Edit the list" : "Try again"}</button>}
       </div>
     </div>, document.body);
 

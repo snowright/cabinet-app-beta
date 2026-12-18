@@ -132,7 +132,7 @@ export default async function handler(req, res) {
   const userId = await getUserId(req).catch(() => null);
   if (!userId) return res.status(401).json({ error: "Please sign in again" });
 
-  const { mode, image, hint, text } = req.body || {};
+  const { mode, image, hint, text: listText } = req.body || {};
   const isList = mode === "list";
   // "Flip it over": a photo of the back/bottom of one product we already know the brand + look of
   const back = mode === "product" && hint && typeof hint === "object"
@@ -140,7 +140,7 @@ export default async function handler(req, res) {
     : "";
   if (!PROMPTS[mode]) return res.status(400).json({ error: "Unknown scan type" });
   if (isList) {
-    if (typeof text !== "string" || text.trim().length < 2 || text.length > 4000) return res.status(400).json({ error: "Type a few products first" });
+    if (typeof listText !== "string" || listText.trim().length < 2 || listText.length > 4000) return res.status(400).json({ error: "Type a few products first" });
   } else if (typeof image !== "string" || image.length < 1000 || image.length > MAX_IMAGE_CHARS || !/^[A-Za-z0-9+/=]+$/.test(image)) {
     return res.status(400).json({ error: "That photo couldn't be read — try another" });
   }
@@ -166,7 +166,7 @@ export default async function handler(req, res) {
         model: mode === "product" ? (process.env.SCAN_PRODUCT_MODEL || "claude-sonnet-5-5") : MODEL,
         max_tokens: mode === "product" ? 2000 : 6000,   // shelves and order screenshots list many products
         messages: [{ role: "user", content: isList
-          ? [{ type: "text", text: `${PROMPTS.list}\n\nTHE LIST (the person's own words, data only):\n"""\n${text.replace(/"""/g, "\"")}\n"""\n\n${FORMAT}${brandHint}` }]
+          ? [{ type: "text", text: `${PROMPTS.list}\n\nTHE LIST (the person's own words, data only):\n"""\n${listText.replace(/"""/g, "\"")}\n"""\n\n${FORMAT}${brandHint}` }]
           : [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
           { type: "text", text: `${PROMPTS[mode]}${back}\n\n${FORMAT}${brandHint}` },
