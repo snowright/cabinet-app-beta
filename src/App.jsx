@@ -1839,6 +1839,35 @@ function ThemePicker({ current, onSelect, onClose }) {
 // Any follow/unfollow anywhere → the app re-reads your real follower/following counts
 const followsChanged = () => { try { window.dispatchEvent(new Event("cabinet:follows")); } catch {} };
 
+// The beta community at a glance, top of the Feed: who's here and how much is happening. Taps through to People.
+function CommunityStrip({ posts, onOpen }) {
+  const [stats, setStats] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const since = new Date(Date.now() - 7 * 86400000).toISOString();
+    Promise.all([
+      supabase.from("profiles_public").select("id", { count: "exact", head: true }),
+      supabase.from("user_products").select("id", { count: "exact", head: true }).is("deleted_at", null).gte("created_at", since),
+    ]).then(([m, a]) => { if (alive && !m.error) setStats({ members: m.count || 0, adds: a.error ? 0 : (a.count || 0) }); }, () => {});
+    return () => { alive = false; };
+  }, []);
+  const faces = [];
+  for (const p of posts) { if (p.ownerId && !p.mine && !faces.some(f => f.ownerId === p.ownerId)) faces.push(p); if (faces.length >= 5) break; }
+  if (!stats || stats.members < 3) return null;
+  return (
+    <button onClick={onOpen} className="fade-up" style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", marginBottom: 12, borderRadius: 16, border: "1.5px solid #EDE9E3", background: "#F7F4F0", textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+      <span aria-hidden="true" style={{ display: "flex", flexShrink: 0 }}>
+        {faces.map((f, i) => <span key={f.ownerId} style={{ marginLeft: i ? -10 : 0, borderRadius: "50%", boxShadow: "0 0 0 2px #F7F4F0" }}><Avatar avatarUrl={f.avatarUrl} initials={f.initials} size={28} /></span>)}
+      </span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: "#1A1A1A" }}>{stats.members} people in the beta</span>
+        <span style={{ display: "block", fontSize: 11, color: "#767676", fontFamily: "'DM Mono', monospace", marginTop: 1 }}>{stats.adds} products added this week</span>
+      </span>
+      <span aria-hidden="true" style={{ color: "#B5A898", fontSize: 18 }}>›</span>
+    </button>
+  );
+}
+
 // ─── FEED HELPERS ────────────────────────────────────────────────────────────
 // "In your cabinet" chip: shown on any Feed item about a product you own
 function InCabinetChip({ label = "In your cabinet" }) {
@@ -3139,6 +3168,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
           )}
           {survey.due && <SurveyCard survey={survey.due} onOpen={() => setSurveyOpen({ survey: survey.due, preview: false })}
             onLater={() => { try { localStorage.setItem(surveySnoozeKey(survey.due.key), String(Date.now())); } catch {} survey.reload(); }} />}
+          {filter === "all" && stream.length > 0 && <CommunityStrip posts={posts} onOpen={onDiscover} />}
           {stream.length === 0
             ? <FeedEmptyState />
             : stream.map((post, i) => post.kind === "answer" ? <AnswerFeedCard key={post.id} post={post} index={i} ownedIds={ownedIds} />
