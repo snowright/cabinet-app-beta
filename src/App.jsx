@@ -1327,22 +1327,32 @@ const listCount = (t) => {
 let lastListText = "";   // kept if a read fails, so "Try again" doesn't lose what they typed or said
 function AddListSheet({ onClose, onFind }) {
   const [text, setText] = useState(lastListText);
+  const box = useRef(null);
   const n = listCount(text);
+  // A comma = the next product (2026-12-18): say "comma", or pause and let voice typing add one, and it starts a new line.
+  // Only a comma followed by a space or a new word counts, so "No.3," mid-typing waits for what comes next. Cursor stays put.
+  const onType = (e) => {
+    const v = e.target.value.slice(0, 4000), pos = e.target.selectionStart ?? v.length;
+    const split = (t) => t.replace(/,[ \t]+/g, "\n");
+    const next = split(v);
+    setText(next);
+    if (next !== v) { const at = split(v.slice(0, pos)).length; requestAnimationFrame(() => { try { box.current?.setSelectionRange(at, at); } catch {} }); }
+  };
   return (
     <BottomSheet onClose={onClose} maxHeight="92dvh" padding="4px 20px 16px" keepFooter footer={<>
       <AuthBtn label={n ? `Find ${Math.min(n, LIST_MAX)} product${n === 1 ? "" : "s"}` : "Find products"} onClick={() => onFind(text.trim())} disabled={text.trim().length < 3} />
       <div style={{ textAlign: "center", fontSize: 12, color: "#999", marginTop: 10 }}>{n > LIST_MAX ? `We'll read the first ${LIST_MAX}, then you can add more` : "You'll check them before anything is added"}</div>
     </>}>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 4 }}>Add a list</div>
-      <div style={{ fontSize: 13, color: "#767676", lineHeight: 1.5, marginBottom: 12 }}>One product per line, or just talk. Brand first helps, but we'll figure it out.</div>
-      <textarea autoFocus value={text} onChange={e => setText(e.target.value.slice(0, 4000))} aria-label="Your products, one per line"
+      <div style={{ fontSize: 13, color: "#767676", lineHeight: 1.5, marginBottom: 12 }}>One product per line, or separate them with commas. Brand first helps, but we'll figure it out.</div>
+      <textarea ref={box} autoFocus value={text} onChange={onType} aria-label="Your products, one per line"
         placeholder={"Rare Beauty Soft Pinch in Hope\nFenty Gloss Bomb Hot Chocolit\nOlaplex No. 3"}
         style={{ width: "100%", boxSizing: "border-box", minHeight: 240, border: "1.5px solid #1A1A1A", borderRadius: 16, background: "#FFF", padding: "14px 16px", fontSize: 16, lineHeight: 1.7, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", outline: "none", resize: "none" }} />
       <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 12 }}>
         <span aria-hidden="true" style={{ width: 34, height: 34, borderRadius: "50%", background: "#FCEFF5", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
           <svg width="16" height="16" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="#B0145A"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="#B0145A" strokeWidth="1.8" fill="none" strokeLinecap="round"/></svg>
         </span>
-        <span style={{ fontSize: 12, color: "#767676", lineHeight: 1.4 }}>Rather say it? Tap the mic on your keyboard and list what's on your shelf.</span>
+        <span style={{ fontSize: 12, color: "#767676", lineHeight: 1.4 }}>Rather say it? Tap the mic on your keyboard and say “comma” between products. Each one gets its own line.</span>
       </div>
     </BottomSheet>
   );
