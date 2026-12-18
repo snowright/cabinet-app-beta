@@ -1153,6 +1153,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
   const [browseProducts, setBrowseProducts]     = useState([]);
   const [scan, setScan]                         = useState(null);   // { mode, file }
   const [manual, setManual]                     = useState(false);
+  const [listOpen, setListOpen]                 = useState(false);   // Add a list (type, paste, dictate)
   const pickers = { shelf: useRef(null), product: useRef(null), order: useRef(null) };
   const { results, searching } = useProductSearch(searchQuery);
 
@@ -1189,7 +1190,8 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
   };
   const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
 
-  if (scan) return <ScanFlow mode={scan.mode} file={scan.file} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { onBulkAdd(list); onClose(); }} />;
+  if (listOpen) return <AddListSheet onClose={() => setListOpen(false)} onFind={(text) => { setListOpen(false); setScan({ mode: "list", text }); }} />;
+  if (scan) return <ScanFlow mode={scan.mode} file={scan.file} text={scan.text} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { onBulkAdd(list); onClose(); }} />;
   // B38 (2026-12-17): the "Add it yourself" path decides everything here and always closes. It used
   // to go through handleAdd, which for a product you already own (another shade) opened a shade box
   // that only exists in search results, so "Yes, that's it" just dropped you back on this page.
@@ -1298,6 +1300,11 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
               <span><span style={{ display: "block", fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>Order screenshot</span><span style={{ display: "block", fontSize: 11, color: "#888", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Sephora, Ulta, Amazon</span></span>
             </button>
           </div>
+          <button onClick={() => setListOpen(true)} style={{ ...tile, flexDirection: "row", alignItems: "center", gap: 12, width: "100%", marginTop: -6, marginBottom: 18 }}>
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#1A1A1A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h7"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>
+            <span style={{ flex: 1 }}><span style={{ display: "block", fontSize: 14, fontWeight: 500, color: "#1A1A1A" }}>Add a list</span><span style={{ display: "block", fontSize: 11, color: "#888", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>Type, paste or say it</span></span>
+            <span aria-hidden="true" style={{ color: "#B5A898", fontSize: 18 }}>›</span>
+          </button>
           <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", marginBottom: 10 }}>Or browse</div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 20 }}>
             {CATEGORIES.map(c => <button key={c.id} onClick={() => setSelectedCategory(c.id)} style={{ border: "1.5px solid #E5E0D8", background: "#FFF", borderRadius: 20, padding: "8px 14px", fontSize: 12, color: "#555", cursor: "pointer" }}>{c.label}</button>)}
@@ -1305,6 +1312,37 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
           <div style={{ textAlign: "center", fontSize: 13, color: "#888" }}>Can't find it? <button onClick={() => setManual(true)} style={{ background: "none", border: "none", padding: 0, color: "#8B6F47", fontWeight: 500, fontSize: 13, cursor: "pointer", textDecoration: "underline" }}>Add it yourself</button></div>
         </>
       )}
+    </BottomSheet>
+  );
+}
+
+// ─── ADD A LIST (2026-12-18) ── type, paste or dictate several products; opens the same review list as a scan.
+// Dictation is the phone keyboard's own mic: nothing to install or allow, works in Safari and the Home Screen app.
+const LIST_MAX = 30;   // api/scan.js keeps at most 30 products a read
+const listCount = (t) => {
+  const lines = t.split(/\n+/).map(l => l.trim()).filter(Boolean);
+  if (lines.length > 1) return lines.length;
+  return lines.length ? lines[0].split(/,|;|\band\b/i).map(l => l.trim()).filter(l => l.length > 2).length : 0;
+};
+function AddListSheet({ onClose, onFind }) {
+  const [text, setText] = useState("");
+  const n = listCount(text);
+  return (
+    <BottomSheet onClose={onClose} maxHeight="92dvh" padding="4px 20px 16px" keepFooter footer={<>
+      <AuthBtn label={n ? `Find ${Math.min(n, LIST_MAX)} product${n === 1 ? "" : "s"}` : "Find products"} onClick={() => onFind(text.trim())} disabled={text.trim().length < 3} />
+      <div style={{ textAlign: "center", fontSize: 12, color: "#999", marginTop: 10 }}>{n > LIST_MAX ? `We'll read the first ${LIST_MAX}, then you can add more` : "You'll check them before anything is added"}</div>
+    </>}>
+      <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A", marginBottom: 4 }}>Add a list</div>
+      <div style={{ fontSize: 13, color: "#767676", lineHeight: 1.5, marginBottom: 12 }}>One product per line, or just talk. Brand first helps, but we'll figure it out.</div>
+      <textarea autoFocus value={text} onChange={e => setText(e.target.value.slice(0, 4000))} aria-label="Your products, one per line"
+        placeholder={"Rare Beauty Soft Pinch in Hope\nFenty Gloss Bomb Hot Chocolit\nOlaplex No. 3"}
+        style={{ width: "100%", boxSizing: "border-box", minHeight: 240, border: "1.5px solid #1A1A1A", borderRadius: 16, background: "#FFF", padding: "14px 16px", fontSize: 16, lineHeight: 1.7, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", outline: "none", resize: "none" }} />
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 12 }}>
+        <span aria-hidden="true" style={{ width: 34, height: 34, borderRadius: "50%", background: "#FCEFF5", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <svg width="16" height="16" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="#B0145A"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" stroke="#B0145A" strokeWidth="1.8" fill="none" strokeLinecap="round"/></svg>
+        </span>
+        <span style={{ fontSize: 12, color: "#767676", lineHeight: 1.4 }}>Rather say it? Tap the mic on your keyboard and list what's on your shelf.</span>
+      </div>
     </BottomSheet>
   );
 }
@@ -1398,10 +1436,10 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
 // ─── SCAN FLOW — reading → review → add ──────────────────────────────────────
 // One list: every product the scan saw appears once. Rows that need the person show ONE next step in place:
 // "Is this…?" (confirm), "Add it" (new to the catalog) or "Flip it" (brand-only: read the back label).
-function scanRow(it, key, ownedIds, seen) {
+function scanRow(it, key, ownedIds, seen, typed = false) {
   const top = it.candidates?.[0];
   const base = { key, brand: it.brand, product: it.product, category: it.category, type: it.type, shade: it.shade || "",
-    named: !it.partial && !!it.product && it.confidence !== "low" };   // the label gave a real name: "No" = a different product, add it as new
+    named: !it.partial && !!it.product && (typed || it.confidence !== "low") };   // typed: a list has no back label to flip to   // the label gave a real name: "No" = a different product, add it as new
   if (it.partial) return it.candidates?.length
     ? { ...base, kind: "confirm", flippable: true, options: it.candidates.slice(0, 2).map(toCardProduct) }   // a guess from its look
     : { ...base, kind: "partial" };
@@ -1446,7 +1484,8 @@ function FlipOverScreen({ row, onShoot, onType, onClose }) {
     </div>, document.body);
 }
 
-function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
+function ScanFlow({ mode, file, text = "", ownedIds, onClose, onDone }) {
+  const isList = mode === "list";
   const [phase, setPhase]   = useState("reading");   // reading | lens | pick | review | error
   const [lensHint, setLensHint] = useState(null);    // { brand, type } from the label
   const [lensPicks, setLensPicks] = useState([]);
@@ -1455,26 +1494,27 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
   const [error, setError]   = useState("");
   const [rows, setRows]     = useState([]);
   const [preview, setPreview] = useState(null);
-  const title = { shelf: "Reading your shelf…", product: "Reading the label…", order: "Reading your order…" }[mode];
+  const title = { shelf: "Reading your shelf…", product: "Reading the label…", order: "Reading your order…", list: "Reading your list…" }[mode];
 
   useEffect(() => {
-    const url = URL.createObjectURL(file); setPreview(url);
+    const url = isList ? null : URL.createObjectURL(file); if (url) setPreview(url);
     let cancelled = false;
     const tStart = performance.now();   // scan speed (2026-12-16): photo picked → results on screen, as the person feels it
     let scanId = null;
     const reportTime = () => { if (scanId) supabase.rpc("log_scan_client_ms", { p_scan: scanId, p_ms: Math.round(performance.now() - tStart) }).then(() => {}, () => {}); };
     (async () => {
       try {
-        const image = await photoToBase64(file);
+        const image = isList ? null : await photoToBase64(file);
         imageRef.current = image;
         const { data: { session } } = await supabase.auth.getSession();
-        const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ mode, image }) });
+        const r = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify(isList ? { mode, text } : { mode, image }) });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.error || "Scan failed — try again");
         if (cancelled) return;
         scanId = data.scan_id || null;
         const seen = new Set();
-        const built = (data.items || []).map((it, i) => scanRow(it, i, ownedIds, seen)).filter(Boolean);
+        const built = (data.items || []).map((it, i) => scanRow(it, i, ownedIds, seen, isList)).filter(Boolean);
+        if (isList && !built.length) throw new Error("We couldn't find products in that list. Try brand + product, one per line");
         // One product and the label didn't name it (lipsticks, compacts…): look it up by photo
         if (mode === "product" && (!built.length || built.every(b => b.kind === "partial"))) {
           const hint = { brand: built[0]?.brand || "", type: built[0]?.type || "" };
@@ -1492,7 +1532,7 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
         setRows(built); setPhase("review"); reportTime();
       } catch (e) { if (!cancelled) { setError(e.message); setPhase("error"); } }
     })();
-    return () => { cancelled = true; URL.revokeObjectURL(url); };
+    return () => { cancelled = true; if (url) URL.revokeObjectURL(url); };
   }, []);
 
   const update = (key, patch) => setRows(rs => rs.map(r => r.key === key ? { ...r, ...patch } : r));
@@ -1557,11 +1597,12 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
       </div>
       <div style={{ position: "relative", width: "calc(100% - 40px)", maxWidth: 440, flex: 1, margin: "16px 0", borderRadius: 24, overflow: "hidden", background: "#1A140F" }}>
         {preview && <img src={preview} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", opacity: phase === "error" ? 0.35 : 0.85 }} />}
+        {isList && <div aria-hidden="true" style={{ padding: "22px 22px", fontSize: 16, lineHeight: 1.8, color: "#E9DCC8", opacity: phase === "error" ? 0.35 : 0.85, whiteSpace: "pre-wrap", overflow: "hidden", height: "100%", boxSizing: "border-box" }}>{text}</div>}
         {phase === "reading" && <div style={{ position: "absolute", left: 0, right: 0, height: 3, background: "linear-gradient(90deg, transparent, #FDFAF7, transparent)", animation: "scanSweep 1.6s ease-in-out infinite alternate" }} />}
       </div>
       <div style={{ padding: "0 24px calc(32px + env(safe-area-inset-bottom))", textAlign: "center", maxWidth: 440 }}>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600 }}>{phase === "error" ? "Hmm, that didn't work" : title}</div>
-        <div style={{ fontSize: 13, color: "#C8B8A2", marginTop: 6, lineHeight: 1.5 }}>{phase === "error" ? error : "Matching labels to the cabinet catalog. Your photo isn't saved."}</div>
+        <div style={{ fontSize: 13, color: "#C8B8A2", marginTop: 6, lineHeight: 1.5 }}>{phase === "error" ? error : isList ? "Matching each one to the cabinet catalog." : "Matching labels to the cabinet catalog. Your photo isn't saved."}</div>
         {phase === "error" && <button onClick={onClose} style={{ marginTop: 16, background: "#FDFAF7", color: "#1A1A1A", border: "none", borderRadius: 20, padding: "12px 22px", fontSize: 14, fontWeight: 500 }}>Try again</button>}
       </div>
     </div>, document.body);

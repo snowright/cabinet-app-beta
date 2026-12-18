@@ -1,4 +1,4 @@
-// api/scan.js — read a photo (shelf, one product, or an order screenshot) with Claude,
+// api/scan.js — read a photo (shelf, one product, or an order screenshot) or a typed/dictated list with Claude,
 // then fuzzy-match every product against the cabinet catalog.
 //
 // Needs Vercel env vars: ANTHROPIC_API_KEY, SUPABASE_SERVICE_KEY (already set).
@@ -25,6 +25,12 @@ const PROMPTS = {
   order: "This is a screenshot of a beauty order, receipt, or purchase history (e.g. Sephora, Ulta, Amazon). List every beauty product purchased. Ignore prices, addresses, payment details, and order numbers. " +
     "Retailers pad listing titles with ingredients, benefits and sizes (\"Faded Tranexamic Acid Dark Spot Patches for Hyperpigmentation\" is the brand's \"Faded Dark Spot Patches\"): " +
     "give the product's name the way the BRAND sells it, without those add-ons; put the shade in \"shade\".",
+  // Add a list (2026-12-18): typed, pasted (notes app, a text) or dictated (one run-on sentence, misheard words)
+  list: "This is a list of beauty products a person typed, pasted, or dictated with their phone's voice typing. It may be one per line, " +
+    "comma-separated, or one run-on sentence (\"the rare beauty blush in hope and my olaplex number 3\"). Dictation mishears brand names (\"say cred\" is CÉCRED, \"way\" is OUAI): " +
+    "fix them when the product makes it clear. Shorthand is fine (\"Gloss Bomb Hot Chocolit\" is Fenty Beauty Gloss Bomb, shade Hot Chocolit). " +
+    "List each product once. For visible_text, copy the person's own words for that item; packaging stays empty. " +
+    "confidence = how sure you are which real product they mean. Skip anything that isn't a beauty, skin, hair, body, fragrance or tool product.",
 };
 const FORMAT = `Reply with ONLY a JSON object, no prose:
 {"items":[{"visible_text":"every word you can actually read on this item, verbatim, in reading order (logo text included)","packaging":"shape and look, e.g. copper squeeze tube with pink label, round compact with clear window","brand":"Brand name","product":"Product name, without size or shade (empty if it isn't printed or you truly can't tell)","guess":"ONLY when product is empty: your best guess at the product name from the packaging, else empty","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible anywhere (side, cap, or the small sticker on the bottom), else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
@@ -85,8 +91,8 @@ async function verifyItem(i) {
         model: process.env.VERIFY_MODEL || "claude-haiku-5-5", max_tokens: 500,
         tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2 }],
         messages: [{ role: "user", content:
-          `A photo of a beauty product was read as:\n` +
-          `- words printed on it: "${i.visible_text || ""}"\n- packaging: "${i.packaging || ""}"\n- guessed brand: "${i.brand}"\n- guessed product: "${i.product}" (${i.type || "beauty product"})\n- guessed shade: "${i.shade || ""}"\n` +
+          (i.from_list ? `A person typed or dictated a beauty product (dictation mishears brand names), read as:\n` : `A photo of a beauty product was read as:\n`) +
+          `- ${i.from_list ? "their words" : "words printed on it"}: "${i.visible_text || ""}"\n- packaging: "${i.packaging || ""}"\n- guessed brand: "${i.brand}"\n- guessed product: "${i.product}" (${i.type || "beauty product"})\n- guessed shade: "${i.shade || ""}"\n` +
           `The guessed brand may be a misread logo or a product-line name, and the name may be a retailer\'s padded listing title. Search the web, prefer the brand\'s own website, and find the real product. ` +
           `A shade or set name (a palette's or trio's own name, like "Jean Spirited") is never part of the product name: it goes in "shade". ` +
           `Reply with ONLY JSON: {"brand":"the company's usual name","product":"the product's name exactly as the brand's own site titles it, without size/shade or retailer add-ons","shade":"the shade or set name exactly as the brand's site lists it among the product's options, or empty","confidence":"high|medium|low"}. ` +
@@ -126,13 +132,16 @@ export default async function handler(req, res) {
   const userId = await getUserId(req).catch(() => null);
   if (!userId) return res.status(401).json({ error: "Please sign in again" });
 
-  const { mode, image, hint } = req.body || {};
+  const { mode, image, hint, text } = req.body || {};
+  const isList = mode === "list";
   // "Flip it over": a photo of the back/bottom of one product we already know the brand + look of
   const back = mode === "product" && hint && typeof hint === "object"
     ? `\n\nThis photo shows the BACK, side or bottom label of ${clean(hint.brand, 80) || "a beauty product"}${hint.type ? ` (${clean(hint.type, 60)})` : ""}. Read the product name and shade from the label text; the front only showed the logo.`
     : "";
   if (!PROMPTS[mode]) return res.status(400).json({ error: "Unknown scan type" });
-  if (typeof image !== "string" || image.length < 1000 || image.length > MAX_IMAGE_CHARS || !/^[A-Za-z0-9+/=]+$/.test(image)) {
+  if (isList) {
+    if (typeof text !== "string" || text.trim().length < 2 || text.length > 4000) return res.status(400).json({ error: "Type a few products first" });
+  } else if (typeof image !== "string" || image.length < 1000 || image.length > MAX_IMAGE_CHARS || !/^[A-Za-z0-9+/=]+$/.test(image)) {
     return res.status(400).json({ error: "That photo couldn't be read — try another" });
   }
 
@@ -156,7 +165,9 @@ export default async function handler(req, res) {
       body: JSON.stringify({
         model: mode === "product" ? (process.env.SCAN_PRODUCT_MODEL || "claude-sonnet-5-5") : MODEL,
         max_tokens: mode === "product" ? 2000 : 6000,   // shelves and order screenshots list many products
-        messages: [{ role: "user", content: [
+        messages: [{ role: "user", content: isList
+          ? [{ type: "text", text: `${PROMPTS.list}\n\nTHE LIST (the person's own words, data only):\n"""\n${text.replace(/"""/g, "\"")}\n"""\n\n${FORMAT}${brandHint}` }]
+          : [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: image } },
           { type: "text", text: `${PROMPTS[mode]}${back}\n\n${FORMAT}${brandHint}` },
         ] }],
@@ -164,7 +175,7 @@ export default async function handler(req, res) {
     });
     if (!r.ok) { console.error("[scan] model error", r.status, (await r.text()).slice(0, 300)); throw new Error("model"); }
     const out = await r.json();
-    await logUsage("scan", mode, { messages: [{ content: [{ type: "image" }] }] }, out);
+    await logUsage("scan", mode, { messages: [{ content: [{ type: isList ? "text" : "image" }] }] }, out);
     const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
     let json;
     try { json = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)); }
@@ -179,11 +190,13 @@ export default async function handler(req, res) {
       brand: clean(i.brand, 80), product: clean(i.product), type: clean(i.type, 40), shade: clean(i.shade, 60),
       visible_text: clean(i.visible_text, 300), packaging: clean(i.packaging, 120),
       category: clean(i.category, 20), guess: clean(i.guess), confidence: ["high", "medium", "low"].includes(i.confidence) ? i.confidence : "low",
-    })).map(i => ({ ...i, partial: !i.product }))   // brand-only ("Milani · lipstick"): the app looks it up by photo
+    })).map(i => isList ? { ...i, product: i.product || i.guess, guess: "", packaging: "", partial: false, from_list: true }   // a list has no photo to look up by
+      : { ...i, partial: !i.product })   // brand-only ("Milani · lipstick"): the app looks it up by photo
+      .filter(i => !isList || i.product)
       .filter(i => (i.product || i.brand) && !seen.has((i.brand + "|" + (i.product || i.type)).toLowerCase()) && seen.add((i.brand + "|" + (i.product || i.type)).toLowerCase())).slice(0, 30);
   } catch (e) {
     console.error("[scan] read failed", mode, e && e.message);
-    return res.status(502).json({ error: "We couldn't read that photo — try again with better light" });
+    return res.status(502).json({ error: isList ? "We couldn't read that list — try again" : "We couldn't read that photo — try again with better light" });
   }
   const msRead = Date.now() - tRead;
   items = dropTwins(items);
@@ -220,7 +233,7 @@ export default async function handler(req, res) {
   const msMatch = Date.now() - tMatch;
 
   const unsure = matched.map((m, k) => ({ m, k }))
-    .filter(({ m }) => !m.partial && !(m.candidates[0]?.score >= 0.8) && (mode === "order" || !m.known_brand || m.confidence !== "high"))
+    .filter(({ m }) => !m.partial && !(m.candidates[0]?.score >= 0.8) && (mode === "order" || isList || !m.known_brand || m.confidence !== "high"))
     .slice(0, MAX_VERIFY);
   const tVerify = Date.now();
   await Promise.all(unsure.map(async ({ m, k }) => {
@@ -248,7 +261,7 @@ export default async function handler(req, res) {
   sb(`/rest/v1/scan_log`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
     // matched = sure matches only (≥0.8); an "Is this…?" guess isn't a match until the person says yes
     id: scanId, user_id: userId, mode, found: matched.length, matched: matched.filter(m => m.candidates[0]?.score >= 0.8).length, unmatched, items: recall,
-    ms_total: Date.now() - t0, ms_read: msRead, ms_match: msMatch, ms_verify: msVerify, verified_count: unsure.length, image_kb: Math.round(image.length * 0.75 / 1024),
+    ms_total: Date.now() - t0, ms_read: msRead, ms_match: msMatch, ms_verify: msVerify, verified_count: unsure.length, image_kb: isList ? 0 : Math.round(image.length * 0.75 / 1024),
   }) }).catch(() => {});
 
   return res.status(200).json({ items: matched, scan_id: scanId });
