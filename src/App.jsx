@@ -1693,6 +1693,12 @@ function ScanFlow({ mode, file, text = "", ownedIds, onClose, onDone, onRetry = 
       <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#767676", margin: "4px 0 4px" }}>
         {rows.length ? [counts.ready && `${counts.ready} ready`, counts.owned && `${counts.owned} owned`, counts.look && `${counts.look} to check`].filter(Boolean).join(" · ") : "Try a closer photo with the labels facing you."}
       </div>
+      {isList && onRetry && listCount(text) > rows.length && (
+        <div style={{ display: "flex", alignItems: "center", gap: 10, background: "#F5EEE4", borderRadius: 14, padding: "10px 12px", margin: "8px 0 2px" }}>
+          <span style={{ flex: 1, fontSize: 13, color: "#1A1A1A", lineHeight: 1.4 }}>You listed {listCount(text)}, we found {rows.length}. Did we miss one?</span>
+          <button onClick={() => { lastListText = text; onRetry(); }} style={{ height: 34, padding: "0 12px", borderRadius: 17, border: "1.5px solid #1A1A1A", background: "#FFF", fontSize: 12, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", flexShrink: 0 }}>Edit the list</button>
+        </div>
+      )}
 
       {toCheck.length > 0 && label(counts.look ? `Check these · ${counts.look}` : "Checked ✓")}
       {toCheck.map(checkCard)}

@@ -28,9 +28,13 @@ const PROMPTS = {
   // Add a list (2026-12-18): typed, pasted (notes app, a text) or dictated (one run-on sentence, misheard words)
   list: "This is a list of beauty products a person typed, pasted, or dictated with their phone's voice typing. It may be one per line, " +
     "comma-separated, or one run-on sentence (\"the rare beauty blush in hope and my olaplex number 3\"). Dictation mishears brand names (\"say cred\" is CÉCRED, \"way\" is OUAI): " +
-    "fix them when the product makes it clear. Shorthand is fine (\"Gloss Bomb Hot Chocolit\" is Fenty Beauty Gloss Bomb, shade Hot Chocolit). " +
+    "fix them when the product makes it clear; product names get misheard too (\"Fenty gloss balm\" is Fenty Beauty Gloss Bomb). Shorthand is fine (\"Gloss Bomb Hot Chocolit\" is Fenty Beauty Gloss Bomb, shade Hot Chocolit). " +
     "List each product once. For visible_text, copy the person's own words for that item; packaging stays empty. " +
-    "confidence = how sure you are which real product they mean. Skip anything that isn't a beauty, skin, hair, body, fragrance or tool product.",
+    "confidence = how sure you are which real product they mean. " +
+    "Keep EVERY product the person names, one entry each, even when you don't know the brand: an unfamiliar word is usually a real brand " +
+    "(often a salon, indie or drugstore one) that voice typing misheard or the person misspelled. Spell it the way the brand does when you can tell " +
+    "(\"Kendra shampoo\" is Kenra, \"olaplx\" is Olaplex), otherwise keep their spelling with confidence low. " +
+    "Leave out only filler that names no product (\"um\", \"I also have\", \"that's it\").",
 };
 const FORMAT = `Reply with ONLY a JSON object, no prose:
 {"items":[{"visible_text":"every word you can actually read on this item, verbatim, in reading order (logo text included)","packaging":"shape and look, e.g. copper squeeze tube with pink label, round compact with clear window","brand":"Brand name","product":"Product name, without size or shade (empty if it isn't printed or you truly can't tell)","guess":"ONLY when product is empty: your best guess at the product name from the packaging, else empty","type":"what it is, e.g. lipstick, blush compact, eyeshadow palette, serum","shade":"shade or variant if visible anywhere (side, cap, or the small sticker on the bottom), else empty","category":"skincare|makeup|haircare|bodycare|fragrance|tools|other","confidence":"high|medium|low"}]}
@@ -262,6 +266,7 @@ export default async function handler(req, res) {
     // matched = sure matches only (≥0.8); an "Is this…?" guess isn't a match until the person says yes
     id: scanId, user_id: userId, mode, found: matched.length, matched: matched.filter(m => m.candidates[0]?.score >= 0.8).length, unmatched, items: recall,
     ms_total: Date.now() - t0, ms_read: msRead, ms_match: msMatch, ms_verify: msVerify, verified_count: unsure.length, image_kb: isList ? 0 : Math.round(image.length * 0.75 / 1024),
+    ...(isList ? { list_text: listText.slice(0, 4000) } : {}),   // what they typed or said, so a missed line can be traced
   }) }).catch(() => {});
 
   return res.status(200).json({ items: matched, scan_id: scanId });
