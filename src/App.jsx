@@ -1346,7 +1346,9 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
     const { data } = await supabase.rpc("match_catalog", { p_brand: brand, p_name: name, p_limit: 1 });
     setBusy(false);
     const top = data?.[0];
-    if (top && top.score >= 0.5) { setSuggest(top); return; }   // likely already exists — ask first
+    const bk = (b) => String(b || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    // likely already exists — ask first. Another brand's product only when the names are close (≥ 0.6), same rule as scans
+    if (top && top.score >= (bk(top.brand) === bk(brand) ? 0.5 : 0.6)) { setSuggest(top); return; }
     create();
   };
 
@@ -1612,12 +1614,12 @@ function ScanFlow({ mode, file, ownedIds, onClose, onDone }) {
     if (r.kind === "confirm") return (
       <div key={r.key} style={card}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {head(r, r.options.length === 1 ? `Is this ${r.options[0].name}?` : "Which one is it?")}{skip(r)}
+          {head(r, r.options.length === 1 ? `Is this ${[r.options[0].brand, r.options[0].name].filter(Boolean).join(" ")}?` : "Which one is it?")}{skip(r)}
         </div>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
           {r.options.length === 1
             ? <button onClick={() => pick(r, r.options[0])} style={{ ...solid, flex: 1 }}>Yes, add it</button>
-            : r.options.map(o => <button key={o.id} onClick={() => pick(r, o)} style={{ ...ghost, height: 36, fontSize: 12, border: "1.5px solid #E5E0D8" }}>{o.name}</button>)}
+            : r.options.map(o => <button key={o.id} onClick={() => pick(r, o)} style={{ ...ghost, height: 36, fontSize: 12, border: "1.5px solid #E5E0D8" }}>{[o.brand, o.name].filter(Boolean).join(" ")}</button>)}
           {r.named
             ? <button disabled={r.busy} onClick={() => addNew(r)} style={r.options.length === 1 ? { ...ghost, flex: 1 } : { background: "none", border: "none", color: "#6B5636", fontSize: 12, height: 36, padding: "0 6px" }}>{r.options.length === 1 ? "No, add as new" : "Neither · add as new"}</button>
             : <button onClick={() => setFlipRow(r)} style={r.options.length === 1 ? { ...ghost, flex: 1 } : { background: "none", border: "none", color: "#6B5636", fontSize: 12, height: 36, padding: "0 6px" }}>{r.options.length === 1 ? "No, flip it over" : "Neither · flip it"}</button>}

@@ -158,7 +158,9 @@ Give up to 3 distinct products, best first. Only products that are plausibly wha
     try {
       const r = await sb(`/rest/v1/rpc/match_catalog`, { method: "POST", body: JSON.stringify({ p_brand: c.brand, p_name: c.product, p_limit: 1, p_type: typeHint || "" }) });
       const top = r.ok ? (await r.json())[0] : null;
-      return { ...c, catalog: top && top.score >= 0.8 ? top : null };
+      const bk = (b) => String(b || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      // a catalog product from ANOTHER brand is never this one (CÉCRED vs OUAI, Dec 18); "Fenty Beauty by Rihanna" still matches "Fenty Beauty"
+      return { ...c, catalog: top && top.score >= 0.8 && (!c.brand || bk(c.brand).includes(bk(top.brand)) || bk(top.brand).includes(bk(c.brand))) ? top : null };
     } catch { return { ...c, catalog: null }; }
   }));
 

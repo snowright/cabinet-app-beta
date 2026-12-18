@@ -202,8 +202,16 @@ export default async function handler(req, res) {
     }
     const [byBoth, byName] = await Promise.all([matchCatalog(i.brand, i.product, i.type), matchCatalog("", i.product, i.type)]);
     const seen = new Set(); const candidates = [];
-    for (const c of [...byBoth, ...byName.filter(c => c.score >= 0.6 && c.brand.toLowerCase() !== (i.brand || "").toLowerCase()).map(c => ({ ...c, score: Math.min(c.score, 0.79), brand_differs: true }))])   // a different brand is always a "Did you mean…?", never an auto-match
+    // A different brand than the label's is only ever a "Did you mean…?" (never an auto-match), and only when the
+    // names are close (≥ 0.6). This now applies to brand+name results too: a CÉCRED Detoxifying Shampoo (not in
+    // the catalog yet) came back as OUAI Clarifying Detox Shampoo at 0.5 and was offered as "Is this…?" (Dec 18).
+    const bk = (b) => String(b || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const readBrand = bk(i.brand);
+    const otherBrand = (c) => readBrand && bk(c.brand) !== readBrand;
+    for (let c of [...byBoth, ...byName]) {
+      if (otherBrand(c)) { if (c.score < 0.6) continue; c = { ...c, score: Math.min(c.score, 0.79), brand_differs: true }; }
       if (!seen.has(c.product_id) && seen.add(c.product_id)) candidates.push(c);
+    }
     candidates.sort((a, b) => b.score - a.score);
     return { ...i, candidates: candidates.slice(0, 3) };
   };

@@ -264,7 +264,8 @@ async function backfillBrand(brand, { dryRun = false, deadline = Date.now() + 20
   for (let i = 0; i < kept.length && fresh.length < CAP; i += 8) {
     const chunk = kept.slice(i, i + 8);
     const hits = await Promise.all(chunk.map(p => rpc("match_catalog", { p_brand: brand.name, p_name: p.name, p_limit: 1, p_type: null })));
-    chunk.forEach((p, j) => { const h = hits[j]?.[0]; if (h && h.score >= 0.8) skipped["already in catalog"]++; else fresh.push(p); });
+    chunk.forEach((p, j) => { const h = hits[j]?.[0]; const bk = (b) => String(b || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (h && h.score >= 0.8 && bk(h.brand) === bk(brand.name)) skipped["already in catalog"]++; else fresh.push(p); });
   }
   const toAdd = fresh.slice(0, CAP);
   for (const p of toAdd) p.category = ruleCategory(p);
