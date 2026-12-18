@@ -5,6 +5,8 @@
 //    b. a Google web search (Serper, SerpApi as backup; one search): the brand's page, else an authorized retailer. Learns the
 //       brand's site for next time.
 //    (Claude's own web search is only the last resort, on the small model: it was most of the cost.)
+//    c. brand failed → Ulta, then Amazon, then Target: one Google Images search limited to each store
+//       (their photo CDNs; we never load Amazon/Target pages). Then other retailers from the step-b search.
 // 2. We collect EVERY product image on that page (og/twitter/JSON-LD, Shopify product gallery).
 // 3. Claude looks at the candidates and applies the cabinet. photo rules (PHOTO RULES below).
 //    Nothing passes? Google Images (Serper / SerpApi), then a second web search for a clean packshot. Still nothing → no photo.
@@ -169,6 +171,8 @@ async function googleWeb(brand, name, errors) {
   const ownPages = own.filter(u => { try { return new URL(u).pathname.length > 1; } catch { return false; } });   // not the home page
   const shops = links.filter(u => !own.includes(u) && isRetailer(u));
   const urls = [...ownPages.slice(0, 2), ...shops].slice(0, 3);
+  urls.own = ownPages.slice(0, 2);
+  urls.shops = shops.slice(0, 2);
   urls.brandSite = own[0] ? `https://${new URL(own[0]).hostname}` : null;
   return urls;
 }
@@ -332,8 +336,8 @@ async function judge(brand, name, imgs, errors = []) {
     `"view":"front"|"angled"|"side"|"back"|"top"|"texture"|"other" (back = ingredient/label side; top = straight down from above, e.g. an open compact showing its pan),` +
     `"packaging":"compact"|"pot"|"palette"|"tube"|"bottle"|"stick"|"jar"|"other",` +
     `"name_readable":bool (brand or product name legible on the front),` +
-    `"background":"pure_white"|"transparent"|"off_white"|"solid_color"|"scene" (off_white = visibly grey, cream or tinted; solid_color = one plain color; scene = gradients, surfaces, settings),` +
-    `"person_or_hands":bool,"props_or_scene":bool (flowers, water, podiums, shadows of props; NOT swatches),` +
+    `"background":"pure_white"|"transparent"|"off_white"|"solid_color"|"scene" (off_white = visibly grey, cream or tinted; solid_color = one plain color. A plain studio backdrop is off_white or solid_color even with a soft gradient, vignette, or the product's own shadow or reflection on it — most brand packshots are shot this way (e.g. a bottle on light grey). scene = a real setting or surface: marble, wood, fabric, water, sand, podiums, other objects),` +
+    `"person_or_hands":bool,"props_or_scene":bool (other objects or a setting: flowers, water, fruit, fabric, podiums, stones, shadows cast by OTHER objects. The product's OWN shadow or reflection is NOT a prop. NOT swatches),` +
     `"swatch_beside":bool (a swatch or smear of the product's color/texture next to it, not touching it),` +
     `"swatch_on_product":bool (a swatch or smear touching or covering the product),` +
     `"overlay":bool (award seal, badge, sticker, "new", price, text banner or watermark anywhere),` +
@@ -388,16 +392,25 @@ async function bestFrom(pages, brand, name, trail = [], seen = new Set(), errors
 // Google Images, the way a shopper would look: search "brand product", take the top results' full-size
 // images from sites that let us load them (Sephora/Amazon/resale/social stay excluded), judge them by the
 // same house rules. One search per call (Serper, SerpApi as backup).
-async function bestFromGoogleImages(brand, name, trail, errors, badHosts = null, badUrl = null) {
+// site: one retailer ("ulta.com", "amazon.com", "target.com") → only results from that store, and that store is
+// allowed even if it's in BLOCKED_HOSTS: we never fetch its pages, only the photo files on its image CDN.
+const RETAILER_ORDER = (process.env.IMAGE_RETAILER_ORDER || "ulta.com,amazon.com,target.com").split(",").map(s => s.trim()).filter(Boolean);
+const IMAGE_CDNS = { "amazon.com": ["media-amazon.com", "ssl-images-amazon.com"], "target.com": ["scene7.com", "target.com"], "ulta.com": ["ulta.com"] };
+async function bestFromGoogleImages(brand, name, trail, errors, badHosts = null, badUrl = null, site = null) {
   if (!HAS_SEARCH) return null;
-  const step = { page: "google images", candidates: 0, readable: 0 };
+  if (site && badHosts?.has(site)) return null;
+  const step = { page: site ? `google images: ${site}` : "google images", candidates: 0, readable: 0 };
   trail.push(step);
-  const results = await googleImageResults(`${brand} ${name}`.trim(), errors);
+  const results = await googleImageResults(`${brand} ${name}${site ? ` site:${site}` : ""}`.trim(), errors);
   if (!results) return null;
+  const onSite = (u, hosts) => hosts.some(h => hostOf(u) === h || hostOf(u).endsWith("." + h));
   const picks = [];
   for (const it of results) {
     const url = it.original, from = it.link || url;
-    if (typeof url !== "string" || !url.startsWith("https://") || isBlocked(url) || isBlocked(from)) continue;
+    if (typeof url !== "string" || !url.startsWith("https://")) continue;
+    if (site) {
+      if (!onSite(from, [site]) || !onSite(url, IMAGE_CDNS[site] || [site])) continue;   // that store's own listing photo only
+    } else if (isBlocked(url) || isBlocked(from)) continue;
     if (badHosts?.has(hostOf(from)) || (badUrl && url === badUrl)) continue;   // a user flagged a wrong photo from here
     if (/\.(gif|svg)(\?|$)/i.test(url)) continue;
     if (it.original_width && it.original_width < 500) continue;           // too small for an 800×800 card
@@ -496,7 +509,7 @@ export default async function handler(req, res) {
   const trail = [];
   const errors = [];
   errors.ctx = { endpoint: "find-image", ref: productId };   // cost log: which product each AI call was for
-  const record = (extra = {}) => ({ at: new Date().toISOString(), query: `${brand} ${name}`.trim(), trail: trail.slice(0, 8), errors: errors.slice(0, 10), ...extra });
+  const record = (extra = {}) => ({ at: new Date().toISOString(), query: `${brand} ${name}`.trim(), trail: trail.slice(0, 12), errors: errors.slice(0, 10), ...extra });
   const patch = (fields) => sb(`/rest/v1/products?id=eq.${productId}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...fields, updated_at: new Date().toISOString() }) });
   try {
     const seen = new Set();
@@ -510,15 +523,24 @@ export default async function handler(req, res) {
       trail.push({ page: "brand store search", site: hostOf(brandRow.website_url), found: pages.length });
       best = await bestFrom(pages, brand, name, trail, seen, errors);
     }
-    // b. Google web search; learns the brand's site for next time
+    // b. Google web search for the brand's own page; learns the brand's site for next time
+    let webPages = null;
     if (!best) {
       const pages = await findProductPage(brand, name, 1, errors);
       if (pages.brandSite && !brandRow.website_url && brandRow.id) {
         await sb(`/rest/v1/brands?id=eq.${brandRow.id}&website_url=is.null`, { method: "PATCH", headers: { Prefer: "return=minimal" },
           body: JSON.stringify({ website_url: pages.brandSite, updated_at: new Date().toISOString() }) }).catch(() => {});
       }
-      best = await bestFrom(pages, brand, name, trail, seen, errors);
+      webPages = pages;
+      best = await bestFrom(pages.own || pages, brand, name, trail, seen, errors);   // brand's own pages only here
     }
+    // c. the brand failed: Ulta, then Amazon, then Target (IMAGE_RETAILER_ORDER), one image search each
+    for (const site of RETAILER_ORDER) {
+      if (best) break;
+      best = await bestFromGoogleImages(brand, name, trail, errors, seen.badHosts, flaggedOriginal, site);
+    }
+    // d. other authorized retailers from the same web search (no extra search)
+    if (!best && webPages?.shops?.length) best = await bestFrom(webPages.shops, brand, name, trail, seen, errors);
     if (!best) best = await bestFromGoogleImages(brand, name, trail, errors, seen.badHosts, flaggedOriginal);                                          // Google Images
     if (!best) best = await bestFrom(await findProductPage(brand, name, 2, errors), brand, name, trail, seen, errors);   // alternative search
     let stored = null;
