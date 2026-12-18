@@ -1839,80 +1839,6 @@ function ThemePicker({ current, onSelect, onClose }) {
 // Any follow/unfollow anywhere → the app re-reads your real follower/following counts
 const followsChanged = () => { try { window.dispatchEvent(new Event("cabinet:follows")); } catch {} };
 
-// ─── FOLLOW FROM THE FEED (2026-12-18) ─────────────────────────────────────────
-// The Feed shows everyone in the beta (public cabinets). Posts from people you don't follow carry a Follow pill,
-// so browsing the community turns into follows. One shared set, loaded once by FeedTab, refreshed on cabinet:follows.
-const followStore = { uid: null, ids: new Set(), loaded: false, subs: new Set() };
-const followEmit = () => followStore.subs.forEach(fn => fn());
-async function loadFollowStore(uid) {
-  if (!uid) return;
-  const { data, error } = await supabase.from("follows").select("following_id").eq("follower_id", uid);
-  if (error) return;
-  followStore.uid = uid; followStore.ids = new Set((data || []).map(r => r.following_id)); followStore.loaded = true; followEmit();
-}
-function useFollowStore() {
-  const [, bump] = useState(0);
-  useEffect(() => { const fn = () => bump(n => n + 1); followStore.subs.add(fn); return () => followStore.subs.delete(fn); }, []);
-  return followStore;
-}
-function FeedFollowPill({ ownerId, name = "" }) {
-  const store = useFollowStore();
-  const [just, setJust] = useState(false);   // stays "Following ✓" on this card after the tap, instead of vanishing
-  const [busy, setBusy] = useState(false);
-  if (!store.loaded || !ownerId || ownerId === store.uid || (store.ids.has(ownerId) && !just)) return null;
-  const first = (name || "").split(" ")[0] || "them";
-  const follow = async (e) => {
-    e.stopPropagation();
-    if (busy || just) return;
-    setBusy(true); setJust(true);
-    store.ids = new Set(store.ids).add(ownerId); followEmit();
-    const { error } = await supabase.from("follows").insert({ follower_id: store.uid, following_id: ownerId });
-    setBusy(false);
-    if (error && error.code !== "23505") {
-      const s2 = new Set(store.ids); s2.delete(ownerId); store.ids = s2; setJust(false); followEmit();
-      toastError("Couldn't follow — try again"); return;
-    }
-    toast(`Following ${first} ✓`);
-    followsChanged();
-  };
-  return (
-    <button onClick={follow} aria-label={just ? `Following ${first}` : `Follow ${first}`} aria-pressed={just}
-      style={{ flexShrink: 0, height: 30, padding: "0 12px", borderRadius: 15, fontSize: 12, fontWeight: 500, fontFamily: "'Jost', sans-serif", cursor: "pointer",
-        border: just ? "1.5px solid #EDE9E3" : "1.5px solid #1A1A1A", background: just ? "#F7F4F0" : "#FFF", color: just ? "#4A7C59" : "#1A1A1A", transition: "all 0.2s ease" }}>
-      {just ? "Following ✓" : "Follow"}
-    </button>
-  );
-}
-
-// The beta community at a glance, top of the Feed: who's here and how much is happening. Taps through to People.
-function CommunityStrip({ posts, onOpen }) {
-  const [stats, setStats] = useState(null);
-  useEffect(() => {
-    let alive = true;
-    const since = new Date(Date.now() - 7 * 86400000).toISOString();
-    Promise.all([
-      supabase.from("profiles_public").select("id", { count: "exact", head: true }),
-      supabase.from("user_products").select("id", { count: "exact", head: true }).is("deleted_at", null).gte("created_at", since),
-    ]).then(([m, a]) => { if (alive && !m.error) setStats({ members: m.count || 0, adds: a.error ? 0 : (a.count || 0) }); }, () => {});
-    return () => { alive = false; };
-  }, []);
-  const faces = [];
-  for (const p of posts) { if (p.ownerId && !p.mine && !faces.some(f => f.ownerId === p.ownerId)) faces.push(p); if (faces.length >= 5) break; }
-  if (!stats || stats.members < 3) return null;
-  return (
-    <button onClick={onOpen} className="fade-up" style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", marginBottom: 12, borderRadius: 16, border: "1.5px solid #EDE9E3", background: "#F7F4F0", textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
-      <span aria-hidden="true" style={{ display: "flex", flexShrink: 0 }}>
-        {faces.map((f, i) => <span key={f.ownerId} style={{ marginLeft: i ? -10 : 0, borderRadius: "50%", boxShadow: "0 0 0 2px #F7F4F0" }}><Avatar avatarUrl={f.avatarUrl} initials={f.initials} size={28} /></span>)}
-      </span>
-      <span style={{ flex: 1, minWidth: 0 }}>
-        <span style={{ display: "block", fontSize: 13, fontWeight: 500, color: "#1A1A1A" }}>{stats.members} people in the beta</span>
-        <span style={{ display: "block", fontSize: 11, color: "#767676", fontFamily: "'DM Mono', monospace", marginTop: 1 }}>{stats.adds} products added this week</span>
-      </span>
-      <span aria-hidden="true" style={{ color: "#B5A898", fontSize: 18 }}>›</span>
-    </button>
-  );
-}
-
 // ─── FEED HELPERS ────────────────────────────────────────────────────────────
 // "In your cabinet" chip: shown on any Feed item about a product you own
 function InCabinetChip({ label = "In your cabinet" }) {
@@ -1983,7 +1909,6 @@ function RollupFeedCard({ post, index, ownedIds }) {
           <div style={{ fontWeight: 600, fontSize: 14, color: "#1A1A1A" }}>{post.user}</div>
           <div style={{ fontSize: 11, color: "#BBB", fontFamily: "'DM Mono', monospace" }}>{post.handle} · {post.time}</div>
         </div>
-        <FeedFollowPill ownerId={post.ownerId} name={post.user} />
       </div>
       <div style={{ fontSize: 13, color: "#888", marginBottom: 10, fontStyle: "italic" }}>added {post.count} more to their cabinet</div>
       <div aria-hidden="true" style={{ background: "#2C1810", borderRadius: 12, padding: "9px 9px 0" }}>
@@ -2017,7 +1942,6 @@ function FeedPostCard({ post, index, owned = false }) {
           <div onClick={goProfile} style={{ fontWeight: 600, fontSize: 14, color: "#1A1A1A", cursor: "pointer", display: "inline-block" }}>{post.user}{mine && <span style={{ marginLeft: 6, fontSize: 10, fontWeight: 500, color: "#8B6F47", background: "#F5EEE4", borderRadius: 10, padding: "2px 7px", fontFamily: "'DM Mono', monospace", verticalAlign: "middle" }}>You</span>}</div>
           <div style={{ fontSize: 11, color: "#BBB", fontFamily: "'DM Mono', monospace" }}>{post.handle} · {post.time}</div>
         </div>
-        {!mine && <FeedFollowPill ownerId={post.ownerId} name={post.user} />}
       </div>
       <div style={{ fontSize: 13, color: "#888", marginBottom: 12, fontStyle: "italic" }}>{post.kind === "note" ? "left a note on" : "added to their cabinet"}</div>
       <div onClick={goProduct} style={{ display: "flex", alignItems: "center", gap: 14, background: "#F7F4F0", borderRadius: 14, padding: "14px", marginBottom: 14, cursor: "pointer" }}>
@@ -3172,12 +3096,6 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
     if (!currentUserId) return;
     loadFeed(currentUserId, filter).then(p => { setPosts(p); setLoading(false); });
   }, [currentUserId, filter]);
-  useEffect(() => {   // who I follow, for the Follow pills (2026-12-18)
-    if (!currentUserId) return;
-    const load = () => loadFollowStore(currentUserId);
-    load(); window.addEventListener("cabinet:follows", load);
-    return () => window.removeEventListener("cabinet:follows", load);
-  }, [currentUserId]);
 
   return (
     <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", paddingBottom: 100 }}>
@@ -3221,7 +3139,6 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
           )}
           {survey.due && <SurveyCard survey={survey.due} onOpen={() => setSurveyOpen({ survey: survey.due, preview: false })}
             onLater={() => { try { localStorage.setItem(surveySnoozeKey(survey.due.key), String(Date.now())); } catch {} survey.reload(); }} />}
-          {filter === "all" && stream.length > 0 && <CommunityStrip posts={posts} onOpen={onDiscover} />}
           {stream.length === 0
             ? <FeedEmptyState />
             : stream.map((post, i) => post.kind === "answer" ? <AnswerFeedCard key={post.id} post={post} index={i} ownedIds={ownedIds} />
