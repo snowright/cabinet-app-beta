@@ -40,7 +40,7 @@ export const config = { maxDuration: 300 };
 
 // ─── What we keep ────────────────────────────────────────────────────────────
 // Sets, kits, bundles, gifts, samples, merch: never. Minis / travel sizes: not for now.
-const SKIP_TITLE = /\b(sets?|kits?|bundles?|gifts?|gifting|gwp|samples?|sampler|tester|value pack|e-?gift|gift ?cards?|subscriptions?|regimen|tote bags?|makeup bags?|cosmetic bags?|pouch|tote|hoodie|sweatshirt|t-?shirt|tee|hat|beanie|socks|candles?|book|stickers?|keychain|warranty|shipping|donation|insurance|protection plan)\b/i;
+const SKIP_TITLE = /\b(phone cases?|iphone|casetify|duffel|puffer bags?|sets?|kits?|bundles?|gifts?|gifting|gwp|samples?|sampler|tester|value pack|e-?gift|gift ?cards?|subscriptions?|regimen|tote bags?|makeup bags?|cosmetic bags?|pouch|tote|hoodie|sweatshirt|t-?shirt|tee|hat|beanie|socks|candles?|book|stickers?|keychain|warranty|shipping|donation|insurance|protection plan)\b/i;
 const MINI = /\b(minis?|mini[- ]size|travel[- ]size|travel|deluxe sample|jetsetter|on[- ]the[- ]go)\b/i;
 const SKIP_TYPE = /(bundle|\bsets?\b|\bkits?\b|gift|gwp|sample|merch|apparel|subscription|insurance|shipping|donation)/i;
 const RETAILER = /(^|\.)(sephora|ulta|amazon|walmart|target|walgreens|cvs|bluemercury|nordstrom|macys|dermstore|lookfantastic|cultbeauty|spacenk|beautylish|revolve|credobeauty|thedetoxmarket|selfridges|harrods|boots|superdrug|yesstyle|stylevana|olive ?young|oliveyoung|iherb|costco|kohls|riteaid|sallybeauty|ulta beauty)\./i;
@@ -59,6 +59,30 @@ function cleanName(title, brand) {
     t = t.replace(new RegExp(`\\s*[|–—-]\\s*${esc}\\s*$`, "i"), "").replace(new RegExp(`^${esc}\\s*[:|–—-]?\\s+`, "i"), "");
   }
   return t.replace(/\s*\|\s*$/, "").slice(0, 120).trim();
+}
+// Some stores (Fenty) list every shade as its own product: "Soft'lit Foundation — 420", "Soft'lit Foundation — 330N".
+// Group those into ONE product with the shades on it, the way cabinet. keeps shades (metadata.shades). Dec 18:
+// 92 catalog entries were 38 real products, and a tester's card read "— 420" while her shade was 330N.
+const SHADE_SPLIT = /^(.{3,}?)\s+[—–]\s+(.{1,40})$/;
+function groupShadeSplits(list) {
+  const parts = list.map(p => { const m = SHADE_SPLIT.exec(p.name || ""); return m ? { base: m[1].trim(), shade: m[2].trim() } : null; });
+  const count = {};
+  parts.forEach(x => { if (x) count[x.base.toLowerCase()] = (count[x.base.toLowerCase()] || 0) + 1; });
+  const out = [], byBase = new Map();
+  list.forEach((p, i) => {
+    const x = parts[i];
+    // a split only when the same base repeats, or the store's own single shade is that suffix
+    const isSplit = x && (count[x.base.toLowerCase()] > 1 || (p.shades?.length === 1 && p.shades[0].name.toLowerCase() === x.shade.toLowerCase()));
+    if (!isSplit) { out.push(p); return; }
+    const k = x.base.toLowerCase();
+    let g = byBase.get(k);
+    if (!g) { g = { ...p, name: x.base, shades: [], external_id: p.external_id }; byBase.set(k, g); out.push(g); }
+    const names = new Set(g.shades.map(sh => sh.name.toLowerCase()));
+    const own = p.shades?.length ? p.shades : [{ name: x.shade, image: p.image || null }];
+    for (const sh of own) if (!names.has(sh.name.toLowerCase())) { g.shades.push({ ...sh, url: p.url }); names.add(sh.name.toLowerCase()); }
+    if (p.price != null && (g.price == null || p.price < g.price)) g.price = p.price;
+  });
+  return out;
 }
 function keep(p) {
   if (!p.name || p.name.length < 2) return "no name";
@@ -253,6 +277,7 @@ async function backfillBrand(brand, { dryRun = false, deadline = Date.now() + 20
   // filter, de-dupe within the list
   const skipped = { "set/gift/merch": 0, mini: 0, "free item": 0, "no name": 0, duplicate: 0, "already in catalog": 0 };
   const seen = new Set(), kept = [];
+  list = groupShadeSplits(list);
   for (const p of list) {
     const why = p.miniOnly ? "mini" : keep(p);
     if (why) { skipped[why]++; continue; }

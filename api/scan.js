@@ -113,6 +113,38 @@ async function verifyItem(i) {
   } catch { return null; }
 }
 
+// Past the first MAX_VERIFY, unsure items are checked together: one web-search call per 8 items (Dec 18). Before, a
+// 20-item typed list left 14 unchecked, and "add as new" filed their typos into the catalog.
+async function verifyBatch(items) {
+  try {
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST", signal: AbortSignal.timeout(30000),
+      headers: { "x-api-key": ANTHROPIC_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: process.env.VERIFY_MODEL || "claude-haiku-5-5", max_tokens: 1500,
+        tools: [{ type: "web_search_20250305", name: "web_search", max_uses: Math.min(8, items.length + 2) }],
+        messages: [{ role: "user", content:
+          `Each line is a beauty product someone typed, dictated or photographed (brand names get misspelled or misheard). ` +
+          `For EACH, search the web if needed (prefer the brand's own site) and find the real product.\n` +
+          items.map((i, n) => `${n}. words: "${i.visible_text || ""}" · guessed brand: "${i.brand}" · guessed product: "${i.product}" (${i.type || "beauty product"}) · shade: "${i.shade || ""}"`).join("\n") +
+          `\nA shade or set name is never part of the product name: it goes in "shade". Reply with ONLY a JSON array, one object per line in order: ` +
+          `{"i":n,"brand":"the company's usual name","product":"the name exactly as the brand titles it, no size/shade","shade":"or empty","confidence":"high|medium|low"}. ` +
+          `Can't confirm one: {"i":n,"brand":"","product":"","confidence":"low"}.` }],
+      }),
+    });
+    if (!r.ok) return [];
+    const out = await r.json();
+    await logUsage("scan", "verify_batch", { model: process.env.VERIFY_MODEL || "claude-haiku-5-5" }, out);
+    const text = (out.content || []).filter(b => b.type === "text").map(b => b.text).join("");
+    const arr = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
+    return items.map((_, n) => {
+      const j = Array.isArray(arr) ? arr.find(x => x && x.i === n) : null;
+      if (!j || !j.brand || !j.product || j.confidence === "low") return null;
+      return { brand: clean(j.brand, 80), product: clean(j.product), shade: clean(j.shade, 60), confidence: j.confidence === "high" ? "high" : "medium" };
+    });
+  } catch { return []; }
+}
+
 // The model sometimes lists one bottle twice: brand-only ("Crown Affair · frosted bottle") AND as a guessed product.
 // Same brand + mostly the same packaging words = the same item: keep the named one.
 const words = (t) => new Set((t || "").toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 && !["with", "and", "the", "partially", "visible"].includes(w)));
@@ -236,19 +268,26 @@ export default async function handler(req, res) {
   let matched = await Promise.all(items.map(i => matchOne(i).catch(() => ({ ...i, candidates: [] }))));
   const msMatch = Date.now() - tMatch;
 
-  const unsure = matched.map((m, k) => ({ m, k }))
-    .filter(({ m }) => !m.partial && !(m.candidates[0]?.score >= 0.8) && (mode === "order" || isList || !m.known_brand || m.confidence !== "high"))
-    .slice(0, MAX_VERIFY);
+  const unsureAll = matched.map((m, k) => ({ m, k }))
+    .filter(({ m }) => !m.partial && !(m.candidates[0]?.score >= 0.8) && (mode === "order" || isList || !m.known_brand || m.confidence !== "high"));
+  const unsure = unsureAll.slice(0, MAX_VERIFY), overflow = unsureAll.slice(MAX_VERIFY);
   const tVerify = Date.now();
-  await Promise.all(unsure.map(async ({ m, k }) => {
-    const v = await verifyItem(m);
+  // the rest, 8 to a call, alongside the one-by-one checks
+  const batches = [];
+  for (let n = 0; n < overflow.length; n += 8) batches.push(overflow.slice(n, n + 8));
+  const batchVerdicts = Promise.all(batches.map(b => verifyBatch(b.map(x => x.m)))).then(rs => rs.flat());
+  const applyVerdict = async ({ m, k }, v) => {
     if (!v) { matched[k] = { ...m, verified: false }; return; }
     const changed = v.brand.toLowerCase() !== m.brand.toLowerCase() || v.product.toLowerCase() !== m.product.toLowerCase();
     const shade = v.shade || m.shade;   // the brand's own option name wins over pan names read off the back
     const redo = await matchOne({ ...m, brand: v.brand, product: v.product, shade, partial: false }).catch(() => null);
     matched[k] = { ...(redo || m), confidence: v.confidence, verified: true, ...(changed ? { read_as: { brand: m.brand, product: m.product } } : {}) };
-  }));
-  const msVerify = unsure.length ? Date.now() - tVerify : 0;
+  };
+  await Promise.all([
+    ...unsure.map(async (x) => applyVerdict(x, await verifyItem(x.m))),
+    batchVerdicts.then(vs => Promise.all(overflow.map((x, n) => applyVerdict(x, vs[n] || null)))),
+  ]);
+  const msVerify = unsureAll.length ? Date.now() - tVerify : 0;
   // what the app needs (visible_text/packaging stay server-side)
   // What the scan saw, as text (never the photo): the words it read, the packaging, its first read and any
   // correction, and the best catalog match — so a wrong add can be traced back in quick-add.
@@ -265,7 +304,7 @@ export default async function handler(req, res) {
   sb(`/rest/v1/scan_log`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify({
     // matched = sure matches only (≥0.8); an "Is this…?" guess isn't a match until the person says yes
     id: scanId, user_id: userId, mode, found: matched.length, matched: matched.filter(m => m.candidates[0]?.score >= 0.8).length, unmatched, items: recall,
-    ms_total: Date.now() - t0, ms_read: msRead, ms_match: msMatch, ms_verify: msVerify, verified_count: unsure.length, image_kb: isList ? 0 : Math.round(image.length * 0.75 / 1024),
+    ms_total: Date.now() - t0, ms_read: msRead, ms_match: msMatch, ms_verify: msVerify, verified_count: unsureAll.length, image_kb: isList ? 0 : Math.round(image.length * 0.75 / 1024),
     ...(isList ? { list_text: listText.slice(0, 4000) } : {}),   // what they typed or said, so a missed line can be traced
   }) }).catch(() => {});
 
