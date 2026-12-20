@@ -32,7 +32,7 @@ Deno.serve(async (req) => {
   if (reqBody.review_digest) return await sendReviewDigest();
   if (reqBody.survey_key) return await sendSurvey(String(reqBody.survey_key));
   const { activity_id } = reqBody;
-  const { data: a } = await sb.from("activity").select("id, recipient_id, actor_id, kind, product_id, body, read_at, cabinet_owner_id").eq("id", activity_id).maybeSingle();
+  const { data: a } = await sb.from("activity").select("id, recipient_id, actor_id, kind, product_id, body, read_at, cabinet_owner_id, thread, comment_id").eq("id", activity_id).maybeSingle();
   if (!a) return json({ skipped: "no activity" });
   const log = (status: string, devices = 0) => sb.from("push_log").insert({ recipient_id: a.recipient_id, activity_id: a.id, kind: a.kind, status, devices });
 
@@ -63,12 +63,19 @@ Deno.serve(async (req) => {
     owner = o;
   }
   const where = a.kind === "mention" ? (a.cabinet_owner_id === a.actor_id ? `their ${product}` : owner?.username ? `@${owner.username}'s ${product}` : product) : "";
-  const text = a.kind === "mention" ? `mentioned you on ${where}${a.body ? `: “${String(a.body).slice(0, 90)}”` : ""}`
-    : a.kind === "comment" ? `commented on your ${product}${a.body ? `: “${String(a.body).slice(0, 90)}”` : ""}`
+  // 2026-12-20: wishlist threads, and @mentions inside notes (no comment_id)
+  const wish = a.thread === "wishlist";
+  const quote = a.body ? `: “${String(a.body).slice(0, 90)}”` : "";
+  const text = a.kind === "mention" && !a.comment_id ? `tagged you in ${wish ? "their wishlist note" : "their note"} on ${product}${quote}`
+    : a.kind === "mention" ? `mentioned you on ${wish ? (a.cabinet_owner_id === a.actor_id ? `their wishlist ${product}` : owner?.username ? `@${owner.username}'s wishlist ${product}` : product) : where}${quote}`
+    : a.kind === "comment" && wish ? `commented on ${product} on your wishlist${quote}`
+    : a.kind === "comment" ? `commented on your ${product}${quote}`
     : a.kind === "add_from" ? `added ${product} from your cabinet`
     : a.kind === "save" ? `saved your ${product} to their wishlist`
     : "started following you";
-  const url = a.kind === "mention" && a.cabinet_owner_id && a.product_id ? `/?open=thread:${a.cabinet_owner_id}:${a.product_id}&n=${a.id}`
+  const url = wish && a.cabinet_owner_id && a.product_id ? `/?open=wish:${a.cabinet_owner_id}:${a.product_id}${a.comment_id ? ":c" : ""}&n=${a.id}`
+    : a.kind === "mention" && !a.comment_id && a.cabinet_owner_id && a.product_id ? `/?open=item:${a.cabinet_owner_id}:${a.product_id}&n=${a.id}`
+    : a.kind === "mention" && a.cabinet_owner_id && a.product_id ? `/?open=thread:${a.cabinet_owner_id}:${a.product_id}&n=${a.id}`
     : a.kind === "follow" && actor?.username ? `/?open=user:${actor.username}&n=${a.id}` : a.product_id ? `/?open=mine:${a.product_id}${a.kind === "comment" ? ":c" : ""}&n=${a.id}` : `/?n=${a.id}`;
   const { count: unread } = await sb.from("activity").select("id", { count: "exact", head: true }).eq("recipient_id", a.recipient_id).is("read_at", null);
   const payload = JSON.stringify({ title: who, body: text, url, badge: unread || 0, tag: `${a.kind}-${a.product_id || a.actor_id}` });

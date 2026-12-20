@@ -1,0 +1,882 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>cabinet. — Image Admin</title>
+<meta name="robots" content="noindex, nofollow" />
+<script src="https://upload-widget.cloudinary.com/global/all.js" type="text/javascript"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root {
+    --ivory: #FAF8F5;
+    --espresso: #1C1916;
+    --muted: #6B6459;
+    --line: #E8E2D9;
+    --wine: #8B3A4A;
+    --accent: #8B6F47;
+    --good: #4A7C59;
+    --card: #FFFFFF;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--ivory);
+    color: var(--espresso);
+    padding: 24px;
+    max-width: 900px;
+    margin: 0 auto;
+  }
+  h1 { font-family: Palatino, "Palatino Linotype", Georgia, serif; font-weight: 400; font-size: 28px; margin-bottom: 4px; }
+  h1 .dot { color: var(--wine); }
+  .sub { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+  .controls { display: flex; gap: 12px; align-items: center; margin-bottom: 20px; flex-wrap: wrap; }
+  .stat { font-size: 13px; color: var(--muted); }
+  .stat b { color: var(--espresso); }
+  button.filter {
+    background: none; border: 1px solid var(--line); border-radius: 6px;
+    padding: 7px 14px; cursor: pointer; font-size: 13px; color: var(--muted);
+  }
+  button.filter.active { background: var(--espresso); color: #fff; border-color: var(--espresso); }
+  .row {
+    display: flex; align-items: center; gap: 16px; padding: 12px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px;
+  }
+  .thumb {
+    width: 60px; height: 60px; border-radius: 8px; flex-shrink: 0;
+    background: var(--ivory); border: 1px solid var(--line);
+    object-fit: cover; display: flex; align-items: center; justify-content: center;
+    font-size: 11px; color: var(--muted); text-align: center;
+  }
+  .info { flex: 1; min-width: 0; }
+  .brand { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+  .line { font-size: 14px; font-weight: 500; }
+  .cat { font-size: 11px; color: var(--muted); }
+  .shades { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .shade { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+  .shade img { width: 28px; height: 28px; object-fit: contain; background: #fff; border-radius: 4px; }
+  .status { font-size: 11px; padding: 2px 8px; border-radius: 4px; flex-shrink: 0; }
+  .status.has { background: #F2F8F4; color: var(--good); }
+  .status.missing { background: #FDF2F0; color: #C0392B; }
+  button.upload {
+    background: var(--accent); color: #fff; border: none; border-radius: 6px;
+    padding: 8px 16px; cursor: pointer; font-size: 13px; flex-shrink: 0;
+  }
+  button.upload:hover { opacity: 0.9; }
+  .loading { text-align: center; padding: 40px; color: var(--muted); }
+  .signin { max-width: 340px; margin: 40px auto; display: flex; flex-direction: column; gap: 10px; }
+  .signin input { padding: 11px 13px; border: 1px solid var(--line); border-radius: 8px; font-size: 15px; background: #fff; }
+  .signin button { background: var(--espresso); color: #fff; border: none; border-radius: 8px; padding: 12px; font-size: 14px; cursor: pointer; }
+  .signin button:disabled { opacity: 0.6; cursor: default; }
+  .err { color: #C0392B; font-size: 13px; min-height: 18px; }
+  .who { margin-left: auto; font-size: 12px; color: var(--muted); }
+  .who button { background: none; border: none; color: var(--wine); cursor: pointer; font-size: 12px; text-decoration: underline; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--espresso); color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; display: none; }
+  .toast.error { background: #C0392B; }
+  .rcard { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-bottom: 10px; display: flex; gap: 14px; flex-wrap: wrap; }
+  .rcard .thumb { width: 84px; height: 84px; object-fit: contain; background: #fff; }
+  .rcard .fields { flex: 1 1 260px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .rcard input, .rcard select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; width: 100%; box-sizing: border-box; background: #fff; }
+  .rcard .meta { font-size: 12px; color: var(--muted); }
+  .rcard .pick { display: flex; align-items: flex-start; padding-top: 4px; }
+  .rcard .pick input { width: 20px; height: 20px; accent-color: var(--good); cursor: pointer; }
+  .rcard.selected { border-color: var(--good); box-shadow: 0 0 0 1px var(--good) inset; }
+  .rcard.failed, .rcard.selected.failed { border-color: #C0392B; box-shadow: 0 0 0 1px #C0392B inset; }
+  .rcard.gone { opacity: 0; transform: scale(.98); transition: opacity .25s, transform .25s; }
+  .bulkbar { position: sticky; top: 0; z-index: 5; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+    background: var(--ivory); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0 0 12px; }
+  .bulkbar label { display: flex; gap: 8px; align-items: center; font-size: 13px; cursor: pointer; }
+  .bulkbar input { width: 18px; height: 18px; accent-color: var(--good); }
+  .bulkbar .count { font-size: 13px; color: var(--muted); margin-right: auto; }
+  .rcard .dup { font-size: 12px; background: #FDF6EC; border: 1px solid #F0DFC4; border-radius: 6px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .rcard .actions { display: flex; gap: 8px; flex-wrap: wrap; width: 100%; }
+  .btn { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 8px 14px; font-size: 13px; cursor: pointer; color: var(--espresso); }
+  .btn.primary { background: var(--good); color: #fff; border-color: var(--good); }
+  .btn.danger { color: #C0392B; border-color: #EBC1BB; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .rcard .scanrec { font-size: 12px; color: #5E5A55; background: #F7F4F0; border-radius: 6px; padding: 8px 10px; line-height: 1.45; }
+  .rcard .namefix { font-size: 12px; background: #EEF3FB; border: 1px solid #C9D8EE; border-radius: 6px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .rcard .namefix a { color: #34558B; }
+  .pill { font-size: 10px; padding: 2px 6px; border-radius: 4px; background: #EEF3FB; color: #34558B; }
+</style>
+</head>
+<body>
+  <h1>cabinet<span class="dot">.</span> Image Admin</h1>
+  <div class="sub">Upload product images. Saves straight to your catalog.</div>
+
+  <!-- Sign-in (shown until an admin session exists) -->
+  <form class="signin" id="signin" style="display:none" autocomplete="on">
+    <div class="sub" style="margin:0">Sign in with your cabinet. admin account.</div>
+    <input id="email" type="email" placeholder="Email" autocomplete="username" required />
+    <input id="password" type="password" placeholder="Password" autocomplete="current-password" required />
+    <button id="signinBtn" type="submit">Sign in</button>
+    <div class="err" id="signinErr"></div>
+  </form>
+
+  <div id="app" style="display:none">
+    <div class="controls">
+      <button class="filter active" data-filter="all">All</button>
+      <button class="filter" data-filter="missing">Missing only</button>
+      <button class="filter" data-filter="review">Needs review <span id="reviewCount"></span></button>
+      <button class="filter" data-filter="prompts">Prompts</button>
+      <button class="filter" data-filter="testers">Testers</button>
+      <button class="filter" data-filter="surveys">Surveys</button>
+      <span class="stat" id="stat"></span>
+      <span class="who" id="who"></span>
+    </div>
+    <div id="list"><div class="loading">Loading products…</div></div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+  // SECURITY (2026-12-10): no shared password. Sign in with Supabase; the server
+  // checks the session token and requires profiles.role = 'admin'.
+  // The anon key below is public by design (same one the app uses); it grants nothing on its own.
+  const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
+  const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InphaWx1Ymtxem91dmphdW9kbXJrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIxMzg1MDgsImV4cCI6MjA4NzcxNDUwOH0.CL2ZZhOl4fYoKfVcQPZ8dkotUYL74HVhaytK3D2VTrI";
+  const CLOUD_NAME = "dp2r3kmwk";
+  const UPLOAD_PRESET = "cabinet-admin-upload";
+  const API = "/api/save-image";
+
+  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  let products = [];
+  let filter = "all";
+
+  // Product names now come from imports and (later) users: never inject raw HTML
+  const esc = (v) => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function toast(msg, isError = false) {
+    const t = document.getElementById("toast");
+    t.textContent = msg; t.className = "toast" + (isError ? " error" : ""); t.style.display = "block";
+    clearTimeout(toast._t); toast._t = setTimeout(() => { t.style.display = "none"; }, 3500);
+  }
+
+  async function authedFetch(url, init = {}) {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) { showSignIn(); throw new Error("Not signed in"); }
+    const r = await fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: "Bearer " + session.access_token } });
+    if (r.status === 401) { showSignIn("This account isn't an admin, or the session expired."); throw new Error("Unauthorized"); }
+    return r;
+  }
+
+  function showSignIn(msg = "") {
+    document.getElementById("app").style.display = "none";
+    document.getElementById("signin").style.display = "flex";
+    document.getElementById("signinErr").textContent = msg;
+  }
+
+  // Opened from the daily "waiting for review" push → start on Needs review
+  if (location.hash === "#review") {
+    filter = "review";
+    document.querySelectorAll("button.filter").forEach(b => b.classList.toggle("active", b.dataset.filter === "review"));
+  }
+  async function showApp(session) {
+    document.getElementById("signin").style.display = "none";
+    document.getElementById("app").style.display = "block";
+    document.getElementById("who").innerHTML = esc(session.user.email) + ' · <button id="signout">Sign out</button>';
+    document.getElementById("signout").onclick = async () => { await sb.auth.signOut(); products = []; showSignIn(); };
+    await load();
+    await loadReview();
+    if (filter === "review") render();
+    loadPushPool();
+  }
+  // Notification pool (people who turned notifications on) — admins only
+  async function loadPushPool() {
+    const { data } = await sb.rpc("admin_push_pool");
+    const r = data && data[0]; if (!r) return;
+    const el = document.createElement("div"); el.className = "sub";
+    el.textContent = `Notifications: ${r.people} people on (${r.devices} devices) · ${r.asked} asked · ${r.declined} said no or not now · last 7 days: ${r.sent_7d} sent, ${r.opened_7d} opened`;
+    document.getElementById("who").after(el);
+  }
+
+  document.getElementById("signin").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("signinBtn");
+    btn.disabled = true; document.getElementById("signinErr").textContent = "";
+    const { data, error } = await sb.auth.signInWithPassword({
+      email: document.getElementById("email").value.trim(),
+      password: document.getElementById("password").value,
+    });
+    btn.disabled = false;
+    if (error) { document.getElementById("signinErr").textContent = "Incorrect email or password"; return; }
+    document.getElementById("password").value = "";
+    showApp(data.session);
+  });
+
+  // ── Needs review: user-submitted products (admin-only DB functions) ──
+  let review = [];
+  const CATS = ["skincare","makeup","haircare","bodycare","fragrance","tools","supplements","other"];
+  async function loadReview() {
+    const [{ data, error }, rec] = await Promise.all([sb.rpc("admin_review_queue"), sb.rpc("admin_scan_recollections")]);
+    if (error) { console.warn(error.message); return; }
+    const scanOf = Object.fromEntries((rec.data || []).map(x => [x.product_id, x]));
+    review = (data || []).map(r => ({ ...r, scan: scanOf[r.product_id] || null }));
+    const fq = await sb.rpc("admin_flags_queue");
+    flags = fq.error ? [] : (fq.data || []);
+    if (fq.error) console.warn(fq.error.message);
+    updateReviewCount();
+  }
+  // Flagged by a user (Something's wrong? in the app): wrong photos and brand / name / category suggestions.
+  // They sit at the top of Needs review, outside the bulk select.
+  let flags = [];
+  const REASON = { different_product: "shows a different product", wrong_shade: "wrong shade", bad_photo: "blurry, cropped or not the product alone", other: "something else" };
+  function updateReviewCount() {
+    const n = review.length + flags.length;
+    document.getElementById("reviewCount").textContent = n ? `(${n})` : "";
+  }
+  function dropFlag(id) {
+    flags = flags.filter(f => f.id !== id); updateReviewCount();
+    const card = document.querySelector(`.fcard[data-flag="${CSS.escape(id)}"]`);
+    if (card) { card.classList.add("gone"); setTimeout(() => card.remove(), 250); }
+  }
+  function flagCards() {
+    if (!flags.length) return "";
+    return `<div class="meta" style="margin:0 0 8px;font-weight:600">Flagged by users (${flags.length})</div>` + flags.map(f => {
+      const who = `<span class="pill" style="background:#FDE7D8;color:#8A3B12">Flagged by @${esc(f.submitted_by || "a user")}${f.people > 1 ? ` +${f.people - 1}` : ""}</span>`;
+      const when = new Date(f.created_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      if (f.kind === "photo") return `
+      <div class="rcard fcard" data-flag="${esc(f.id)}" data-pid="${esc(f.product_id)}" data-kind="photo">
+        ${f.flagged_image_url ? `<img class="thumb" src="${esc(f.flagged_image_url)}" alt="" style="opacity:.55;outline:2px solid #D47070" title="The flagged photo" />` : `<div class="thumb">no img</div>`}
+        <div class="fields">
+          <div><b>${esc(f.brand || "")} · ${esc(f.name)}</b>${f.shade ? ` · ${esc(f.shade)}` : ""}</div>
+          <div class="meta">${who} · wrong photo: ${esc((f.reason || "").split(", ").map(r => REASON[r] || r).join("; "))} · ${when} · in ${f.in_cabinets} cabinet${f.in_cabinets == 1 ? "" : "s"}</div>
+          <div class="meta">${f.outcome && f.outcome.includes("removed") ? "Taken down automatically" : "Still showing; re-checked by the nightly audit"}${f.found_on ? ` · came from ${esc(f.found_on)} (skipped from now on)` : ""}${f.image_url ? " · a new photo is up now" : ""}</div>
+        </div>
+        <div class="actions">
+          <button class="btn primary" data-fact="find">Find new photo</button>
+          <button class="btn" data-fact="upload">Upload photo</button>
+          <button class="btn" data-fact="done">Done</button>
+          <button class="btn" data-fact="dismiss" title="Put the flagged photo back">Photo was fine</button>
+        </div>
+      </div>`;
+      const diff = (label, cur, sug) => sug && sug !== cur ? `<div>${label}: <s>${esc(cur || "—")}</s> → <b>${esc(sug)}</b></div>` : "";
+      return `
+      <div class="rcard fcard" data-flag="${esc(f.id)}" data-pid="${esc(f.product_id)}" data-kind="fix">
+        <div class="thumb">fix</div>
+        <div class="fields">
+          <div><b>${esc(f.brand || "")} · ${esc(f.name)}</b></div>
+          ${diff("Brand", f.brand, f.s_brand)}${diff("Name", f.name, f.s_name)}${diff("Category", f.category, f.s_category)}
+          ${f.note ? `<div class="meta">“${esc(f.note)}”</div>` : ""}
+          <div class="meta">${who} · suggested fix · ${when} · in ${f.in_cabinets} cabinet${f.in_cabinets == 1 ? "" : "s"}</div>
+        </div>
+        <div class="actions">
+          <button class="btn primary" data-fact="apply">Apply</button>
+          <button class="btn danger" data-fact="reject">Reject</button>
+        </div>
+      </div>`;
+    }).join("") + `<div class="meta" style="margin:16px 0 8px;font-weight:600">New products to approve (${review.length})</div>`;
+  }
+  function wireFlagCards(list) {
+    list.querySelectorAll(".fcard").forEach(card => {
+      const id = card.dataset.flag, pid = card.dataset.pid;
+      card.querySelectorAll("button[data-fact]").forEach(btn => btn.onclick = async () => {
+        const a = btn.dataset.fact;
+        if (a === "find") {
+          btn.disabled = true; btn.textContent = "Searching…";
+          try {
+            const r = await authedFetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: pid }) });
+            const d = await r.json().catch(() => ({}));
+            if (d.found) { toast("New photo from " + (d.source || "the web") + " ✓ — check it, then Done"); await loadReview(); renderReview(); }
+            else { toast(d.error || "No photo found — upload one", true); btn.disabled = false; btn.textContent = "Find new photo"; }
+          } catch { btn.disabled = false; btn.textContent = "Find new photo"; }
+        }
+        if (a === "upload") openWidget(pid, true);
+        if (a === "done" || a === "dismiss") { btn.disabled = true; if (!await act("admin_resolve_photo_flags", { p_product_id: pid, p_action: a }, a === "dismiss" ? "Photo put back ✓" : "Done ✓")) dropFlag(id); else btn.disabled = false; }
+        if (a === "apply" || a === "reject") { btn.disabled = true; if (!await act("admin_resolve_fix", { p_id: id, p_action: a }, a === "apply" ? "Fix applied ✓" : "Rejected")) dropFlag(id); else btn.disabled = false; }
+      });
+    });
+  }
+  // Actions update the list in place (no reload, you keep your place). The full catalog is
+  // refetched only when you next open another tab.
+  let catalogStale = false;
+  const selected = new Set();
+  async function act(fn, args, okMsg) {
+    const { error } = await sb.rpc(fn, args);
+    if (error) { if (okMsg) toast("Failed: " + error.message, true); return error; }
+    catalogStale = true; if (okMsg) toast(okMsg); return null;
+  }
+  function dropCard(id) {
+    review = review.filter(r => r.product_id !== id); selected.delete(id);
+    updateReviewCount();
+    const card = document.querySelector(`.rcard[data-id="${CSS.escape(id)}"]`);
+    if (card) { card.classList.add("gone"); setTimeout(() => { card.remove(); if (!review.length) renderReview(); }, 250); }
+    updateBulkBar();
+  }
+  function updateBulkBar() {
+    const n = selected.size, bar = document.getElementById("bulkbar");
+    if (!bar) return;
+    bar.querySelector(".count").textContent = n ? `${n} selected` : `${review.length} to review`;
+    bar.querySelector("#bulkApprove").disabled = !n; bar.querySelector("#bulkDelete").disabled = !n;
+    bar.querySelector("#bulkApprove").textContent = n ? `Approve ${n}` : "Approve selected";
+    const all = bar.querySelector("#selAll"); all.checked = n > 0 && n === review.length; all.indeterminate = n > 0 && n < review.length;
+  }
+  // Runs one action over every selected card, 4 at a time. Each approve uses that card's
+  // fields as you left them, so edits made before selecting are kept. Failures stay, outlined red.
+  async function bulk(kind, btn) {
+    const ids = [...selected], bar = document.getElementById("bulkbar");
+    bar.querySelectorAll("button, input").forEach(el => el.disabled = true);
+    let done = 0, failed = 0;
+    const one = async (id) => {
+      const card = document.querySelector(`.rcard[data-id="${CSS.escape(id)}"]`);
+      const val = k => card?.querySelector(`[data-k="${k}"]`)?.value;
+      const err = kind === "approve"
+        ? await act("admin_approve_product", { p_product_id: id, p_brand: val("brand"), p_name: val("name"), p_category: val("category") })
+        : await act("admin_delete_product", { p_product_id: id });
+      done++; btn.textContent = `${kind === "approve" ? "Approving" : "Deleting"} ${done}/${ids.length}…`;
+      if (err) { failed++; card?.classList.add("failed"); console.warn(id, err.message); } else dropCard(id);
+    };
+    const queue = ids.slice();
+    await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) await one(queue.shift()); }));
+    const ok = ids.length - failed;
+    toast(failed ? `${ok} ${kind === "approve" ? "approved" : "deleted"}, ${failed} failed (outlined in red)` : `${ok} ${kind === "approve" ? "approved" : "deleted"} ✓`, !!failed);
+    bar.querySelectorAll("button, input").forEach(el => el.disabled = false);
+    btn.dataset.armed = ""; document.getElementById("bulkDelete").textContent = "Delete selected";
+    updateBulkBar();
+  }
+  // Brand backfill, run by hand: asks for the next 5 brands at a time until the queue is empty or you press Stop.
+  const pullRun = { running: false, stop: false, status: "" };
+  async function pullBrands() {
+    Object.assign(pullRun, { running: true, stop: false, status: "Starting…" });
+    const say = (s) => { pullRun.status = s; const m = document.getElementById("pullBrandsMeta"); if (m) m.textContent = s; };
+    const btn = () => document.getElementById("pullBrands");
+    if (btn()) btn().textContent = "Stop";
+    let brands = 0, added = 0, empty = 0, remaining = null;
+    try {
+      for (let round = 0; round < 30 && !pullRun.stop; round++) {
+        say(`Pulling… ${brands} brands done, ${added} products added${remaining != null ? `, ${remaining} brands left` : ""}. Keep this tab open.`);
+        const r = await authedFetch("/api/backfill-brands", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ next: 5 }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "failed");
+        const res = d.results || [];
+        brands += res.length; added += res.reduce((n, x) => n + (x.added || 0), 0);
+        empty += res.filter(x => x.status !== "done").length;
+        remaining = d.remaining;
+        console.log("[pull brands]", res.map(x => `${x.brand}: ${x.status}, +${x.added}`).join(" · "));
+        if (!res.length || remaining === 0) break;
+      }
+      say(`Last run: ${brands} brands, ${added} products added, ${empty} with nothing to add${remaining != null ? `, ${remaining} left` : ""}. Photos come with the nightly run.`);
+      toast(`Pulled ${brands} brands: ${added} products added`);
+    } catch (e) {
+      say(`Stopped: ${e.message}. ${brands} brands done, ${added} products added.`);
+      toast("Brand pull failed: " + e.message, true);
+    } finally {
+      pullRun.running = false;
+      const b = btn(); if (b) { b.disabled = false; b.textContent = "Pull brand lineups"; }
+    }
+  }
+
+  async function findPhoto(id, btn) {
+    btn.disabled = true; btn.textContent = "Searching…";
+    try {
+      const r = await authedFetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: id }) });
+      const d = await r.json().catch(() => ({}));
+      if (d.found) { toast("Photo found on " + (d.source || "the web") + " ✓"); await loadReview(); renderReview(); }
+      else { toast(d.error || "No photo found — upload one", true); btn.disabled = false; btn.textContent = "Find photo"; }
+    } catch { btn.disabled = false; btn.textContent = "Find photo"; }
+  }
+  function renderReview() {
+    const list = document.getElementById("list");
+    list.innerHTML = `<div style="display:flex;gap:10px;align-items:center;margin:0 0 12px"><button class="btn" id="checkNames">Check names now</button>
+      <span class="meta">Runs nightly at midnight too: compares new products with the brand's own site. Suggestions show here; nothing is renamed without you.</span></div>
+      <div style="display:flex;gap:10px;align-items:center;margin:0 0 12px"><button class="btn" id="pullBrands">Pull brand lineups</button>
+      <span class="meta" id="pullBrandsMeta">Adds each brand's full lineup from its own site, most-owned brands first, about 5 brands every 3 minutes. Keep this tab open; it stops when you press Stop or the queue is empty. Also runs nightly at 11pm.</span></div>` + flagCards() + (review.length ? `
+      <div class="bulkbar" id="bulkbar">
+        <label><input type="checkbox" id="selAll" /> Select all</label>
+        <span class="count"></span>
+        <button class="btn primary" id="bulkApprove" disabled>Approve selected</button>
+        <button class="btn danger" id="bulkDelete" disabled>Delete selected</button>
+      </div>` : (flags.length ? '<div class="loading">No new products to approve</div>' : '<div class="loading">Nothing to review 🎉</div>')) + review.map(r => `
+      <div class="rcard${selected.has(r.product_id) ? " selected" : ""}" data-id="${esc(r.product_id)}">
+        <label class="pick" title="Select"><input type="checkbox" data-pick ${selected.has(r.product_id) ? "checked" : ""} aria-label="Select ${esc(r.brand)} ${esc(r.name)}" /></label>
+        ${r.image_url ? `<img class="thumb" src="${esc(r.image_url)}" alt="" />` : `<div class="thumb">no img</div>`}
+        <div class="fields">
+          <input data-k="brand" value="${esc(r.brand)}" aria-label="Brand" />
+          <input data-k="name" value="${esc(r.name)}" aria-label="Product name" />
+          <select data-k="category" aria-label="Category">${CATS.map(c => `<option ${c === r.category ? "selected" : ""}>${c}</option>`).join("")}</select>
+          <div class="meta">@${esc(r.submitted_by)} · ${new Date(r.submitted_at).toLocaleDateString()} · in ${r.in_cabinets} cabinet${r.in_cabinets == 1 ? "" : "s"}
+            ${r.image_source === "auto" ? ' · <span class="pill">auto photo, check it</span>' : ""}${!r.brand_verified ? ' · <span class="pill">new brand</span>' : ""}${r.is_verified ? ' · <span class="pill">approved earlier, name check</span>' : ""}</div>
+          ${r.scan ? `<div class="scanrec"><b>From the scan</b> (${esc(r.scan.mode)}, ${new Date(r.scan.scanned_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}):
+            ${r.scan.item.visible_text ? `read “${esc(r.scan.item.visible_text)}”` : "no readable text"}${r.scan.item.packaging ? ` on ${esc(r.scan.item.packaging)}` : ""}.
+            ${r.scan.item.read_as ? `First guess <s>${esc(r.scan.item.read_as.brand)} ${esc(r.scan.item.read_as.product)}</s> → checked online: ${esc(r.scan.item.brand)} ${esc(r.scan.item.product)}.` : `Guessed ${esc(r.scan.item.brand)} ${esc(r.scan.item.product || r.scan.item.type)} (${esc(r.scan.item.confidence || "?")} confidence${r.scan.item.verified ? ", checked online" : ""}).`}
+            ${r.scan.item.shade ? ` Shade: ${esc(r.scan.item.shade)}.` : ""}</div>` : ""}
+          ${r.name_check && r.name_check.status === "suggested" ? `<div class="namefix">Brand site calls it <b>${esc(r.name_check.brand)} · ${esc(r.name_check.name)}</b>
+            ${r.name_check.note ? `<span>(${esc(r.name_check.note)})</span>` : ""}${r.name_check.url ? ` <a href="${esc(r.name_check.url)}" target="_blank" rel="noopener">source</a>` : ""}
+            <button class="btn" data-act="usename">Use this</button></div>` : ""}
+          ${r.dup_product_id ? `<div class="dup">Possible duplicate of <b>${esc(r.dup_brand)} ${esc(r.dup_name)}</b> (${Math.round(r.dup_score * 100)}% match)
+            <button class="btn" data-act="merge" data-keep="${esc(r.dup_product_id)}">Merge into it</button></div>` : ""}
+        </div>
+        <div class="actions">
+          <button class="btn primary" data-act="approve">Approve</button>
+          <button class="btn" data-act="find">Find photo</button>
+          <button class="btn" data-act="upload">Upload photo</button>
+          <button class="btn danger" data-act="delete">Delete</button>
+        </div>
+      </div>`).join("");
+    const cn = document.getElementById("checkNames");
+    if (cn) cn.onclick = async () => {
+      cn.disabled = true; cn.textContent = "Checking… (a few minutes)";
+      try {
+        const r = await authedFetch("/api/verify-names", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "failed");
+        toast(`Checked ${d.checked}: ${d.suggested} name fix${d.suggested === 1 ? "" : "es"} suggested`);
+        await loadReview(); renderReview();
+      } catch (e) { toast("Name check failed: " + e.message, true); cn.disabled = false; cn.textContent = "Check names now"; }
+    };
+    const pb = document.getElementById("pullBrands");
+    if (pb) {
+      if (pullRun.running) { pb.textContent = "Stop"; document.getElementById("pullBrandsMeta").textContent = pullRun.status; }
+      pb.onclick = () => { if (pullRun.running) { pullRun.stop = true; pb.disabled = true; pb.textContent = "Stopping after this batch…"; } else pullBrands(); };
+    }
+    for (const id of [...selected]) if (!review.some(r => r.product_id === id)) selected.delete(id);
+    const bar = document.getElementById("bulkbar");
+    if (bar) {
+      bar.querySelector("#selAll").onchange = (e) => {
+        list.querySelectorAll(".rcard:not(.fcard)").forEach(card => {
+          card.querySelector("[data-pick]").checked = e.target.checked; card.classList.toggle("selected", e.target.checked);
+          e.target.checked ? selected.add(card.dataset.id) : selected.delete(card.dataset.id);
+        });
+        updateBulkBar();
+      };
+      bar.querySelector("#bulkApprove").onclick = (e) => bulk("approve", e.currentTarget);
+      bar.querySelector("#bulkDelete").onclick = (e) => {
+        const b = e.currentTarget;
+        if (b.dataset.armed) return bulk("delete", b);
+        b.dataset.armed = "1"; b.textContent = `Tap again to delete ${selected.size}`;
+        setTimeout(() => { if (b.dataset.armed) { b.dataset.armed = ""; updateBulkBar(); b.textContent = "Delete selected"; } }, 3000);
+      };
+      updateBulkBar();
+    }
+    wireFlagCards(list);
+    let lastPicked = null;   // shift-click selects a range
+    list.querySelectorAll(".rcard:not(.fcard)").forEach(card => {
+      const id = card.dataset.id;
+      card.querySelector("[data-pick]").onclick = (e) => {
+        const cards = [...list.querySelectorAll(".rcard:not(.fcard)")], on = e.target.checked;
+        const range = e.shiftKey && lastPicked ? cards.slice(Math.min(cards.indexOf(lastPicked), cards.indexOf(card)), Math.max(cards.indexOf(lastPicked), cards.indexOf(card)) + 1) : [card];
+        range.forEach(c => { c.querySelector("[data-pick]").checked = on; c.classList.toggle("selected", on); on ? selected.add(c.dataset.id) : selected.delete(c.dataset.id); });
+        lastPicked = card; updateBulkBar();
+      };
+      const val = k => card.querySelector(`[data-k="${k}"]`).value;
+      card.querySelectorAll("button[data-act]").forEach(btn => btn.onclick = async () => {
+        const a = btn.dataset.act;
+        if (a === "approve") { btn.disabled = true; if (!await act("admin_approve_product", { p_product_id: id, p_brand: val("brand"), p_name: val("name"), p_category: val("category") }, "Approved ✓")) dropCard(id); else btn.disabled = false; }
+        if (a === "merge")   { btn.disabled = true; if (!await act("admin_merge_product", { p_dup: id, p_keep: btn.dataset.keep }, "Merged — cabinets moved over ✓")) dropCard(id); else btn.disabled = false; }
+        if (a === "usename") { const r = review.find(x => x.product_id === id); card.querySelector('[data-k="brand"]').value = r.name_check.brand; card.querySelector('[data-k="name"]').value = r.name_check.name; toast("Filled in — tap Approve to save"); }
+        if (a === "find")    findPhoto(id, btn);
+        if (a === "upload")  openWidget(id, true);
+        if (a === "delete")  {
+          if (btn.dataset.armed) { btn.disabled = true; if (!await act("admin_delete_product", { p_product_id: id }, "Deleted")) dropCard(id); else btn.disabled = false; }
+          else { btn.dataset.armed = "1"; btn.textContent = "Tap again to delete"; setTimeout(() => { btn.textContent = "Delete"; delete btn.dataset.armed; }, 3000); }
+        }
+      });
+    });
+  }
+
+  const batch = { running: false, total: 0, done: 0, found: 0, missed: 0 };
+  async function findAllMissing(cabinetOnly = false) {
+    const queue = products.filter(p => isMissing(p) && (!cabinetOnly || p.in_cabinets > 0)).sort(byCabinets).map(p => p.id);   // products in people's cabinets first
+    Object.assign(batch, { running: true, total: queue.length, done: 0, found: 0, missed: 0 });
+    render();
+    const worker = async () => {
+      while (queue.length) {
+        const id = queue.shift();
+        try {
+          const r = await authedFetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: id }) });
+          const d = await r.json().catch(() => ({}));
+          if (d.found && d.image_url) { batch.found++; const p = products.find(x => x.id === id); if (p) { p.image_url = d.image_url; p.redo = false; } } else batch.missed++;   // clear redo too, or a fixed photo stays under "needs image"
+        } catch { batch.missed++; }
+        batch.done++;
+        if (filter === "missing") render();
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    batch.running = false;
+    await loadReview();
+    if (filter === "missing") render();
+    toast(`Done: ${batch.found} photos found, ${batch.missed} still need one`);
+  }
+  // A photo replaced in the database (finder, audit, shade finder, a fix by hand) can keep the same address,
+  // and the browser would keep showing the old file. The row's last update time makes each version its own URL.
+  function imgSrc(url, updatedAt) {
+    if (!url) return "";
+    const v = updatedAt ? new Date(updatedAt).getTime() : 0;
+    return v ? url + (url.includes("?") ? "&" : "?") + "cv=" + v : url;
+  }
+  const photoSig = (list) => list.map(p => `${p.id}:${p.image_url}:${p.updated_at}:${(p.shades || []).map(sh => sh.image_url + sh.updated_at).join(",")}`).join("|");
+  const byCabinets = (a, b) => (b.in_cabinets || 0) - (a.in_cabinets || 0);
+  function isMissing(p) {
+    return !p.image_url || p.redo || p.image_url === "NEEDS_MANUAL_IMAGE" || p.image_url.includes("sephora.com");
+  }
+
+  // Photos change in the database without this page knowing (nightly finder and audit, shade photos, fixes by
+  // hand): check again whenever the tab comes back into view, and every minute while it's open on a photo list.
+  let refreshing = false, widgetOpen = false;
+  async function refreshPhotos() {
+    if (refreshing || widgetOpen || batch.running || document.hidden || !(filter === "all" || filter === "missing")) return;
+    refreshing = true;
+    try {
+      const r = await authedFetch(API);
+      const data = await r.json().catch(() => ({}));
+      if (r.ok && Array.isArray(data.products) && photoSig(data.products) !== photoSig(products)) {
+        const y = window.scrollY; products = data.products; render(); window.scrollTo(0, y);
+      }
+    } catch {} finally { refreshing = false; }
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshPhotos(); });
+  setInterval(refreshPhotos, 60000);
+
+  async function load() {
+    document.getElementById("list").innerHTML = '<div class="loading">Loading products…</div>';
+    try {
+      const r = await authedFetch(API);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "Load failed");
+      products = data.products || [];
+      render();
+    } catch (err) {
+      if (err.message !== "Unauthorized" && err.message !== "Not signed in") {
+        document.getElementById("list").innerHTML = '<div class="loading">Couldn\'t load products: ' + esc(err.message) + '</div>';
+      }
+    }
+  }
+
+  // ── Prompts: write, edit and schedule (admins only; RLS enforces it) ──
+  // Times are entered in Chicago time. Scheduled + start time passed = live in the app,
+  // and the scheduler sends one "New prompt" notification within ~10 minutes.
+  let promptRows = [];
+  const toLocalInput = (iso) => { if (!iso) return ""; const d = new Date(iso); const pad = n => String(n).padStart(2, "0");
+    const c = new Date(d.toLocaleString("en-US", { timeZone: "America/Chicago" })); return `${c.getFullYear()}-${pad(c.getMonth()+1)}-${pad(c.getDate())}T${pad(c.getHours())}:${pad(c.getMinutes())}`; };
+  const fromLocalInput = (v) => { if (!v) return null; const guess = new Date(v + "Z");   // treat as Chicago time
+    const offsetMin = (new Date(guess.toLocaleString("en-US", { timeZone: "UTC" })) - new Date(guess.toLocaleString("en-US", { timeZone: "America/Chicago" }))) / 60000;
+    return new Date(guess.getTime() + offsetMin * 60000).toISOString(); };
+  async function loadPrompts() {
+    const { data, error } = await sb.from("prompts").select("*").order("starts_at", { ascending: true, nullsFirst: false });
+    if (error) { toast(error.message, true); return; }
+    promptRows = data || [];
+  }
+  function promptState(p) {
+    if (p.is_evergreen) return '<span class="status has">Evergreen · shows when no prompt is live · never notifies</span>';
+    if (p.status !== "scheduled") return '<span class="status">Draft</span>';
+    if (new Date(p.starts_at) <= new Date()) return `<span class="status has">Live${p.notified_at ? " · notified" : ""}</span>`;
+    return '<span class="status has">Scheduled</span>';
+  }
+  async function renderPrompts() {
+    await loadPrompts();
+    const list = document.getElementById("list");
+    document.getElementById("stat").textContent = `${promptRows.filter(p => p.status === "scheduled").length} scheduled · ${promptRows.filter(p => p.status === "draft").length} drafts`;
+    list.innerHTML = `<div class="rcard" style="display:block"><button class="btn primary" data-pa="new">+ New prompt</button>
+        <span class="meta" style="margin-left:10px">Times are Chicago time. Tip: 11am, every 2–3 days.</span></div>` +
+      promptRows.map(p => `<div class="rcard" data-id="${p.id}" style="display:block">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">${promptState(p)}</div>
+        <input data-f="question" value="${esc(p.question)}" maxlength="120" placeholder="Question" style="margin-bottom:6px">
+        <input data-f="subtitle" value="${esc(p.subtitle || "")}" maxlength="140" placeholder="Subtitle (optional)" style="margin-bottom:6px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <input data-f="starts_at" type="datetime-local" value="${toLocalInput(p.starts_at)}" style="width:auto">
+          <button class="btn" data-pa="save">Save</button>
+          ${p.is_evergreen ? "" : p.status === "scheduled" ? '<button class="btn" data-pa="unschedule">Back to draft</button>' : '<button class="btn primary" data-pa="schedule">Schedule</button>'}
+          ${p.is_evergreen ? "" : '<button class="btn" data-pa="delete" style="color:var(--wine)">Delete</button>'}
+        </div></div>`).join("");
+    list.querySelectorAll("[data-pa]").forEach(btn => btn.onclick = async () => {
+      const a = btn.dataset.pa;
+      if (a === "new") {
+        const { error } = await sb.from("prompts").insert({ question: "New prompt", status: "draft" });
+        if (error) return toast(error.message, true);
+        return renderPrompts();
+      }
+      const card = btn.closest("[data-id]"); const id = card.dataset.id;
+      const val = (f) => card.querySelector(`[data-f="${f}"]`).value.trim();
+      const fields = { question: val("question"), subtitle: val("subtitle") || null };
+      if (!promptRows.find(r => r.id === id)?.is_evergreen) fields.starts_at = fromLocalInput(val("starts_at"));
+      let patch = null;
+      if (a === "save") patch = fields;
+      if (a === "schedule") { if (!fields.starts_at) return toast("Pick a start time first", true); patch = { ...fields, status: "scheduled" }; }
+      if (a === "unschedule") patch = { status: "draft", notified_at: null };
+      if (a === "delete") {
+        if (!btn.dataset.armed) { btn.dataset.armed = "1"; btn.textContent = "Tap again to delete"; return; }
+        const { error } = await sb.from("prompts").delete().eq("id", id);
+        if (error) return toast(error.message, true);
+        toast("Deleted"); return renderPrompts();
+      }
+      const { error } = await sb.from("prompts").update(patch).eq("id", id);
+      if (error) return toast(error.message, true);
+      toast(a === "schedule" ? "Scheduled ✓" : a === "unschedule" ? "Back to draft" : "Saved ✓");
+      renderPrompts();
+    });
+  }
+
+  // ── Testers: one row per person (admin_testers RPC) ──
+  let showTest = false;
+  const ago = (t) => { if (!t) return "never"; const h = (Date.now() - new Date(t)) / 3600e3; return h < 1 ? "just now" : h < 24 ? `${Math.floor(h)}h ago` : `${Math.floor(h / 24)}d ago`; };
+  async function renderTesters() {
+    const list = document.getElementById("list");
+    list.innerHTML = '<div class="loading">Loading testers…</div>';
+    const { data, error } = await sb.rpc("admin_testers");
+    if (error) { list.innerHTML = ""; return toast(error.message, true); }
+    const rows = (data || []).filter(r => showTest || !r.is_test);
+    const age = (r) => (Date.now() - new Date(r.joined)) / 864e5;
+    const cameBack = (r, d) => r.last_seen && new Date(r.last_seen) - new Date(r.joined) >= d * 864e5;
+    const back = (r, d) => age(r) < d ? '<span class="meta">—</span>' : cameBack(r, d) ? '<span class="status has">yes</span>' : '<span class="status missing">no</span>';
+    const d3 = rows.filter(r => age(r) >= 3), d7 = rows.filter(r => age(r) >= 7);
+    const pct = (a, b) => b.length ? Math.round(100 * a.length / b.length) + "%" : "—";
+    const sum = (k) => rows.reduce((n, r) => n + Number(r[k] || 0), 0);
+    const social = rows.filter(r => r.following + r.likes + r.comments + r.answers > 0);
+    const tile = (label, value, sub = "") => `<div style="flex:1 1 130px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px">
+      <div style="font-size:11px;color:var(--muted)">${label}</div><div style="font-size:24px;font-weight:600;margin-top:2px">${value}</div>${sub ? `<div class="meta" style="font-size:11px;color:var(--muted)">${sub}</div>` : ""}</div>`;
+    document.getElementById("stat").textContent = "";
+    const th = (t, tip = "") => `<th title="${tip}" style="text-align:left;padding:6px 8px;font-size:11px;color:var(--muted);font-weight:500;white-space:nowrap">${t}</th>`;
+    const td = (v) => `<td style="padding:8px;border-top:1px solid var(--line);font-size:13px;white-space:nowrap">${v}</td>`;
+    list.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        ${tile("Testers", rows.length)}
+        ${tile("Products added", sum("products"), `${sum("day0_adds")} on day 0 · ${sum("later_adds")} after`)}
+        ${tile("New to the catalog", sum("new_to_catalog"), "products nobody had before")}
+        ${tile("Back after day 3", pct(d3.filter(r => cameBack(r, 3)), d3), `${d3.length} eligible`)}
+        ${tile("Back after day 7", pct(d7.filter(r => cameBack(r, 7)), d7), `${d7.length} eligible`)}
+        ${tile("Did something social", pct(social, rows), `notifications on: ${pct(rows.filter(r => r.push_on), rows)}`)}
+      </div>
+      <div class="rcard" style="display:block;overflow-x:auto">
+      <label class="meta" style="display:inline-flex;gap:6px;align-items:center;margin-bottom:8px"><input type="checkbox" id="showTest" ${showTest ? "checked" : ""} style="width:auto"> Show test accounts</label>
+      <span class="meta" style="margin-left:12px">Tap a person to see everything they've done.</span>
+      <table style="border-collapse:collapse;width:100%"><thead><tr>${[
+        th("Person"), th("Joined"), th("Last active"), th("Days active wk 1", "Days they opened the app in their first 7"), th("Back d3"), th("Back d7"),
+        th("Day 0 adds"), th("Adds since"), th("New to catalog", "Products they brought that nobody had"), th("Notes"), th("Following"), th("Answers"),
+        th("Likes · comments"), th("Notifs"), th("Opened"), th("Surveys")].join("")}</tr></thead>
+      <tbody>${rows.map(r => `<tr data-uid="${r.id}" data-handle="${esc(r.username || "?")}" style="cursor:pointer">${[
+        `<b>@${esc(r.username || "?")}</b>${r.is_test ? ' <span class="meta">test</span>' : ""}`, ago(r.joined), ago(r.last_seen),
+        age(r) < 1 ? '<span class="meta">day 0</span>' : `${r.active_days_wk1}/7`, back(r, 3), back(r, 7),
+        r.day0_adds, r.later_adds, r.new_to_catalog, r.notes, r.following, r.answers, `${r.likes} · ${r.comments}`,
+        r.push_on ? "on" : "off", `${r.pushes_opened}/${r.pushes_sent}`, (r.surveys_done || []).join(", ") || "—"].map(td).join("")}</tr>`).join("")}</tbody></table></div>
+      <div id="timeline"></div>`;
+    document.getElementById("showTest").onchange = (e) => { showTest = e.target.checked; renderTesters(); };
+    list.querySelectorAll("tr[data-uid]").forEach(tr => tr.onclick = () => showTimeline(tr.dataset.uid, tr.dataset.handle));
+  }
+  async function showTimeline(uid, handle) {
+    const box = document.getElementById("timeline");
+    box.innerHTML = '<div class="loading">Loading…</div>';
+    const { data, error } = await sb.rpc("admin_tester_activity", { p_user: uid });
+    if (error) { box.innerHTML = ""; return toast(error.message, true); }
+    const icon = { added: "＋", answered: "✎", commented: "💬", followed: "→" };
+    const when = (t) => new Date(t).toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    box.innerHTML = `<div class="rcard" style="display:block">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-size:15px">@${esc(handle)}</b><span class="meta">${(data || []).length} things, newest first</span>
+        <button class="btn" id="closeTl" style="margin-left:auto">Close</button></div>
+      ${(data || []).map(a => `<div style="display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:13px">
+        <span style="width:18px;text-align:center;color:var(--accent)">${icon[a.kind] || "•"}</span>
+        <div style="flex:1;min-width:0"><div><span class="meta">${esc(a.kind)}</span> <b style="font-weight:500">${esc(a.title)}</b>${a.new_product ? ' <span class="pill">new to catalog</span>' : ""}</div>
+        ${a.detail ? `<div style="color:var(--muted);margin-top:2px">"${esc(a.detail)}"</div>` : ""}</div>
+        <span class="meta" style="white-space:nowrap">${when(a.at)}</span></div>`).join("") || '<div class="meta">Nothing yet.</div>'}
+    </div>`;
+    document.getElementById("closeTl").onclick = () => { box.innerHTML = ""; };
+    box.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // ── Surveys: edit questions, go live, read answers ──
+  const QTYPES = { choice: "Pick one", multi: "Pick any", text: "Written", scale: "1 to 5" };
+  async function renderSurveys() {
+    const list = document.getElementById("list");
+    list.innerHTML = '<div class="loading">Loading surveys…</div>';
+    const [{ data: surveys, error }, { data: responses }] = await Promise.all([
+      sb.from("surveys").select("*").order("show_after_days"),
+      sb.from("survey_responses").select("*"),
+    ]);
+    if (error) { list.innerHTML = ""; return toast(error.message, true); }
+    const uids = [...new Set((responses || []).map(r => r.user_id))];
+    const { data: people } = uids.length ? await sb.from("profiles_public").select("id, username").in("id", uids) : { data: [] };
+    const handle = Object.fromEntries((people || []).map(p => [p.id, "@" + p.username]));
+    document.getElementById("stat").textContent = `${(surveys || []).filter(s => s.status === "live").length} live · ${(responses || []).filter(r => r.completed_at).length} completed responses`;
+    const qRow = (q, k) => `<div class="qrow" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px;padding:8px;border:1px solid var(--line);border-radius:8px">
+        <select data-q="type" style="width:auto">${Object.entries(QTYPES).map(([v, l]) => `<option value="${v}" ${q.type === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+        <input data-q="q" value="${esc(q.q)}" placeholder="Question" style="flex:1;min-width:220px">
+        <input data-q="options" value="${esc((q.options || []).join(" | "))}" placeholder="Options, split with |" style="flex:1;min-width:200px">
+        <label class="meta" style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-q="optional" ${q.optional ? "checked" : ""} style="width:auto"> optional</label>
+        <input type="hidden" data-q="id" value="${esc(q.id || "q" + k)}">
+        <button class="btn" data-sa="delq" style="color:var(--wine)">✕</button></div>`;
+    const summary = (s) => {
+      const rs = (responses || []).filter(r => r.survey_id === s.id && r.completed_at);
+      if (!rs.length) return '<div class="meta">No completed responses yet.</div>';
+      return (s.questions || []).map(q => {
+        const vals = rs.map(r => ({ who: handle[r.user_id] || "someone", v: r.answers?.[q.id] })).filter(x => x.v != null && x.v !== "" && !(Array.isArray(x.v) && !x.v.length));
+        let body;
+        if (q.type === "text") body = vals.map(x => `<div style="margin:4px 0"><b>${esc(x.who)}</b> ${esc(x.v)}</div>`).join("") || '<span class="meta">—</span>';
+        else { const c = {}; vals.forEach(x => [].concat(x.v).forEach(o => c[o] = (c[o] || 0) + 1));
+          body = Object.entries(c).sort((a, b) => b[1] - a[1]).map(([o, n]) => `<div style="margin:3px 0">${esc(o)} · <b>${n}</b> (${Math.round(100 * n / rs.length)}%)</div>`).join("") || '<span class="meta">—</span>'; }
+        return `<div style="margin:10px 0"><div style="font-weight:500;margin-bottom:2px">${esc(q.q)}</div><div style="font-size:13px">${body}</div></div>`;
+      }).join("");
+    };
+    list.innerHTML = (surveys || []).map(s => {
+      const started = (responses || []).filter(r => r.survey_id === s.id).length, done = (responses || []).filter(r => r.survey_id === s.id && r.completed_at).length;
+      return `<div class="rcard" data-sid="${s.id}" style="display:block">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+          <span class="status ${s.status === "live" ? "has" : ""}">${s.status === "live" ? "Live" : s.status === "closed" ? "Closed" : "Draft"}</span>
+          <span class="meta">${esc(s.key)} · ${done} done · ${started - done} started, not finished · preview: <a href="/?survey=${esc(s.key)}" target="_blank">/?survey=${esc(s.key)}</a> (in Safari, signed in)</span></div>
+        <input data-f="title" value="${esc(s.title)}" placeholder="Title" style="margin-bottom:6px">
+        <input data-f="intro" value="${esc(s.intro || "")}" placeholder="One line under the title (optional)" style="margin-bottom:6px">
+        <div class="meta" style="margin-bottom:8px">Shows in Feed <input data-f="days" type="number" min="0" value="${s.show_after_days}" style="width:60px;display:inline-block"> days after someone joins (once it's live)</div>
+        <div data-qs>${(s.questions || []).map(qRow).join("")}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <button class="btn" data-sa="addq">+ Question</button>
+          <button class="btn" data-sa="save">Save</button>
+          ${s.status === "live" ? '<button class="btn" data-sa="close">Stop showing</button>' : '<button class="btn primary" data-sa="live">Go live</button>'}
+        </div>
+        <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:500">Answers (${done})</summary>${summary(s)}</details>
+      </div>`; }).join("") || '<div class="meta">No surveys yet.</div>';
+    list.querySelectorAll("[data-sa]").forEach(btn => btn.onclick = async () => {
+      const a = btn.dataset.sa, card = btn.closest("[data-sid]"), id = card.dataset.sid;
+      if (a === "delq") { btn.closest(".qrow").remove(); return; }
+      if (a === "addq") { card.querySelector("[data-qs]").insertAdjacentHTML("beforeend", qRow({ type: "text", q: "", id: "q" + Date.now().toString(36) }, 0)); return; }
+      const questions = [...card.querySelectorAll(".qrow")].map(r => {
+        const g = (f) => r.querySelector(`[data-q="${f}"]`);
+        const type = g("type").value, q = { id: g("id").value, type, q: g("q").value.trim() };
+        if (type === "choice" || type === "multi") q.options = g("options").value.split("|").map(x => x.trim()).filter(Boolean);
+        if (g("optional").checked) q.optional = true;
+        return q;
+      }).filter(q => q.q);
+      if (questions.some(q => (q.type === "choice" || q.type === "multi") && q.options.length < 2)) return toast("Pick-one and pick-any questions need 2+ options", true);
+      const v = (f) => card.querySelector(`[data-f="${f}"]`).value.trim();
+      const patch = { title: v("title") || "Check-in", intro: v("intro") || null, show_after_days: Math.max(0, parseInt(v("days")) || 0), questions };
+      if (a === "live") patch.status = "live";
+      if (a === "close") patch.status = "closed";
+      const { error } = await sb.from("surveys").update(patch).eq("id", id);
+      if (error) return toast(error.message, true);
+      toast(a === "live" ? "Live ✓" : a === "close" ? "Stopped" : "Saved ✓");
+      renderSurveys();
+    });
+  }
+
+  function render() {
+    if (filter === "review") return renderReview();
+    if (filter === "prompts") return renderPrompts();
+    if (filter === "testers") return renderTesters();
+    if (filter === "surveys") return renderSurveys();
+    const list = document.getElementById("list");
+    const shown = products.filter(p => filter === "all" || isMissing(p));
+    if (filter === "missing") shown.sort(byCabinets);   // missing photos people can see in their cabinets come first
+    const missingCount = products.filter(isMissing).length;
+    const inCabinetsCount = products.filter(p => isMissing(p) && p.in_cabinets > 0).length;
+    document.getElementById("stat").innerHTML =
+      `<b>${products.length}</b> products · <b>${missingCount}</b> still need a good image` +
+      (inCabinetsCount ? ` · <b>${inCabinetsCount}</b> of them are in someone's cabinet` : "");
+
+    if (shown.length === 0) {
+      list.innerHTML = '<div class="loading">Nothing here 🎉</div>';
+      return;
+    }
+
+    // Batch photo finder: runs "Find photo" for every product still missing one (2 at a time)
+    const finder = filter === "missing" ? `<div class="rcard" style="display:block">
+        <button class="btn" id="auditPhotos">Audit all photos</button>
+        <button class="btn" id="findShades">Find shade photos</button>
+        ${inCabinetsCount ? `<button class="btn primary" id="findCabinet" ${batch.running ? "disabled" : ""}>Find photos for ${inCabinetsCount} in cabinets</button>` : ""}
+        <button class="btn${inCabinetsCount ? "" : " primary"}" id="findAll" ${batch.running ? "disabled" : ""}>${batch.running ? `Finding… ${batch.done}/${batch.total}` : `Find photos for all ${missingCount}`}</button>
+        <span class="meta" style="margin-left:10px">${batch.running ? `${batch.found} found · ${batch.missed} not found · keep this tab open` : batch.total ? `Last run: ${batch.found} found, ${batch.missed} not found. Found photos are marked "auto photo, check it" in Needs review.` : "Looks each product up by name and saves a full-size photo. About 30 seconds each; keep this tab open."}</span>
+      </div>` : "";
+    list.innerHTML = finder + shown.map(p => {
+      const missing = isMissing(p);
+      const thumb = (p.image_url && !missing)
+        ? `<img class="thumb" src="${esc(imgSrc(p.image_url, p.updated_at))}" alt="" />`
+        : `<div class="thumb">no img</div>`;
+      const shades = (p.shades || []).map(sh => `<span class="shade"><img src="${esc(imgSrc(sh.image_url, sh.updated_at))}" alt="" />${esc(sh.name)}</span>`).join("");
+      return `
+        <div class="row" data-id="${esc(p.id)}">
+          ${thumb}
+          <div class="info">
+            <div class="brand">${esc(p.brand)}</div>
+            <div class="line">${esc(p.line || p.name)}</div>
+            <div class="cat">${esc(p.category)}${p.in_cabinets ? ` · <span style="color:#C0392B;font-weight:600">in ${p.in_cabinets} cabinet${p.in_cabinets === 1 ? "" : "s"}</span>` : ""}</div>
+            ${shades ? `<div class="shades">${shades}</div>` : ""}
+          </div>
+          <span class="status ${missing ? "missing" : "has"}">${!missing ? "has image" : (p.redo && p.image_url ? "photo needs redo" : "needs image")}</span>
+          <button class="upload" data-id="${esc(p.id)}">Upload</button>
+        </div>`;
+    }).join("");
+
+    const fa = document.getElementById("findAll");
+    if (fa) fa.onclick = () => findAllMissing();
+    const fc = document.getElementById("findCabinet");
+    if (fc) fc.onclick = () => findAllMissing(true);
+    const ap = document.getElementById("auditPhotos");
+    if (ap) ap.onclick = async () => {   // AI looks at every stored photo; wrong ones come down (label card) and go back in the queue
+      ap.disabled = true; const removed = []; let total = 0, ok = 0, flagged = 0, rounds = 0;
+      try {
+        while (rounds++ < 40) {
+          ap.textContent = `Auditing… ${total} checked · ${removed.length} wrong taken down · keep this tab open`;
+          const r = await authedFetch("/api/audit-photos", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(d.error || "failed");
+          total += d.checked; ok += d.ok; flagged += d.flagged; removed.push(...(d.taken_down || []));
+          if (!d.checked || d.checked === d.errors || d.remaining === 0) break;
+        }
+        toast(`Audit: ${total} checked · ${ok} right · ${removed.length} wrong taken down · ${flagged} flagged to redo`);
+        if (removed.length) console.log("[audit] taken down:\n" + removed.join("\n"));
+        await load();
+      } catch (e) { toast("Audit stopped: " + e.message, true); }
+      ap.disabled = false; ap.textContent = "Audit all photos";
+    };
+    const fs = document.getElementById("findShades");
+    if (fs) fs.onclick = async () => {   // shades people have in cabinets with no photo yet (12 per tap; also nightly)
+      fs.disabled = true; fs.textContent = "Finding shade photos… (a few minutes)";
+      try {
+        const r = await authedFetch("/api/find-shade", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ all: true }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "failed");
+        toast(`Shades: ${d.found} found · ${d.not_found} not found of ${d.checked}`);
+      } catch (e) { toast("Shade photos failed: " + e.message, true); }
+      fs.disabled = false; fs.textContent = "Find shade photos";
+    };
+    document.querySelectorAll("button.upload").forEach(btn => {
+      btn.onclick = () => openWidget(btn.dataset.id);
+    });
+  }
+
+  function openWidget(productId, fromReview = false) {
+    const widget = cloudinary.createUploadWidget({
+      cloudName: CLOUD_NAME,
+      uploadPreset: UPLOAD_PRESET,
+      folder: "cabinet-products",
+      sources: ["local", "url", "camera"],
+      multiple: false,
+      cropping: false,
+      maxImageWidth: 800,
+    }, async (error, result) => {
+      if (result?.event === "close") widgetOpen = false;
+      if (error || !result || result.event !== "success") return;
+      const imageUrl = result.info.secure_url;
+      toast("Cleaning up the background…");
+      try {
+        const r = await authedFetch(API, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ productId, imageUrl }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(data.error || "Save failed");
+        const p = products.find(x => x.id === productId);
+        if (p) { p.image_url = data.image_url || imageUrl; p.updated_at = new Date().toISOString(); p.redo = false; }
+        if (fromReview) await loadReview();
+        render();
+        toast(data.treatment === "bg_removed" ? "Image saved ✓ background removed"
+          : data.treatment === "kept_bg" ? "Image saved, but the background couldn't be removed — kept as is" 
+          : data.treatment === "unprocessed" ? "Image saved as uploaded (cleanup failed)" : "Image saved ✓");
+      } catch (err) {
+        if (err.message !== "Unauthorized" && err.message !== "Not signed in") toast("Not saved: " + err.message, true);
+      }
+    });
+    widgetOpen = true;
+    widget.open();
+  }
+
+  document.querySelectorAll("button.filter").forEach(btn => {
+    btn.onclick = () => {
+      filter = btn.dataset.filter;
+      document.querySelectorAll("button.filter").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      if (catalogStale && (filter === "all" || filter === "missing")) { catalogStale = false; load(); } else render();
+    };
+  });
+
+  // Boot: reuse a saved session if there is one
+  sb.auth.getSession().then(({ data: { session } }) => session ? showApp(session) : showSignIn());
+</script>
+</body>
+</html>
