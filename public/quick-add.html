@@ -475,8 +475,8 @@
   }
 
   const batch = { running: false, total: 0, done: 0, found: 0, missed: 0 };
-  async function findAllMissing() {
-    const queue = products.filter(isMissing).sort(byCabinets).map(p => p.id);   // products in people's cabinets first
+  async function findAllMissing(cabinetOnly = false) {
+    const queue = products.filter(p => isMissing(p) && (!cabinetOnly || p.in_cabinets > 0)).sort(byCabinets).map(p => p.id);   // products in people's cabinets first
     Object.assign(batch, { running: true, total: queue.length, done: 0, found: 0, missed: 0 });
     render();
     const worker = async () => {
@@ -767,7 +767,8 @@
     const finder = filter === "missing" ? `<div class="rcard" style="display:block">
         <button class="btn" id="auditPhotos">Audit all photos</button>
         <button class="btn" id="findShades">Find shade photos</button>
-        <button class="btn primary" id="findAll" ${batch.running ? "disabled" : ""}>${batch.running ? `Finding… ${batch.done}/${batch.total}` : `Find photos for all ${missingCount}`}</button>
+        ${inCabinetsCount ? `<button class="btn primary" id="findCabinet" ${batch.running ? "disabled" : ""}>Find photos for ${inCabinetsCount} in cabinets</button>` : ""}
+        <button class="btn${inCabinetsCount ? "" : " primary"}" id="findAll" ${batch.running ? "disabled" : ""}>${batch.running ? `Finding… ${batch.done}/${batch.total}` : `Find photos for all ${missingCount}`}</button>
         <span class="meta" style="margin-left:10px">${batch.running ? `${batch.found} found · ${batch.missed} not found · keep this tab open` : batch.total ? `Last run: ${batch.found} found, ${batch.missed} not found. Found photos are marked "auto photo, check it" in Needs review.` : "Looks each product up by name and saves a full-size photo. About 30 seconds each; keep this tab open."}</span>
       </div>` : "";
     list.innerHTML = finder + shown.map(p => {
@@ -792,6 +793,8 @@
 
     const fa = document.getElementById("findAll");
     if (fa) fa.onclick = () => findAllMissing();
+    const fc = document.getElementById("findCabinet");
+    if (fc) fc.onclick = () => findAllMissing(true);
     const ap = document.getElementById("auditPhotos");
     if (ap) ap.onclick = async () => {   // AI looks at every stored photo; wrong ones come down (label card) and go back in the queue
       ap.disabled = true; const removed = []; let total = 0, ok = 0, flagged = 0, rounds = 0;
