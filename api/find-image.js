@@ -490,17 +490,24 @@ export default async function handler(req, res) {
   const ownsIt = product.created_by === caller.id && !product.is_verified;
   if (!caller.isAdmin && !ownsIt) return res.status(403).json({ error: "Not allowed" });
   if (product.image_url && !caller.isAdmin) return res.status(200).json({ image_url: product.image_url, found: true });
+  return res.status(200).json(await findPhoto(product, { isAdmin: caller.isAdmin, force }));
+}
 
+// The whole finder for one product (product row with metadata + product_lines(name, brands(id,name,website_url))).
+// Shared with the nightly job (api/backfill-brands.js), which runs it first for products in people's cabinets.
+export async function findPhoto(product, { isAdmin = true, force = false } = {}) {
+  const productId = product.id;
+  const caller = { isAdmin };
   // Searched recently and nothing passed: don't pay to search again yet (a redo request or admin force still runs)
   const meta = product.metadata || {};
   const lastTry = Date.parse(meta.image_trail?.at || "");
   if (meta.image_status === "no_clean_photo" && !meta.image_redo && !(caller.isAdmin && force) &&
       Number.isFinite(lastTry) && Date.now() - lastTry < RETRY_DAYS * 86400000) {
-    return res.status(200).json({ found: false, cooldown: true, error: "No photo matched the house format — upload one" });
+    return ({ found: false, cooldown: true, error: "No photo matched the house format — upload one" });
   }
 
   // Daily AI budget (AI_DAILY_BUDGET_USD): stop for today without marking the product, so it's retried tomorrow
-  if (await overBudget()) return res.status(200).json({ found: false, error: "Today's AI budget is used up — photo finding picks up again tomorrow" });
+  if (await overBudget()) return ({ found: false, error: "Today's AI budget is used up — photo finding picks up again tomorrow" });
 
   const brandRow = product.product_lines?.brands || {};
   const brand = brandRow.name || "";
@@ -560,12 +567,12 @@ export default async function handler(req, res) {
           // own check: belif Aqua Bomb from Instacart, Dec 16).
           ...(fromBrandSite ? { photo_audit: { at: new Date().toISOString(), image_url: stored.url, verdict: "match", confidence: "high", by: "finder" } } : {}) },
       });
-      return res.status(200).json({ image_url: stored.url, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail, errors } : {}) });
+      return ({ image_url: stored.url, found: true, source: hostOf(best.page), ...(caller.isAdmin ? { trail, errors } : {}) });
     }
     // Something broke (rate limit, timeout, upload): say so, and keep any photo it already has
     if (errors.some(e => !e.startsWith("page "))) {   // a page that times out is just a dead end, not an error
       await patch({ metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "error", image_trail: record() } });
-      return res.status(200).json({ found: false, error: "Couldn't look for a photo right now — try again", ...(caller.isAdmin ? { trail, errors } : {}) });
+      return ({ found: false, error: "Couldn't look for a photo right now — try again", ...(caller.isAdmin ? { trail, errors } : {}) });
     }
     // Everything worked but no photo meets the rules: show none rather than an off-format one (an old auto photo is removed too)
     const wasAuto = product.metadata?.image_source === "auto" && !product.metadata?.image_redo;   // a redo keeps its old photo until a better one is found
@@ -573,12 +580,12 @@ export default async function handler(req, res) {
       ...(wasAuto ? { image_url: null } : {}),
       metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "no_clean_photo", image_trail: record() },
     });
-    return res.status(200).json({ found: false, error: "No photo matched the house format — upload one", ...(caller.isAdmin ? { trail } : {}) });
+    return ({ found: false, error: "No photo matched the house format — upload one", ...(caller.isAdmin ? { trail } : {}) });
   } catch (e) {
     console.error("[find-image]", e?.message);
     errors.push(`crash: ${String(e?.message || e).slice(0, 120)}`);
     await patch({ metadata: { ...(product.metadata || {}), image_needs_review: true, image_status: "error", image_trail: record() } }).catch(() => {});
-    return res.status(200).json({ found: false, error: "Couldn't look for a photo right now — try again" });
+    return ({ found: false, error: "Couldn't look for a photo right now — try again" });
   }
 }
 

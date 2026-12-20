@@ -20,10 +20,12 @@
 //  POST { photos: true }      admin: find photos for backfilled products that have none
 //  POST { productId }         any signed-in user, right after adding a product of a NEW brand (< 2 days old,
 //                             never backfilled): that brand's list only (fast, free)
-//  GET  (Bearer CRON_SECRET)  nightly: next brands, then photos
+//  GET  (Bearer CRON_SECRET)  nightly: photos for products in people's cabinets first, then photos for backfilled
+//                             products, and new brands only while that photo backlog is small (so every night's
+//                             new products get their photos). GET ?photos=1 (second nightly cron): photos only.
 
 import { overBudget } from "./_usage.js";
-import { sb, claude, findProductPage, hostOf, withTimeout, bestFrom, toCloudinary } from "./find-image.js";
+import { sb, claude, findProductPage, hostOf, withTimeout, bestFrom, toCloudinary, findPhoto } from "./find-image.js";
 
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -327,13 +329,36 @@ async function backfillBrand(brand, { dryRun = false, deadline = Date.now() + 20
   return { ...summary, status, added, errors };
 }
 
+// ─── Photos for products in someone's cabinet come first (Symone, Dec 20) ──
+// Any source (user-submitted, imports, backfill), most-owned first, through the full finder (brand site →
+// Ulta → Amazon → Target → Google Images). Products searched recently with no clean photo keep their cooldown.
+const MISSING = "or=(image_url.is.null,image_url.eq.NEEDS_MANUAL_IMAGE,image_url.like.*sephora.com*,metadata->>image_redo.eq.true)";
+async function cabinetPhotoPass(deadline) {
+  const done = { found: 0, missed: 0, cooldown: 0 };
+  const rows = await sb(`/rest/v1/products?deleted_at=is.null&${MISSING}&user_products.deleted_at=is.null` +
+    `&select=id,image_url,is_verified,created_by,metadata,product_lines(name,brands(id,name,website_url)),user_products!inner(user_id)&limit=1000`)
+    .then(r => r.ok ? r.json() : []).catch(() => []);
+  const queue = rows.map(p => ({ p, owners: new Set((p.user_products || []).map(u => u.user_id)).size }))
+    .sort((a, b) => b.owners - a.owners).map(x => { const { user_products: _u, ...p } = x.p; return p; });
+  done.waiting = queue.length;
+  const worker = async () => {
+    while (queue.length && Date.now() < deadline - 50000) {
+      if (await overBudget()) { done.stopped = "budget"; return; }
+      const out = await findPhoto(queue.shift()).catch(() => ({ found: false }));
+      out.cooldown ? done.cooldown++ : out.found ? done.found++ : done.missed++;
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  return done;
+}
+
 // ─── Photos for backfilled products (same finder rules, inside the daily budget) ──
 async function photoPass(deadline) {
   const done = { found: 0, missed: 0 };
   while (Date.now() < deadline - 40000) {
     if (await overBudget()) { done.stopped = "budget"; break; }
     const batch = await sb(`/rest/v1/products?deleted_at=is.null&image_url=is.null&metadata->>source=eq.brand_backfill&metadata->>image_status=is.null` +
-      `&select=id,name,metadata,product_lines(name,brands(name))&order=created_at.asc&limit=3`).then(r => r.ok ? r.json() : []);
+      `&select=id,name,metadata,product_lines(name,brands(name))&order=created_at.asc&limit=4`).then(r => r.ok ? r.json() : []);
     if (!batch.length) break;
     await Promise.all(batch.map(async p => {
       const brand = p.product_lines?.brands?.name || "", name = p.product_lines?.name || p.name;
@@ -367,6 +392,14 @@ async function getCaller(req) {
   return { id: u.id, isAdmin: profile?.role === "admin" };
 }
 const brandById = (id) => sb(`/rest/v1/brands?id=eq.${id}&deleted_at=is.null&select=id,name,website_url,created_at&limit=1`).then(r => r.ok ? r.json() : []).then(x => x[0] || null);
+// Backfilled products still waiting for their first photo try. New brands wait while this is over one night's worth.
+const PHOTO_BACKLOG_MAX = Number(process.env.BACKFILL_PHOTO_BACKLOG_MAX || 150);
+async function photoBacklog() {
+  const r = await sb(`/rest/v1/products?deleted_at=is.null&image_url=is.null&metadata->>source=eq.brand_backfill&metadata->>image_status=is.null&select=id`,
+    { method: "HEAD", headers: { Prefer: "count=exact", Range: "0-0" } });
+  const n = Number((r.headers.get("content-range") || "").split("/")[1]);
+  return Number.isFinite(n) ? n : Infinity;   // unknown → treat as full, don't add more
+}
 async function nextBrands(n) {
   // never backfilled, most-owned first (brands people actually have)
   const r = await rpc("backfill_next_brands", { p_limit: n });
@@ -388,13 +421,21 @@ export default async function handler(req, res) {
   try {
     if (req.method === "GET") {
       if (!caller.cron) return res.status(403).json({ error: "Not allowed" });
+      const photosOnly = String(req.query?.photos || "") === "1";
+      // 1. products people already have in their cabinets (up to ~2 minutes)
+      const cabinet = await cabinetPhotoPass(Math.min(deadline, started + 170000));
+      // 2. new brands, only while last nights' products have their photos (and with time left for this batch's)
       const results = [];
-      for (const b of await nextBrands(20)) {
-        if (Date.now() > started + 170000) break;
-        results.push(await backfillBrand(b, { deadline: started + 200000, by: "cron" }).catch(e => ({ brand: b.name, status: "error", error: e?.message })));
+      const backlog = photosOnly ? null : await photoBacklog();
+      if (!photosOnly && backlog < PHOTO_BACKLOG_MAX) {
+        for (const b of await nextBrands(20)) {
+          if (Date.now() > started + 150000) break;
+          results.push(await backfillBrand(b, { deadline: started + 170000, by: "cron" }).catch(e => ({ brand: b.name, status: "error", error: e?.message })));
+        }
       }
+      // 3. photos for backfilled products, oldest first (tonight's new ones included)
       const photos = await photoPass(deadline);
-      return res.status(200).json({ brands: results.map(r => ({ brand: r.brand, status: r.status, added: r.added || 0 })), photos });
+      return res.status(200).json({ cabinet, backlog, brands: results.map(r => ({ brand: r.brand, status: r.status, added: r.added || 0 })), photos });
     }
     if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
     const body = req.body || {};
@@ -432,6 +473,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ results: results.map(r => ({ brand: r.brand, status: r.status, platform: r.platform, added: r.added || 0, skipped: r.skipped })), remaining: count ?? null });
     }
     if (body.photos) return res.status(200).json(await photoPass(deadline));
+    if (body.cabinetPhotos) return res.status(200).json(await cabinetPhotoPass(deadline));
     return res.status(400).json({ error: "Nothing to do" });
   } catch (e) {
     console.error("[backfill-brands]", e?.message);

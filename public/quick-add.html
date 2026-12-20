@@ -476,7 +476,7 @@
 
   const batch = { running: false, total: 0, done: 0, found: 0, missed: 0 };
   async function findAllMissing() {
-    const queue = products.filter(isMissing).map(p => p.id);
+    const queue = products.filter(isMissing).sort(byCabinets).map(p => p.id);   // products in people's cabinets first
     Object.assign(batch, { running: true, total: queue.length, done: 0, found: 0, missed: 0 });
     render();
     const worker = async () => {
@@ -505,6 +505,7 @@
     return v ? url + (url.includes("?") ? "&" : "?") + "cv=" + v : url;
   }
   const photoSig = (list) => list.map(p => `${p.id}:${p.image_url}:${p.updated_at}:${(p.shades || []).map(sh => sh.image_url + sh.updated_at).join(",")}`).join("|");
+  const byCabinets = (a, b) => (b.in_cabinets || 0) - (a.in_cabinets || 0);
   function isMissing(p) {
     return !p.image_url || p.redo || p.image_url === "NEEDS_MANUAL_IMAGE" || p.image_url.includes("sephora.com");
   }
@@ -750,9 +751,12 @@
     if (filter === "surveys") return renderSurveys();
     const list = document.getElementById("list");
     const shown = products.filter(p => filter === "all" || isMissing(p));
+    if (filter === "missing") shown.sort(byCabinets);   // missing photos people can see in their cabinets come first
     const missingCount = products.filter(isMissing).length;
+    const inCabinetsCount = products.filter(p => isMissing(p) && p.in_cabinets > 0).length;
     document.getElementById("stat").innerHTML =
-      `<b>${products.length}</b> products · <b>${missingCount}</b> still need a good image`;
+      `<b>${products.length}</b> products · <b>${missingCount}</b> still need a good image` +
+      (inCabinetsCount ? ` · <b>${inCabinetsCount}</b> of them are in someone's cabinet` : "");
 
     if (shown.length === 0) {
       list.innerHTML = '<div class="loading">Nothing here 🎉</div>';
@@ -778,7 +782,7 @@
           <div class="info">
             <div class="brand">${esc(p.brand)}</div>
             <div class="line">${esc(p.line || p.name)}</div>
-            <div class="cat">${esc(p.category)}</div>
+            <div class="cat">${esc(p.category)}${p.in_cabinets ? ` · <span style="color:#C0392B;font-weight:600">in ${p.in_cabinets} cabinet${p.in_cabinets === 1 ? "" : "s"}</span>` : ""}</div>
             ${shades ? `<div class="shades">${shades}</div>` : ""}
           </div>
           <span class="status ${missing ? "missing" : "has"}">${!missing ? "has image" : (p.redo && p.image_url ? "photo needs redo" : "needs image")}</span>

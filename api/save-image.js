@@ -97,6 +97,15 @@ export default async function handler(req, res) {
         if (!rows.length) break;
         data.push(...rows);
       }
+      // How many people have each product in their cabinet: missing photos there are fixed first (Symone, Dec 20)
+      const owners = new Map();
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const r = await sb(`/rest/v1/user_products?select=product_id,user_id&deleted_at=is.null&order=id&offset=${page * PAGE}&limit=${PAGE}`);
+        if (!r.ok) break;
+        const rows = await r.json();
+        for (const u of rows) { if (!owners.has(u.product_id)) owners.set(u.product_id, new Set()); owners.get(u.product_id).add(u.user_id); }
+        if (rows.length < PAGE) break;
+      }
       const products = data.map((p) => ({
         id: p.id,
         name: p.name,
@@ -107,6 +116,7 @@ export default async function handler(req, res) {
         brand: p.product_lines?.brands?.name || "",
         line: p.product_lines?.name || "",
         category: p.product_lines?.category || "other",
+        in_cabinets: owners.get(p.id)?.size || 0,
       }));
       return res.status(200).json({ products });
     } catch (err) {
