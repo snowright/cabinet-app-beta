@@ -6983,9 +6983,16 @@ export default function App() {
       if (standalone && signedIn) { window.history.replaceState(null, "", window.location.pathname); return; }
       try { sessionStorage.setItem("cabinet_pending_link", JSON.stringify({ u, p: params.get("p") })); } catch {}
       try { localStorage.setItem(INVITE_KEY, JSON.stringify({ u: u.toLowerCase().replace(/[^a-z0-9_]/g, ""), p: params.get("p") || null })); } catch {}
-      window.history.replaceState(null, "", window.location.pathname);
+      // Signed out: leave ?u in the address. Instagram's "Open in browser" (and copying the link) passes on
+      // the current address, so cleaning it here dropped the invite and landed people on the waitlist.
+      if (signedIn) window.history.replaceState(null, "", window.location.pathname);
     }
   }, []);
+
+  // …then clean it once they're in, so a refresh doesn't reopen the inviter's cabinet
+  useEffect(() => {
+    if (authedUser?.id && new URLSearchParams(window.location.search).has("u")) window.history.replaceState(null, "", window.location.pathname);
+  }, [authedUser?.id]);
 
   // openProfile(userObj | userId | {username}, { productId }) — used by feed, comments, Discover, share links
   useEffect(() => {
