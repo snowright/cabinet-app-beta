@@ -136,72 +136,87 @@ const CAT_MAP = Object.fromEntries(CATEGORIES.map(c => [c.id, c]));
 const categoryEmoji = (cat) => CAT_MAP[cat]?.emoji     || "✨";
 const categoryColor = (cat) => CAT_MAP[cat]?.cardColor || "#E8E8E8";
 
-// ─── MOVE 1: useProductSearch — shared hook, replaces duplicate search blocks ─
-const BLACK_OWNED_TERMS = ["black owned", "black-owned", "blackowned", "black brand", "black beauty"];
-const INDIE_TERMS       = ["indie", "independent", "indie brand"];
+// ─── useCatalog — one paged product list for search and browse (B39, B40, 2026-12-22) ─
+// Ranking, accents (Cecred = CÉCRED), typos and paging live in the search_products() DB function,
+// so Discover, the + sheet and "Find the right one" always agree. 40 at a time, more on scroll.
+const CATALOG_PAGE = 40;
+const EMPTY_CATALOG = { key: null, items: [], total: 0, offset: 0, fuzzy: false, error: false };
 
-function useProductSearch(query) {
-  const [results, setResults]   = useState([]);
-  const [searching, setSearching] = useState(false);
-  const q = query.toLowerCase().trim();
+function useCatalog({ query = "", category = null }) {
+  const q = query.trim();
+  const key = q || category ? `${category || ""}|${q.toLowerCase()}` : null;
+  const [state, setState] = useState(EMPTY_CATALOG);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const live = useRef(null);      // the list on screen now; late answers for an older one are dropped
+  const fetching = useRef(false);
+
+  const fetchPage = async (offset) => {
+    const { data, error } = await supabase.rpc("search_products", { p_query: q, p_category: category, p_limit: CATALOG_PAGE, p_offset: offset });
+    if (error) console.warn("[catalog]", error.message);
+    return { rows: data || [], error: !!error };
+  };
 
   useEffect(() => {
-    if (q.length < 1) { setResults([]); setSearching(false); return; }
-    setSearching(true);
+    live.current = key; fetching.current = false; setLoadingMore(false);
+    if (!key) { setState(EMPTY_CATALOG); return; }
     const timer = setTimeout(async () => {
-      const isBlackOwned = BLACK_OWNED_TERMS.some(t => q.includes(t));
-      const isIndie      = INDIE_TERMS.some(t => q.includes(t));
-      const baseSelect   = "id, name, category, brand_id, brands ( name ), products ( id, name, price_usd, image_url )";
-
-      const brandQueries = [
-        supabase.from("brands").select("id").ilike("name", `%${q}%`),
-        ...(isBlackOwned ? [supabase.from("brands").select("id").eq("black_owned", true)] : []),
-        ...(isIndie      ? [supabase.from("brands").select("id").eq("is_indie", true)]   : []),
-      ];
-      const brandResults = await Promise.all(brandQueries);
-      const brandIds = [...new Set(brandResults.flatMap(r => (r.data || []).map(b => b.id)))];
-
-      const queries = [
-        supabase.from("product_lines").select(baseSelect)
-          .or(brandIds.length > 0
-            ? `name.ilike.%${q}%,description.ilike.%${q}%,brand_id.in.(${brandIds.join(",")})`
-            : `name.ilike.%${q}%,description.ilike.%${q}%`)
-          .limit(12),
-        supabase.from("product_lines").select(baseSelect)
-          .ilike("search_tags::text", `%${q}%`).limit(12),
-        ...((isBlackOwned || isIndie) && brandIds.length > 0
-          ? [supabase.from("product_lines").select(baseSelect).in("brand_id", brandIds).limit(20)]
-          : []),
-      ];
-
-      const raw = await Promise.all(queries);
-      const seen = new Set();
-      const normalized = [];
-      for (const { data } of raw) {
-        for (const pl of (data || [])) {
-          if (seen.has(pl.id) || !pl.products?.length) continue;
-          seen.add(pl.id);
-          normalized.push({
-            id:       pl.products[0].id,
-            name:     pl.name,
-            brand:    pl.brands?.name || "",
-            category: pl.category,
-            price:    pl.products[0].price_usd ? `$${pl.products[0].price_usd}` : "",
-            image_url: pl.products[0].image_url || null,
-            emoji:    categoryEmoji(pl.category),
-            color:    categoryColor(pl.category),
-          });
-          if (normalized.length >= 20) break;
-        }
-      }
-      setResults(normalized);
-      setSearching(false);
-    }, 300);
+      const { rows, error } = await fetchPage(0);
+      if (live.current !== key) return;
+      setState({ key, items: rows.map(toCardProduct), total: Number(rows[0]?.total || 0), offset: rows.length, fuzzy: !!rows[0]?.fuzzy, error });
+    }, q ? 300 : 0);
     return () => clearTimeout(timer);
-  }, [q]);
+  }, [key]);
 
-  return { results, searching };
+  const current = state.key === key;
+  const hasMore = current && !!key && state.offset < state.total;
+  const loadMore = async () => {
+    if (!hasMore || fetching.current) return;
+    fetching.current = true; setLoadingMore(true);
+    const { rows, error } = await fetchPage(state.offset);
+    if (live.current !== key) return;
+    fetching.current = false; setLoadingMore(false);
+    setState(s => {
+      if (s.key !== key) return s;
+      if (error) return { ...s, error: true };
+      const have = new Set(s.items.map(p => p.id));
+      return { ...s, error: false, items: [...s.items, ...rows.map(toCardProduct).filter(p => !have.has(p.id))],
+        offset: rows.length ? s.offset + rows.length : s.total };   // an empty page means we reached the end
+    });
+  };
+
+  // While typing, the last results stay up until the new ones land
+  return { results: key ? state.items : [], total: current ? state.total : 0, fuzzy: current && state.fuzzy, error: current && state.error,
+    searching: !!key && !current, hasMore, loadingMore, loadMore };
 }
+const useProductSearch = (query) => useCatalog({ query });
+
+// Sits under a product list: loads the next page just before you reach it.
+function LoadMore({ list }) {
+  const ref = useRef(null);
+  const more = useRef(list.loadMore); more.current = list.loadMore;
+  const { hasMore, loadingMore, error, results } = list;
+  useEffect(() => {
+    if (!hasMore || loadingMore || error || !ref.current) return;
+    // Watch the element that actually scrolls (a tab or a sheet), or "just before" wouldn't work inside it
+    let root = ref.current.parentElement;
+    while (root && !/(auto|scroll)/.test(getComputedStyle(root).overflowY)) root = root.parentElement;
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more.current(); }, { root, rootMargin: "600px 0px" });
+    io.observe(ref.current);
+    return () => io.disconnect();
+  }, [hasMore, loadingMore, error, results.length]);
+  if (error) return (
+    <div style={{ textAlign: "center", padding: "14px 0", fontSize: 13, color: "#6F6F6F" }}>
+      Couldn't load {results.length ? "more" : "products"}. {results.length > 0 && <button onClick={() => more.current()} style={{ minHeight: 44, padding: "0 6px", background: "none", border: "none", fontSize: 13, fontWeight: 600, color: "#8B6F47", cursor: "pointer" }}>Try again</button>}
+    </div>
+  );
+  if (!hasMore) return null;
+  return <div ref={ref} role="status" aria-label="Loading more products">{[0, 1].map(i => <div key={i} className="skeleton" style={{ height: 68, borderRadius: 14, marginBottom: 8 }} />)}</div>;
+}
+const countLabel = (list) => list.total > 0 ? `${list.total.toLocaleString()} ${list.total === 1 ? "product" : "products"}` : "";
+const CountLine = ({ list, style = {} }) => {
+  const label = countLabel(list);
+  return label ? <div aria-live="polite" style={{ fontSize: 12, color: "#6F6F6F", marginBottom: 10, ...style }}>{list.fuzzy ? `No exact match. ${label} that look close` : label}</div> : null;
+};
 
 // ─── useKeyboardOpen — true while a text field has focus (mobile keyboard up) ─
 // Used to get the bottom nav + FAB out of the way so results aren't buried.
@@ -590,6 +605,24 @@ function ProductText({ product, shade = product.shade, lines = 2, size = 14, chi
   );
 }
 
+// One plain line on what a product does (F47). Its home is the item sheet, under category and price.
+// HIDDEN until the wording is reviewed: set SHOW_DESCRIPTIONS to true to release it.
+// To preview with the descriptions already in the library, open the app with ?descriptions=1
+const SHOW_DESCRIPTIONS = false;
+const descriptionsOn = SHOW_DESCRIPTIONS || new URLSearchParams(window.location.search).get("descriptions") === "1";
+function ProductDescription({ productId }) {
+  const [text, setText] = useState("");
+  useEffect(() => {
+    setText("");
+    if (!descriptionsOn || !productId) return;
+    let live = true;
+    supabase.from("products").select("product_lines ( description )").eq("id", productId).maybeSingle()
+      .then(({ data }) => { if (live) setText((data?.product_lines?.description || "").trim()); });
+    return () => { live = false; };
+  }, [productId]);
+  return text ? <div style={{ fontSize: 14, color: "#4F4840", lineHeight: 1.45, marginTop: 8 }}>{text}</div> : null;
+}
+
 // lead = before the photo (rank), sub = a line under the text, right = the action
 function ProductRow({ product, onClick, lead = null, sub = null, right = null, lines = 2, selected, bare = false, index = null, photoOverlay = null }) {
   const anim = index !== null;
@@ -727,7 +760,9 @@ function FixMenu({ onPick, onCancel }) {
 
 function SwapProductView({ product, onSwap, onCancel }) {
   const [q, setQ] = useState(product?.name || "");
-  const { results, searching } = useProductSearch(q);
+  const found = useProductSearch(q);
+  const { results, searching } = found;
+  const [shown, setShown] = useState(8);   // short list + "Show more": the Swap button sits right below it
   const [pick, setPick] = useState(null);
   const [busy, setBusy] = useState(false);
   const [addOwn, setAddOwn] = useState(false);
@@ -751,12 +786,12 @@ function SwapProductView({ product, onSwap, onCancel }) {
         </span>
       </div>
       <label htmlFor="swap-q" style={{ display: "block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#737373", marginBottom: 6 }}>Search the library</label>
-      <input id="swap-q" value={q} onChange={e => { setQ(e.target.value); setPick(null); }} placeholder="Brand or product name" autoComplete="off"
+      <input id="swap-q" value={q} onChange={e => { setQ(e.target.value); setPick(null); setShown(8); }} placeholder="Brand or product name" autoComplete="off"
         style={{ width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 12, border: "1.5px solid #1A1A1A", background: "#FFF", fontSize: 16, fontFamily: "'Jost', sans-serif", color: "#1A1A1A" }} />
       <div style={{ marginTop: 6 }}>
         {searching && <div style={{ fontSize: 12, color: "#6F6F6F", padding: "10px 0" }}>Searching…</div>}
-        {!searching && q.trim().length > 0 && list.length === 0 && <div style={{ fontSize: 13, color: "#6F6F6F", padding: "10px 0" }}>No matches in the library.</div>}
-        {list.slice(0, 8).map(r => {
+        {!searching && !found.error && q.trim().length > 0 && list.length === 0 && <div style={{ fontSize: 13, color: "#6F6F6F", padding: "10px 0" }}>No matches in the library.</div>}
+        {list.slice(0, shown).map(r => {
           const on = pick?.id === r.id;
           return (
             <ProductRow key={r.id} product={r} onClick={() => setPick(r)} selected={on} right={
@@ -765,6 +800,13 @@ function SwapProductView({ product, onSwap, onCancel }) {
               </span>} />
           );
         })}
+        {found.error && <div style={{ fontSize: 13, color: "#6F6F6F", padding: "10px 0" }}>Couldn't load products. Try again in a moment.</div>}
+        {(shown < list.length || found.hasMore) && (
+          <button disabled={found.loadingMore} onClick={() => { if (shown + 20 > list.length) found.loadMore(); setShown(shown + 20); }}
+            style={{ width: "100%", minHeight: 44, marginTop: 4, background: "none", border: "1.5px solid #E5E0D8", borderRadius: 12, fontSize: 13, color: "#555", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+            {found.loadingMore ? "Loading…" : `Show more (${found.total.toLocaleString()} in the library)`}
+          </button>
+        )}
       </div>
       <button onClick={() => setAddOwn(true)} style={{ background: "none", border: "none", padding: "10px 0", fontSize: 13, color: "#8B6F47", textDecoration: "underline", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>Not here? Add it yourself</button>
       <div style={{ fontSize: 12, color: "#4F4F4F", lineHeight: 1.45, margin: "8px 0 12px" }}>✓ Swaps in place. Keeps your added date, verdict, note, likes and comments.</div>
@@ -992,6 +1034,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#767676", fontFamily: "'DM Mono', monospace", marginBottom: 3 }}>{product.brand}</div>
             <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: isArchived ? "#888" : "#1A1A1A", lineHeight: 1.2, marginBottom: 4, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{product.name}</div>
             <div style={{ fontSize: 12, color: "#767676" }}>{categoryLabel}{product.price ? ` · ${product.price}` : ""}</div>
+            <ProductDescription productId={product.id} />
             {(shade || (canEditShade && needsShade(product))) && (
               <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                 {canEditShade
@@ -1133,20 +1176,13 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
   const wishedIds = new Set(myWishlist.items.map(i => i.id));
   const [searchQuery, setSearchQuery]           = useState("");
   const [selectedCategory, setSelectedCategory] = useState(null);
-  const [browseProducts, setBrowseProducts]     = useState([]);
   const [scan, setScan]                         = useState(null);   // { mode, file }
   const [manual, setManual]                     = useState(false);
   const [listOpen, setListOpen]                 = useState(false);   // Add a list (type, paste, dictate)
   const pickers = { shelf: useRef(null), product: useRef(null), order: useRef(null) };
-  const { results, searching } = useProductSearch(searchQuery);
-
-  useEffect(() => {
-    if (!selectedCategory) { setBrowseProducts([]); return; }
-    supabase.from("product_lines")
-      .select("id, name, category, brands ( name ), products ( id, name, price_usd, image_url )")
-      .eq("category", selectedCategory).is("deleted_at", null).limit(40)
-      .then(({ data }) => setBrowseProducts((data || []).filter(pl => pl.products?.length).map(pl => toCardProduct({ ...pl.products[0], product_lines: { name: pl.name, category: pl.category, brands: pl.brands } }))));
-  }, [selectedCategory]);
+  const found = useProductSearch(searchQuery);
+  const { results, searching } = found;
+  const browse = useCatalog({ category: selectedCategory });
 
   const [shadeFor, setShadeFor] = useState(null);   // product id whose "another shade" box is open
   const [shadeText, setShadeText] = useState("");
@@ -1231,8 +1267,15 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
       {searchQuery.trim().length > 0 ? (
         <div>
           {searching && results.length === 0 && [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />)}
+          <CountLine list={found} />
+          {found.hasMore && (
+            <button onClick={() => setManual(true)} style={{ display: "block", minHeight: 44, margin: "-14px 0 0", padding: 0, background: "none", border: "none", fontSize: 13, color: "#8B6F47", cursor: "pointer", textAlign: "left" }}>
+              Can't see it? <b style={{ fontWeight: 600 }}>Add it yourself</b>
+            </button>
+          )}
           {results.map(p => <Fragment key={p.id}>{searchRow(p)}{shadeBox(p)}</Fragment>)}
-          {!searching && (
+          <LoadMore list={found} />
+          {!searching && !found.hasMore && (
             <button onClick={() => setManual(true)} style={{ width: "100%", marginTop: 8, padding: 14, background: "none", border: "1.5px dashed #D8D2CA", borderRadius: 12, fontSize: 13, color: "#555", cursor: "pointer" }}>
               {results.length ? "Not here? " : "No match. "}<b style={{ fontWeight: 600 }}>Add "{searchQuery.trim()}" yourself</b>
             </button>
@@ -1241,7 +1284,10 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
       ) : selectedCategory ? (
         <div>
           <button onClick={() => setSelectedCategory(null)} style={{ background: "none", border: "none", color: "#8B6F47", fontSize: 13, marginBottom: 12, padding: 0, cursor: "pointer" }}>← Back</button>
-          {browseProducts.length === 0 ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />) : browseProducts.map(p => <Fragment key={p.id}>{searchRow(p)}{shadeBox(p)}</Fragment>)}
+          <CountLine list={browse} />
+          {browse.searching && [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 76, marginBottom: 6 }} />)}
+          {!browse.searching && browse.results.map(p => <Fragment key={p.id}>{searchRow(p)}{shadeBox(p)}</Fragment>)}
+          <LoadMore list={browse} />
         </div>
       ) : wish ? (
         <>
@@ -3672,6 +3718,7 @@ function WishlistItemSheet({ item, own = false, wisherId = null, listOwnerName =
         <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#767676", fontFamily: "'DM Mono', monospace", marginBottom: 3 }}>{item.brand}</div>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.2, marginBottom: 4 }}>{item.name}</div>
         <div style={{ fontSize: 12, color: "#767676" }}>{CATEGORIES.find(c => c.id === item.category)?.label || item.category}{item.price ? ` · ${item.price}` : ""}</div>
+        <ProductDescription productId={item.id} />
         {item.shade && <div style={{ marginTop: 10 }}><ShadeChip shade={item.shade} /></div>}
         {wisherId && <div style={{ marginTop: 6 }}><SocialBar thread="wishlist" ownerId={wisherId} productId={item.id} productName={item.name} product={product} initial={{ likes: 0, liked_by_me: false, comments: item.comments || 0 }} mine={own} showSave={false} autoOpenComments={openComments} /></div>}
       </div>
@@ -4607,7 +4654,6 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
   const [query, setQuery]                 = useState("");
   const [activeFilter, setActiveFilter]   = useState(initialFilter);   // "people" when opened from "See cabinets like yours"
   const [activeCategory, setActiveCategory] = useState(null);
-  const [categoryResults, setCategoryResults] = useState([]);
   const [addedIds, setAddedIds]           = useState(new Set(myProducts.map(p => p.id)));
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [followedIds, setFollowedIds]     = useState(new Set());
@@ -4658,28 +4704,17 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
     followsChanged();
   };
 
-  const { results: productResults, searching } = useProductSearch(query);
+  const found = useProductSearch(query);
+  const { results: productResults, searching } = found;
+  const browse = useCatalog({ category: activeCategory });
 
   useEffect(() => { setAddedIds(new Set(myProducts.map(p => p.id))); }, [myProducts]);
-
-  useEffect(() => {
-    if (!activeCategory) { setCategoryResults([]); return; }
-    supabase.from("product_lines")
-      .select("id, name, category, brands ( name ), products ( id, name, price_usd, image_url )")
-      .eq("category", activeCategory).limit(20)
-      .then(({ data }) => {
-        setCategoryResults((data || []).filter(pl => pl.products?.length > 0).map(pl => ({
-          id: pl.products[0].id, name: pl.name, brand: pl.brands?.name || "",
-          category: pl.category, image_url: pl.products[0].image_url || null, emoji: categoryEmoji(pl.category), color: categoryColor(pl.category),
-        })));
-      });
-  }, [activeCategory]);
 
   const handleTopicTap = (cat) => { setQuery(""); setActiveCategory(cat.id); };
   const handleUserTap = async (user) => {
     openProfile(user);
   };
-  const clearCategory  = () => { setActiveCategory(null); setCategoryResults([]); };
+  const clearCategory  = () => { setActiveCategory(null); };
   const handleAdd      = (product) => { setAddedIds(prev => new Set([...prev, product.id])); onAddProduct?.(product); };
 
   const q = query.toLowerCase().trim();
@@ -4736,7 +4771,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
             onFocus={e => { e.target.style.borderColor = "#C8B8A2"; setSearchFocused(true); }}
             onBlur={e => { e.target.style.borderColor = "#EDE9E3"; setSearchFocused(false); }} />
           {query.length > 0 && (
-            <button onClick={() => { setQuery(""); setActiveCategory(null); setCategoryResults([]); }} style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", background: "#E5E0D8", border: "none", borderRadius: "50%", width: 22, height: 22, fontSize: 12, color: "#888", display: "flex", alignItems: "center", justifyContent: "center" }}>✕</button>
+            <button onClick={() => { setQuery(""); setActiveCategory(null); }} style={{ position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)", background: "#E5E0D8", border: "none", borderRadius: "50%", width: 22, height: 22, fontSize: 12, color: "#888", display: "flex", alignItems: "center", justifyContent: "center" }}>✕</button>
           )}
         </div>
         {(
@@ -4786,15 +4821,17 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
                   <SectionLabel>{CATEGORIES.find(c => c.id === activeCategory)?.label}</SectionLabel>
                   <button onClick={clearCategory} style={{ background: "none", border: "none", color: "#C8B8A2", fontSize: 12, cursor: "pointer", fontFamily: "'DM Mono', monospace", letterSpacing: "0.05em" }}>CLEAR ✕</button>
                 </div>
-                {categoryResults.length === 0 && [1,2,3,4].map(i => <div key={i} className="skeleton" style={{ height: 68, borderRadius: 14, marginBottom: 8 }} />)}
-                {categoryResults.map((product, i) => <ProductCard key={product.id} product={product} index={i} owned={addedIds.has(product.id)} onAdd={() => handleAdd(product)} onProductClick={setSelectedProduct} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />)}
+                <CountLine list={browse} />
+                {browse.searching && [1,2,3,4].map(i => <div key={i} className="skeleton" style={{ height: 68, borderRadius: 14, marginBottom: 8 }} />)}
+                {!browse.searching && browse.results.map((product, i) => <ProductCard key={product.id} product={product} index={i % CATALOG_PAGE % 10} owned={addedIds.has(product.id)} onAdd={() => handleAdd(product)} onProductClick={setSelectedProduct} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />)}
+                <LoadMore list={browse} />
               </div>
             )}
           </div>
         )}
 
         {query.length > 0 && (
-          !hasResults && !searching ? (
+          !hasResults && !searching && !found.error ? (
             <div style={{ textAlign: "center", padding: "56px 24px 0" }}>
               <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 36, color: "#E8E2D9", marginBottom: 12 }}>✦</div>
               <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, color: "#1A1A1A", marginBottom: 8 }}>Nothing found for "{query}"</div>
@@ -4802,11 +4839,15 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
             </div>
           ) : (
             <div>
-              {showProducts && (searching || productResults.length > 0) && (
+              {showProducts && (searching || found.error || productResults.length > 0) && (
                 <div style={{ paddingTop: 20 }}>
                   <SectionLabel>Products</SectionLabel>
                   {searching && productResults.length === 0 && [1,2,3].map(i => <div key={i} className="skeleton" style={{ height: 68, borderRadius: 14, marginBottom: 8 }} />)}
-                  {productResults.map((product, i) => <ProductCard key={product.id} product={product} index={i} owned={addedIds.has(product.id)} onAdd={() => handleAdd(product)} onProductClick={setSelectedProduct} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />)}
+                  <CountLine list={found} />
+                  {productResults.map((product, i) => <ProductCard key={product.id} product={product} index={i % CATALOG_PAGE % 10} owned={addedIds.has(product.id)} onAdd={() => handleAdd(product)} onProductClick={setSelectedProduct} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />)}
+                  {activeFilter !== "all" || (userResults.length === 0 && topicResults.length === 0)
+                    ? <LoadMore list={found} />
+                    : found.hasMore && <button onClick={() => setActiveFilter("products")} style={{ width: "100%", minHeight: 44, background: "none", border: "1.5px solid #E5E0D8", borderRadius: 14, fontSize: 13, color: "#555", cursor: "pointer" }}>See all {countLabel(found)}</button>}
                 </div>
               )}
               {showTopics && topicResults.length > 0 && (
@@ -7018,9 +7059,16 @@ export default function App() {
       if (standalone && signedIn) { window.history.replaceState(null, "", window.location.pathname); return; }
       try { sessionStorage.setItem("cabinet_pending_link", JSON.stringify({ u, p: params.get("p") })); } catch {}
       try { localStorage.setItem(INVITE_KEY, JSON.stringify({ u: u.toLowerCase().replace(/[^a-z0-9_]/g, ""), p: params.get("p") || null })); } catch {}
-      window.history.replaceState(null, "", window.location.pathname);
+      // Signed out: leave ?u in the address. Instagram's "Open in browser" (and copying the link) passes on
+      // the current address, so cleaning it here dropped the invite and landed people on the waitlist.
+      if (signedIn) window.history.replaceState(null, "", window.location.pathname);
     }
   }, []);
+
+  // …then clean it once they're in, so a refresh doesn't reopen the inviter's cabinet
+  useEffect(() => {
+    if (authedUser?.id && new URLSearchParams(window.location.search).has("u")) window.history.replaceState(null, "", window.location.pathname);
+  }, [authedUser?.id]);
 
   // openProfile(userObj | userId | {username}, { productId }) — used by feed, comments, Discover, share links
   useEffect(() => {
