@@ -239,14 +239,39 @@
     const fq = await sb.rpc("admin_flags_queue");
     flags = fq.error ? [] : (fq.data || []);
     if (fq.error) console.warn(fq.error.message);
+    const hq = await sb.rpc("admin_held_products");
+    held = hq.error ? [] : (hq.data || []);
     updateReviewCount();
   }
   // Flagged by a user (Something's wrong? in the app): wrong photos and brand / name / category suggestions.
   // They sit at the top of Needs review, outside the bulk select.
   let flags = [];
   const REASON = { different_product: "shows a different product", wrong_shade: "wrong shade", bad_photo: "blurry, cropped or not the product alone", other: "something else" };
+  // Brand pulls leave out what isn't beauty. When the check wasn't sure, the product waits here, hidden from everyone.
+  let held = [];
+  function heldCards() {
+    if (!held.length) return "";
+    return `<h2 style="font-size:14px;font-weight:600;margin:18px 0 4px">Is this beauty? <span class="meta" style="font-weight:400;color:var(--muted)">${held.length} from brand pulls, hidden until you decide</span></h2>` + held.slice(0, 50).map(h => `
+      <div class="row hcard" data-held="${esc(h.product_id)}" style="flex-wrap:wrap">
+        <div class="info" style="flex:1 1 180px"><div class="brand">${esc(h.brand)}</div><div class="line" style="overflow-wrap:anywhere">${esc(h.name)}</div>
+          ${/^https?:\/\//.test(h.page || "") ? `<div class="cat"><a href="${esc(h.page)}" target="_blank" rel="noopener" style="color:var(--accent)">see page</a></div>` : ""}</div>
+        <select aria-label="Category for ${esc(h.name)}" style="height:44px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:16px;padding:0 8px">${CATS.map(c => `<option ${c === h.category ? "selected" : ""}>${c}</option>`).join("")}</select>
+        <button class="btn" data-hd="no" style="min-height:44px">Leave out</button><button class="btn primary" data-hd="yes" style="min-height:44px">Add it</button>
+      </div>`).join("") + (held.length > 50 ? `<div class="loading" style="padding:12px">${held.length - 50} more after these</div>` : "");
+  }
+  function wireHeldCards(list) {
+    list.querySelectorAll("[data-hd]").forEach(btn => btn.onclick = async () => {
+      const card = btn.closest("[data-held]"), id = card.dataset.held, add = btn.dataset.hd === "yes";
+      card.querySelectorAll("button").forEach(b => b.disabled = true);
+      const { error } = await sb.rpc("admin_decide_held", { p_product_id: id, p_add: add, p_category: card.querySelector("select").value });
+      if (error) { card.querySelectorAll("button").forEach(b => b.disabled = false); return toast(error.message, true); }
+      held = held.filter(h => h.product_id !== id); if (add) catalogStale = true;
+      card.remove(); updateReviewCount(); toast(add ? "Added to the catalog ✓" : "Left out ✓");
+      if (!held.length || !list.querySelector("[data-held]")) renderReview();
+    });
+  }
   function updateReviewCount() {
-    const n = review.length + flags.length;
+    const n = review.length + flags.length + held.length;
     document.getElementById("reviewCount").textContent = n ? `(${n})` : "";
   }
   function dropFlag(id) {
@@ -404,13 +429,13 @@
     list.innerHTML = `<div style="display:flex;gap:10px;align-items:center;margin:0 0 12px"><button class="btn" id="checkNames">Check names now</button>
       <span class="meta">Runs nightly at midnight too: compares new products with the brand's own site. Suggestions show here; nothing is renamed without you.</span></div>
       <div style="display:flex;gap:10px;align-items:center;margin:0 0 12px"><button class="btn" id="pullBrands">Pull brand lineups</button>
-      <span class="meta" id="pullBrandsMeta">Adds each brand's full lineup from its own site, most-owned brands first, about 5 brands every 3 minutes. Keep this tab open; it stops when you press Stop or the queue is empty. Also runs nightly at 11pm.</span></div>` + flagCards() + (review.length ? `
+      <span class="meta" id="pullBrandsMeta">Adds each brand's full lineup from its own site, most-owned brands first, about 5 brands every 3 minutes. Keep this tab open; it stops when you press Stop or the queue is empty. Also runs nightly at 11pm.</span></div>` + flagCards() + heldCards() + (review.length ? `
       <div class="bulkbar" id="bulkbar">
         <label><input type="checkbox" id="selAll" /> Select all</label>
         <span class="count"></span>
         <button class="btn primary" id="bulkApprove" disabled>Approve selected</button>
         <button class="btn danger" id="bulkDelete" disabled>Delete selected</button>
-      </div>` : (flags.length ? '<div class="loading">No new products to approve</div>' : '<div class="loading">Nothing to review 🎉</div>')) + review.map(r => `
+      </div>` : (flags.length || held.length ? '<div class="loading">No new products to approve</div>' : '<div class="loading">Nothing to review 🎉</div>')) + review.map(r => `
       <div class="rcard${selected.has(r.product_id) ? " selected" : ""}" data-id="${esc(r.product_id)}">
         <label class="pick" title="Select"><input type="checkbox" data-pick ${selected.has(r.product_id) ? "checked" : ""} aria-label="Select ${esc(r.brand)} ${esc(r.name)}" /></label>
         ${r.image_url ? `<img class="thumb" src="${esc(r.image_url)}" alt="" />` : `<div class="thumb">no img</div>`}
@@ -473,6 +498,7 @@
       updateBulkBar();
     }
     wireFlagCards(list);
+    wireHeldCards(list);
     let lastPicked = null;   // shift-click selects a range
     list.querySelectorAll(".rcard:not(.fcard)").forEach(card => {
       const id = card.dataset.id;
