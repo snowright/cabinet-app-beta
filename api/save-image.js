@@ -117,6 +117,8 @@ export default async function handler(req, res) {
         line: p.product_lines?.name || "",
         category: p.product_lines?.category || "other",
         in_cabinets: owners.get(p.id)?.size || 0,
+        tried: p.metadata?.image_status || null,        // null = the photo finder hasn't looked yet
+        page: p.metadata?.source_url || null,           // the product's page on the brand's site, when it came from there
       }));
       return res.status(200).json({ products });
     } catch (err) {

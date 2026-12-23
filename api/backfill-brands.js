@@ -18,6 +18,7 @@
 //  POST { brandId, dryRun? }  admin: one brand now (dryRun = report what it would add, write nothing)
 //  POST { next: n }           admin: the next n brands never backfilled
 //  POST { photos: true }      admin: find photos for backfilled products that have none
+//  POST { photoId }           admin: a photo for one product, picked by hand in quick-add
 //  POST { productId }         any signed-in user, right after adding a product of a NEW brand (< 2 days old,
 //                             never backfilled): that brand's list only (fast, free)
 //  GET  (Bearer CRON_SECRET)  nightly: photos for products in people's cabinets first, then photos for backfilled
@@ -353,6 +354,21 @@ async function cabinetPhotoPass(deadline) {
 }
 
 // ─── Photos for backfilled products (same finder rules, inside the daily budget) ──
+// One backfilled product: a photo from its own page on the brand's site (cheap: no web search)
+async function photoFromPage(p) {
+  const brand = p.product_lines?.brands?.name || "", name = p.product_lines?.name || p.name;
+  const errors = []; errors.ctx = { endpoint: "backfill-brands", ref: p.id };
+  const trail = [];
+  const best = p.metadata?.source_url ? await bestFrom([p.metadata.source_url], brand, name, trail, new Set(), errors).catch(() => null) : null;
+  const stored = best ? await toCloudinary(best.dataUri || best.url, p.id, best.box, best.needsWhite).catch(() => null) : null;
+  const meta = { ...(p.metadata || {}), image_trail: { at: new Date().toISOString(), trail: trail.slice(0, 6), errors: errors.slice(0, 6) } };
+  const fields = stored
+    ? { image_url: stored.url, metadata: { ...meta, image_source: "auto", image_found_on: hostOf(best.page), image_original_url: best.url, image_needs_review: true,
+        image_status: stored.treatment, photo_audit: { at: new Date().toISOString(), image_url: stored.url, verdict: "match", confidence: "high", by: "finder" } } }
+    : { metadata: { ...meta, image_status: errors.some(e => !e.startsWith("page ")) ? "error" : "no_clean_photo" } };
+  await sb(`/rest/v1/products?id=eq.${p.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...fields, updated_at: new Date().toISOString() }) });
+  return stored?.url || null;
+}
 async function photoPass(deadline) {
   const done = { found: 0, missed: 0 };
   while (Date.now() < deadline - 40000) {
@@ -360,20 +376,7 @@ async function photoPass(deadline) {
     const batch = await sb(`/rest/v1/products?deleted_at=is.null&image_url=is.null&metadata->>source=eq.brand_backfill&metadata->>image_status=is.null` +
       `&select=id,name,metadata,product_lines(name,brands(name))&order=created_at.asc&limit=4`).then(r => r.ok ? r.json() : []);
     if (!batch.length) break;
-    await Promise.all(batch.map(async p => {
-      const brand = p.product_lines?.brands?.name || "", name = p.product_lines?.name || p.name;
-      const errors = []; errors.ctx = { endpoint: "backfill-brands", ref: p.id };
-      const trail = [];
-      const best = p.metadata?.source_url ? await bestFrom([p.metadata.source_url], brand, name, trail, new Set(), errors).catch(() => null) : null;
-      const stored = best ? await toCloudinary(best.dataUri || best.url, p.id, best.box, best.needsWhite).catch(() => null) : null;
-      const meta = { ...(p.metadata || {}), image_trail: { at: new Date().toISOString(), trail: trail.slice(0, 6), errors: errors.slice(0, 6) } };
-      const fields = stored
-        ? { image_url: stored.url, metadata: { ...meta, image_source: "auto", image_found_on: hostOf(best.page), image_original_url: best.url, image_needs_review: true,
-            image_status: stored.treatment, photo_audit: { at: new Date().toISOString(), image_url: stored.url, verdict: "match", confidence: "high", by: "finder" } } }
-        : { metadata: { ...meta, image_status: errors.some(e => !e.startsWith("page ")) ? "error" : "no_clean_photo" } };
-      await sb(`/rest/v1/products?id=eq.${p.id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ ...fields, updated_at: new Date().toISOString() }) });
-      stored ? done.found++ : done.missed++;
-    }));
+    await Promise.all(batch.map(async p => { await photoFromPage(p) ? done.found++ : done.missed++; }));
   }
   return done;
 }
@@ -473,6 +476,20 @@ export default async function handler(req, res) {
       return res.status(200).json({ results: results.map(r => ({ brand: r.brand, status: r.status, platform: r.platform, added: r.added || 0, skipped: r.skipped })), remaining: count ?? null });
     }
     if (body.photos) return res.status(200).json(await photoPass(deadline));
+    // One product picked by hand in quick-add. First look: its page on the brand's site. If that was already tried
+    // (or it has no page): the full finder, even inside its 7-day wait, since a person asked for it.
+    if (body.photoId) {
+      if (!UUID_RE.test(body.photoId)) return res.status(400).json({ error: "Invalid photoId" });
+      const [p] = await sb(`/rest/v1/products?id=eq.${body.photoId}&deleted_at=is.null&select=id,name,image_url,metadata,product_lines(name,brands(id,name,website_url))&limit=1`).then(r => r.ok ? r.json() : []);
+      if (!p) return res.status(404).json({ error: "Product not found" });
+      if (await overBudget()) return res.status(200).json({ found: false, budget: true });
+      if (!p.image_url && p.metadata?.source_url && !p.metadata?.image_status) {
+        const url = await photoFromPage(p);
+        return res.status(200).json({ found: !!url, image_url: url });
+      }
+      const d = await findPhoto(p, { isAdmin: true, force: true });
+      return res.status(200).json({ found: !!d.found, image_url: d.image_url || null, error: d.error });
+    }
     if (body.cabinetPhotos) return res.status(200).json(await cabinetPhotoPass(deadline));
     return res.status(400).json({ error: "Nothing to do" });
   } catch (e) {

@@ -97,6 +97,29 @@
   .rcard .scanrec { font-size: 12px; color: #5E5A55; background: #F7F4F0; border-radius: 6px; padding: 8px 10px; line-height: 1.45; }
   .rcard .namefix { font-size: 12px; background: #EEF3FB; border: 1px solid #C9D8EE; border-radius: 6px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   .rcard .namefix a { color: #34558B; }
+  .back { background: none; border: none; color: var(--accent); font-size: 14px; padding: 10px 0; cursor: pointer; }
+  .bname { font-size: 22px; font-weight: 600; margin: 0 0 12px; }
+  .pfilters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .pfilters input[type=search] { flex: 1 1 100%; min-width: 0; }
+  .pfilters input[type=search], .pfilters select { height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 16px; background: #fff; color: var(--espresso); }
+  .pfilters select { flex: 1 1 130px; min-width: 0; }
+  .cab { display: flex; gap: 8px; align-items: center; min-height: 44px; font-size: 14px; cursor: pointer; }
+  .cab input, .tick input { width: 20px; height: 20px; accent-color: var(--good); }
+  .brands { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; margin-bottom: 16px; }
+  .brow { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; width: 100%; text-align: left; background: none; border: none; border-top: 1px solid var(--line); padding: 14px; cursor: pointer; font: inherit; color: var(--espresso); }
+  .brow:first-child { border-top: none; }
+  .brow:hover { background: #FCFAF7; }
+  .bn { font-size: 15px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .incab { font-size: 12px; font-weight: 600; color: #C0392B; white-space: nowrap; }
+  .bc { font-size: 13px; color: var(--muted); text-align: right; }
+  .bbar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .bbar i { display: block; height: 100%; background: var(--good); }
+  .tick { display: flex; align-items: center; justify-content: center; align-self: stretch; width: 36px; margin: -12px -8px -12px -10px; flex-shrink: 0; cursor: pointer; }
+  .prow { gap: 12px; }
+  .prow .line { overflow-wrap: anywhere; }
+  .prow .end { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
+  .ptools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  #pickbar .btn { min-height: 44px; }
   .pill { font-size: 10px; padding: 2px 6px; border-radius: 4px; background: #EEF3FB; color: #34558B; }
 </style>
 </head>
@@ -475,31 +498,53 @@
     });
   }
 
-  const batch = { running: false, total: 0, done: 0, found: 0, missed: 0 };
-  async function findAllMissing(cabinetOnly = false) {
-    const queue = products.filter(p => isMissing(p) && (!cabinetOnly || p.in_cabinets > 0)).sort(byCabinets).map(p => p.id);   // products in people's cabinets first
-    Object.assign(batch, { running: true, total: queue.length, done: 0, found: 0, missed: 0 });
-    render();
+  // Photo runs work on the items you pick, 3 at a time. Rows update in place, so you can keep scrolling and picking.
+  const batch = { running: false, stop: false, total: 0, done: 0, found: 0, missed: 0, note: "" };
+  const runState = new Map();     // product id → "queued" | "busy" | "found" | "none"
+  const picked = new Set();       // product ids ticked on the photo lists
+  async function findPhotosFor(ids) {
+    const queue = ids.slice();
+    Object.assign(batch, { running: true, stop: false, total: queue.length, done: 0, found: 0, missed: 0, note: "" });
+    queue.forEach(id => runState.set(id, "queued")); picked.clear();
+    queue.forEach(paintRow); paintBar();
     const worker = async () => {
-      while (queue.length) {
-        const id = queue.shift();
+      while (queue.length && !batch.stop) {
+        const id = queue.shift(), p = products.find(x => x.id === id);
+        runState.set(id, "busy"); paintRow(id);
+        let ok = false;
         try {
-          const r = await authedFetch("/api/find-image", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ productId: id }) });
+          const r = await authedFetch("/api/backfill-brands", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ photoId: id }) });
           const d = await r.json().catch(() => ({}));
-          if (d.found && d.image_url) { batch.found++; const p = products.find(x => x.id === id); if (p) { p.image_url = d.image_url; p.redo = false; } } else batch.missed++;   // clear redo too, or a fixed photo stays under "needs image"
-        } catch { batch.missed++; }
-        batch.done++;
-        if (filter === "missing") render();
+          if (d.budget) { batch.stop = true; batch.note = "Today's AI budget is used up. It resets at midnight."; runState.delete(id); paintRow(id); break; }
+          ok = !!(d.found && d.image_url);
+          if (ok && p) { p.image_url = d.image_url; p.redo = false; p.updated_at = new Date().toISOString(); }
+        } catch {}
+        if (p && !ok) p.tried = p.tried || "no_clean_photo";
+        ok ? batch.found++ : batch.missed++; batch.done++;
+        runState.set(id, ok ? "found" : "none"); paintRow(id); paintBar();
       }
     };
-    await Promise.all([worker(), worker()]);
+    await Promise.all([worker(), worker(), worker()]);
+    queue.forEach(id => { runState.delete(id); paintRow(id); });
     batch.running = false;
     await loadReview();
-    if (filter === "missing") render();
-    toast(`Done: ${batch.found} photos found, ${batch.missed} still need one`);
+    if (filter === "missing" || filter === "all") paintBar();
+    toast(batch.note || `${batch.found} found, ${batch.missed} not found`, !!batch.note);
   }
-  // A photo replaced in the database (finder, audit, shade finder, a fix by hand) can keep the same address,
-  // and the browser would keep showing the old file. The row's last update time makes each version its own URL.
+  // Take things that aren't beauty products out of the catalog. Anything in someone's cabinet is left alone.
+  async function removePicked(btn) {
+    const ids = [...picked].filter(id => !products.find(p => p.id === id)?.in_cabinets), kept = picked.size - ids.length;
+    if (!ids.length) return toast("Those are in people's cabinets, so they stay", true);
+    if (!btn.dataset.armed) { btn.dataset.armed = "1"; btn.textContent = `Tap again to remove ${ids.length}`; return; }
+    btn.disabled = true;
+    const queue = ids.slice(), gone = new Set(); let failed = 0;
+    await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) {
+      const id = queue.shift(); const { error } = await sb.rpc("admin_delete_product", { p_product_id: id });
+      error ? failed++ : gone.add(id); btn.textContent = `Removing ${gone.size}/${ids.length}…`; } }));
+    products = products.filter(p => !gone.has(p.id)); picked.clear();
+    render();
+    toast(`${gone.size} removed${kept ? `, ${kept} kept (in cabinets)` : ""}${failed ? `, ${failed} failed` : ""}`, !!failed);
+  }
   function imgSrc(url, updatedAt) {
     if (!url) return "";
     const v = updatedAt ? new Date(updatedAt).getTime() : 0;
@@ -515,7 +560,7 @@
   // hand): check again whenever the tab comes back into view, and every minute while it's open on a photo list.
   let refreshing = false, widgetOpen = false;
   async function refreshPhotos() {
-    if (refreshing || widgetOpen || batch.running || document.hidden || !(filter === "all" || filter === "missing")) return;
+    if (refreshing || widgetOpen || batch.running || picked.size || document.activeElement?.id === "pq" || document.hidden || !(filter === "all" || filter === "missing")) return;
     refreshing = true;
     try {
       const r = await authedFetch(API);
@@ -789,52 +834,113 @@
     if (filter === "testers") return renderTesters();
     if (filter === "waitlist") return renderWaitlist();
     if (filter === "surveys") return renderSurveys();
+    renderCatalog();
+  }
+
+  // ── Photos: pick a brand, or filter across all of them, then find photos for just those items ──
+  const view = { brand: null, q: "", cat: "", state: "", cab: false, limit: 60 };
+  const fold = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const wants = (p) => filter === "all" || isMissing(p) || runState.get(p.id) === "found";   // just-found ones stay in view so you can check them
+  function catalogRows(skip = "") {
+    const q = fold(view.q).trim();
+    return products.filter(p => wants(p) && (!view.brand || p.brand === view.brand)
+      && (!q || fold(`${p.brand} ${p.line || p.name}`).includes(q))
+      && (skip === "cat" || !view.cat || p.category === view.cat)
+      && (!view.state || (view.state === "new" ? !p.tried : isMissing(p) && p.tried))
+      && (!view.cab || p.in_cabinets > 0)).sort(byCabinets);
+  }
+  const estimate = (ids) => {   // measured Dec 22: ~1¢ from the brand's page, ~3¢ for the full search
+    const c = ids.reduce((n, id) => { const p = products.find(x => x.id === id); return n + (p?.page && !p.tried ? 0.012 : 0.034); }, 0);
+    return `about ${Math.max(1, Math.round(ids.length * 30 / 3 / 60))} min, ${c < 1 ? Math.max(1, Math.round(c * 100)) + "¢" : "$" + c.toFixed(2)}`;
+  };
+  const rowStatus = (p) => { const st = runState.get(p.id), missing = isMissing(p);
+    if (st === "queued") return '<span class="status">waiting…</span>';
+    if (st === "busy") return '<span class="status">looking…</span>';
+    if (st === "found") return '<span class="status has">found ✓</span>';
+    return `<span class="status ${missing ? "missing" : "has"}">${!missing ? "has image" : p.redo && p.image_url ? "photo needs redo" : p.tried ? "tried, none found" : "needs image"}</span>`; };
+  function rowHtml(p) {
+    const missing = isMissing(p);
+    const thumb = (p.image_url && !missing) ? `<img class="thumb" loading="lazy" src="${esc(imgSrc(p.image_url, p.updated_at))}" alt="" />` : `<div class="thumb">no img</div>`;
+    const shades = (p.shades || []).map(sh => `<span class="shade"><img loading="lazy" src="${esc(imgSrc(sh.image_url, sh.updated_at))}" alt="" />${esc(sh.name)}</span>`).join("");
+    const busy = ["queued", "busy"].includes(runState.get(p.id));
+    const page = /^https?:\/\//.test(p.page || "") ? ` · <a href="${esc(p.page)}" target="_blank" rel="noopener" style="color:var(--accent)">see page</a>` : "";
+    return `<div class="row prow" data-id="${esc(p.id)}">
+        <label class="tick"><input type="checkbox" data-pick="${esc(p.id)}" ${picked.has(p.id) ? "checked" : ""} ${busy ? "disabled" : ""} aria-label="Pick ${esc(p.line || p.name)}"></label>
+        ${thumb}
+        <div class="info">
+          ${view.brand ? "" : `<div class="brand">${esc(p.brand)}</div>`}
+          <div class="line">${esc(p.line || p.name)}</div>
+          <div class="cat">${esc(p.category)}${p.in_cabinets ? ` · <span style="color:#C0392B;font-weight:600">in ${p.in_cabinets} cabinet${p.in_cabinets === 1 ? "" : "s"}</span>` : ""}${page}</div>
+          ${shades ? `<div class="shades">${shades}</div>` : ""}
+        </div>
+        <div class="end">${rowStatus(p)}<button class="btn" data-up="${esc(p.id)}">Upload</button></div>
+      </div>`;
+  }
+  function paintRow(id) {
+    const el = document.querySelector(`.prow[data-id="${CSS.escape(id)}"]`), p = products.find(x => x.id === id);
+    if (el && p) el.outerHTML = rowHtml(p);
+  }
+  function paintBar() {
+    const bar = document.getElementById("pickbar"); if (!bar) return;
+    const rows = catalogRows().filter(p => !["queued", "busy", "found"].includes(runState.get(p.id))), ids = [...picked];
+    const finding = ids.filter(id => isMissing(products.find(p => p.id === id) || {}));
+    const all = rows.length > 0 && rows.every(p => picked.has(p.id));
+    bar.innerHTML = batch.running
+      ? `<span class="count"><b>${batch.done}</b> of ${batch.total} done · ${batch.found} found · keep this tab open</span><button class="btn" id="stopRun" ${batch.stop ? "disabled" : ""}>${batch.stop ? "Stopping…" : "Stop"}</button>`
+      : `<label><input type="checkbox" id="pickAll" ${all ? "checked" : ""}> Select all ${rows.length}</label>
+         <span class="count">${ids.length ? `${ids.length} selected${finding.length ? ` · ${estimate(finding)}` : ""}` : batch.note || (batch.total ? `Last run: ${batch.found} found, ${batch.missed} not found` : "")}</span>
+         <button class="btn danger" id="removePicked" ${ids.length ? "" : "disabled"}>Remove from catalog</button>
+         <button class="btn primary" id="findPicked" ${finding.length ? "" : "disabled"}>Find ${finding.length || ""} photo${finding.length === 1 ? "" : "s"}</button>`;
+    const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = () => fn(el); };
+    on("stopRun", () => { batch.stop = true; paintBar(); });
+    on("findPicked", () => findPhotosFor(finding));
+    on("removePicked", removePicked);
+    on("pickAll", (el) => { rows.forEach(p => el.checked ? picked.add(p.id) : picked.delete(p.id));
+      document.querySelectorAll("[data-pick]").forEach(c => { c.checked = picked.has(c.dataset.pick); }); paintBar(); });
+  }
+  function renderCatalog() {
     const list = document.getElementById("list");
-    const shown = products.filter(p => filter === "all" || isMissing(p));
-    if (filter === "missing") shown.sort(byCabinets);   // missing photos people can see in their cabinets come first
-    const missingCount = products.filter(isMissing).length;
-    const inCabinetsCount = products.filter(p => isMissing(p) && p.in_cabinets > 0).length;
-    document.getElementById("stat").innerHTML =
-      `<b>${products.length}</b> products · <b>${missingCount}</b> still need a good image` +
-      (inCabinetsCount ? ` · <b>${inCabinetsCount}</b> of them are in someone's cabinet` : "");
-
-    if (shown.length === 0) {
-      list.innerHTML = '<div class="loading">Nothing here 🎉</div>';
-      return;
-    }
-
-    // Batch photo finder: runs "Find photo" for every product still missing one (2 at a time)
-    const finder = filter === "missing" ? `<div class="rcard" style="display:block">
-        <button class="btn" id="auditPhotos">Audit all photos</button>
-        <button class="btn" id="findShades">Find shade photos</button>
-        ${inCabinetsCount ? `<button class="btn primary" id="findCabinet" ${batch.running ? "disabled" : ""}>Find photos for ${inCabinetsCount} in cabinets</button>` : ""}
-        <button class="btn${inCabinetsCount ? "" : " primary"}" id="findAll" ${batch.running ? "disabled" : ""}>${batch.running ? `Finding… ${batch.done}/${batch.total}` : `Find photos for all ${missingCount}`}</button>
-        <span class="meta" style="margin-left:10px">${batch.running ? `${batch.found} found · ${batch.missed} not found · keep this tab open` : batch.total ? `Last run: ${batch.found} found, ${batch.missed} not found. Found photos are marked "auto photo, check it" in Needs review.` : "Looks each product up by name and saves a full-size photo. About 30 seconds each; keep this tab open."}</span>
-      </div>` : "";
-    list.innerHTML = finder + shown.map(p => {
-      const missing = isMissing(p);
-      const thumb = (p.image_url && !missing)
-        ? `<img class="thumb" src="${esc(imgSrc(p.image_url, p.updated_at))}" alt="" />`
-        : `<div class="thumb">no img</div>`;
-      const shades = (p.shades || []).map(sh => `<span class="shade"><img src="${esc(imgSrc(sh.image_url, sh.updated_at))}" alt="" />${esc(sh.name)}</span>`).join("");
-      return `
-        <div class="row" data-id="${esc(p.id)}">
-          ${thumb}
-          <div class="info">
-            <div class="brand">${esc(p.brand)}</div>
-            <div class="line">${esc(p.line || p.name)}</div>
-            <div class="cat">${esc(p.category)}${p.in_cabinets ? ` · <span style="color:#C0392B;font-weight:600">in ${p.in_cabinets} cabinet${p.in_cabinets === 1 ? "" : "s"}</span>` : ""}</div>
-            ${shades ? `<div class="shades">${shades}</div>` : ""}
-          </div>
-          <span class="status ${missing ? "missing" : "has"}">${!missing ? "has image" : (p.redo && p.image_url ? "photo needs redo" : "needs image")}</span>
-          <button class="upload" data-id="${esc(p.id)}">Upload</button>
-        </div>`;
-    }).join("");
-
-    const fa = document.getElementById("findAll");
-    if (fa) fa.onclick = () => findAllMissing();
-    const fc = document.getElementById("findCabinet");
-    if (fc) fc.onclick = () => findAllMissing(true);
+    const missingCount = products.filter(isMissing).length, cabMissing = products.filter(p => isMissing(p) && p.in_cabinets > 0).length;
+    document.getElementById("stat").innerHTML = `<b>${products.length}</b> products · <b>${missingCount}</b> still need a good image` +
+      (cabMissing ? ` · <b>${cabMissing}</b> of them are in someone's cabinet` : "");
+    const counts = {}; catalogRows("cat").forEach(p => { counts[p.category] = (counts[p.category] || 0) + 1; });
+    if (view.cat && !counts[view.cat]) counts[view.cat] = 0;
+    list.innerHTML = `
+      ${view.brand ? `<button class="back" id="allBrands">‹ All brands</button><h2 class="bname">${esc(view.brand)}</h2>` : ""}
+      <div class="pfilters">
+        <input id="pq" type="search" placeholder="${view.brand ? "Search this brand" : "Search brands and products"}" value="${esc(view.q)}" autocomplete="off">
+        <select id="pcat" aria-label="Category"><option value="">All categories</option>${Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([c, n]) => `<option value="${esc(c)}" ${view.cat === c ? "selected" : ""}>${esc(c)} (${n})</option>`).join("")}</select>
+        <select id="pstate" aria-label="Photo search"><option value="">Tried or not</option><option value="new" ${view.state === "new" ? "selected" : ""}>Not tried yet</option><option value="tried" ${view.state === "tried" ? "selected" : ""}>Tried, none found</option></select>
+        <label class="cab"><input type="checkbox" id="pcab" ${view.cab ? "checked" : ""}> In a cabinet</label>
+      </div><div id="pbody"></div>`;
+    renderBody();
+    const again = () => { view.limit = 60; picked.clear(); renderCatalog(); };
+    const back = document.getElementById("allBrands"); if (back) back.onclick = () => { Object.assign(view, { brand: null, q: "", cat: "", state: "", cab: false }); again(); window.scrollTo(0, view.y || 0); };
+    document.getElementById("pq").oninput = (e) => { view.q = e.target.value; view.limit = 60; picked.clear(); renderBody(); };   // keep the field focused while typing
+    document.getElementById("pcat").onchange = (e) => { view.cat = e.target.value; again(); };
+    document.getElementById("pstate").onchange = (e) => { view.state = e.target.value; again(); };
+    document.getElementById("pcab").onchange = (e) => { view.cab = e.target.checked; again(); };
+  }
+  function renderBody() {
+    const body = document.getElementById("pbody"), q = fold(view.q).trim();
+    const byBrand = new Map();
+    products.forEach(p => { const b = byBrand.get(p.brand) || { name: p.brand, total: 0, missing: 0, cab: 0, fresh: 0 }; b.total++;
+      if (isMissing(p)) { b.missing++; if (p.in_cabinets) b.cab++; if (!p.tried) b.fresh++; } byBrand.set(p.brand, b); });
+    let brands = view.brand || view.cat || view.state || view.cab ? [] : [...byBrand.values()].filter(b => (filter === "all" || b.missing) && (!q || fold(b.name).includes(q)));
+    brands.sort((a, b) => b.cab - a.cab || b.missing - a.missing || a.name.localeCompare(b.name));
+    const items = view.brand || view.cat || view.state || view.cab || q ? catalogRows() : [];
+    const tools = !view.brand && !q && filter === "missing" ? `<div class="ptools"><button class="btn" id="auditPhotos">Audit all photos</button><button class="btn" id="findShades">Find shade photos</button></div>` : "";
+    body.innerHTML = (brands.length ? `<div class="brands">${brands.map(b => `<button class="brow" data-brand="${esc(b.name)}">
+          <span class="bn">${esc(b.name)}${b.cab ? ` <span class="incab">${b.cab} in cabinets</span>` : ""}</span>
+          <span class="bc">${b.missing ? `<b>${b.missing}</b> missing of ${b.total}` : `${b.total} products, all with photos`}${b.missing && b.fresh < b.missing ? ` · ${b.missing - b.fresh} tried` : ""}</span>
+          <span class="bbar"><i style="width:${Math.round(100 * (b.total - b.missing) / b.total)}%"></i></span></button>`).join("")}</div>` : "")
+      + (items.length ? `<div class="bulkbar" id="pickbar"></div>${items.slice(0, view.limit).map(rowHtml).join("")}${items.length > view.limit ? `<button class="btn" id="more" style="width:100%;min-height:44px">Show ${Math.min(60, items.length - view.limit)} more of ${items.length - view.limit}</button>` : ""}` : "")
+      + (!brands.length && !items.length ? '<div class="loading">Nothing here 🎉</div>' : "") + tools;
+    paintBar();
+    body.querySelectorAll("[data-brand]").forEach(b => b.onclick = () => { view.y = window.scrollY; Object.assign(view, { brand: b.dataset.brand, q: "", limit: 60 }); picked.clear(); renderCatalog(); window.scrollTo(0, 0); });
+    body.onchange = (e) => { const id = e.target.dataset?.pick; if (!id) return; e.target.checked ? picked.add(id) : picked.delete(id); paintBar(); };
+    body.onclick = (e) => { const up = e.target.closest?.("[data-up]"); if (up) openWidget(up.dataset.up); };
+    const more = document.getElementById("more"); if (more) more.onclick = () => { view.limit += 60; const y = window.scrollY; renderBody(); window.scrollTo(0, y); };
     const ap = document.getElementById("auditPhotos");
     if (ap) ap.onclick = async () => {   // AI looks at every stored photo; wrong ones come down (label card) and go back in the queue
       ap.disabled = true; const removed = []; let total = 0, ok = 0, flagged = 0, rounds = 0;
@@ -864,9 +970,6 @@
       } catch (e) { toast("Shade photos failed: " + e.message, true); }
       fs.disabled = false; fs.textContent = "Find shade photos";
     };
-    document.querySelectorAll("button.upload").forEach(btn => {
-      btn.onclick = () => openWidget(btn.dataset.id);
-    });
   }
 
   function openWidget(productId, fromReview = false) {
@@ -909,6 +1012,7 @@
   document.querySelectorAll("button.filter").forEach(btn => {
     btn.onclick = () => {
       filter = btn.dataset.filter;
+      Object.assign(view, { brand: null, q: "", cat: "", state: "", cab: false, limit: 60 }); picked.clear();
       document.querySelectorAll("button.filter").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       if (catalogStale && (filter === "all" || filter === "missing")) { catalogStale = false; load(); } else render();
