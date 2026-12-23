@@ -9,6 +9,26 @@
     <meta name="description" content="Your beauty shelf, shared. Discover, collect and share your favourite skincare, makeup and haircare." />
     <meta name="application-name" content="cabinet." />
 
+    <!-- Invite links. 1) my-cabinet.app/symone (or /@symone) = /?u=symone; listed words are real addresses, never
+         usernames. 2) If the address has no invite but this browser saved one (and has no account yet), put it back:
+         the Home Screen icon only keeps what the manifest line below reads from the address. -->
+    <script>
+      (function () {
+        var q = new URLSearchParams(location.search);
+        var m = location.pathname.match(/^\/@?([a-z0-9_]{1,30})\/?$/i);
+        if (m && !/^(api|auth|assets|admin|about|privacy|terms|waitlist)$/i.test(m[1])) q.set("u", m[1].toLowerCase());
+        else if (location.pathname === "/" && !q.get("u")) {
+          try {
+            if (Object.keys(localStorage).some(function (k) { return /^sb-.*-auth-token$/.test(k); })) return;
+            var s = JSON.parse(localStorage.getItem("cabinet_invite") || "null");
+            if (!s || !s.u) return;
+            q.set("u", s.u); if (s.p) q.set("p", s.p);
+          } catch (e) { return; }
+        } else return;
+        history.replaceState(null, "", "/?" + q + location.hash);
+      })();
+    </script>
+
     <!-- PWA -->
     <meta name="theme-color" content="#F7F3EE" />
     <script>(function(){var l=document.createElement('link');l.rel='manifest';l.href='/api/manifest'+location.search;document.head.appendChild(l);})();</script>
