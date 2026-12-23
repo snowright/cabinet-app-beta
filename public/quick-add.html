@@ -120,6 +120,12 @@
   .prow .end { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; flex-shrink: 0; }
   .ptools { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
   #pickbar .btn { min-height: 44px; }
+  .dtext { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 16px; line-height: 1.4; background: #fff; color: var(--espresso); resize: none; overflow: hidden; }
+  .dfoot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .dfoot .btn { min-height: 44px; }
+  .dcount { font-size: 12px; color: var(--muted); margin-right: auto; font-variant-numeric: tabular-nums; }
+  .dcount.over { color: #C0392B; font-weight: 600; }
+  .dnote { font-size: 12px; background: #FDF6EC; border: 1px solid #F0DFC4; border-radius: 6px; padding: 8px 10px; }
   .pill { font-size: 10px; padding: 2px 6px; border-radius: 4px; background: #EEF3FB; color: #34558B; }
 </style>
 </head>
@@ -141,6 +147,7 @@
       <button class="filter active" data-filter="all">All</button>
       <button class="filter" data-filter="missing">Missing only</button>
       <button class="filter" data-filter="review">Needs review <span id="reviewCount"></span></button>
+      <button class="filter" data-filter="descriptions">Descriptions <span id="descCount"></span></button>
       <button class="filter" data-filter="prompts">Prompts</button>
       <button class="filter" data-filter="testers">Testers</button>
       <button class="filter" data-filter="waitlist">Waitlist</button>
@@ -203,7 +210,7 @@
     await load();
     await loadReview();
     if (filter === "review") render();
-    loadPushPool();
+    loadPushPool(); loadDescCounts();
   }
   // Notification pool (people who turned notifications on) — admins only
   async function loadPushPool() {
@@ -614,6 +621,140 @@
     }
   }
 
+  // ── Descriptions: the one line under a product's name. Drafts wait here; Save is what puts a line in the catalog. ──
+  const DESC_MAX = 80, DESC_PAGE = 50;
+  const desc = { view: "review", q: "", rows: [], total: 0, counts: null, seq: 0 };
+  async function loadDescCounts() {
+    const { data, error } = await sb.rpc("admin_description_counts");
+    if (error) { console.warn(error.message); return; }
+    desc.counts = data && data[0]; paintDescCounts();
+  }
+  function paintDescCounts() {
+    const c = desc.counts; if (!c) return;
+    document.getElementById("descCount").textContent = c.review > 0 ? `(${c.review})` : "";
+    if (filter !== "descriptions") return;
+    document.getElementById("stat").innerHTML = `<b>${c.written}</b> written · <b>${c.missing_owned}</b> missing in cabinets or wishlists · <b>${c.missing}</b> missing in all`;
+    document.querySelectorAll("[data-dv]").forEach(b => { b.querySelector("span").textContent = ` (${c[b.dataset.dv]})`; });
+  }
+  async function renderDescriptions() {
+    const list = document.getElementById("list");
+    list.innerHTML = `<div class="controls" style="margin-bottom:12px">${[["review", "To review"], ["missing", "Missing"], ["written", "Written"]].map(([v, l]) =>
+        `<button class="btn${desc.view === v ? " primary" : ""}" data-dv="${v}" aria-pressed="${desc.view === v}" style="min-height:44px">${l}<span></span></button>`).join("")}</div>
+      <div class="pfilters"><input type="search" id="dq" placeholder="Search a brand or product" aria-label="Search descriptions" value="${esc(desc.q)}"></div>
+      <div class="sub" style="margin-bottom:12px">One line, ${DESC_MAX} characters or less: what it is, then what it does. Most-owned first.</div>
+      <div id="dbar"></div><div id="dlist"><div class="loading">Loading…</div></div>`;
+    list.querySelectorAll("[data-dv]").forEach(b => b.onclick = () => { desc.view = b.dataset.dv; renderDescriptions(); });
+    const dq = document.getElementById("dq");
+    dq.oninput = () => { desc.q = dq.value; clearTimeout(dq._t); dq._t = setTimeout(() => fetchDescs(true), 300); };
+    paintDescCounts(); loadDescCounts();
+    await fetchDescs(true);
+  }
+  async function fetchDescs(fresh) {
+    const seq = ++desc.seq;   // a slower, older search never overwrites a newer one
+    const { data, error } = await sb.rpc("admin_descriptions", { p_view: desc.view, p_query: desc.q, p_limit: DESC_PAGE, p_offset: fresh ? 0 : desc.rows.length });
+    const box = document.getElementById("dlist");
+    if (seq !== desc.seq || filter !== "descriptions" || !box) return;
+    if (error) { box.innerHTML = '<div class="loading">Couldn\'t load descriptions.</div>'; return toast(error.message, true); }
+    const rows = data || [];
+    if (fresh) { desc.rows = rows; box.innerHTML = ""; } else desc.rows.push(...rows);
+    desc.total = rows.length ? Number(rows[0].total) : fresh ? 0 : desc.rows.length;
+    document.getElementById("dmore")?.remove();
+    box.insertAdjacentHTML("beforeend", rows.map(descCard).join(""));
+    box.querySelectorAll(".dcard:not([data-wired])").forEach(wireDescCard);
+    paintDescList();
+  }
+  function descCard(r) {
+    const text = r.draft ?? r.current_line ?? "", n = Number(r.in_cabinets), w = Number(r.in_wishlists);
+    const src = /^https?:\/\//.test(r.source_url || "") ? ` · <a href="${esc(r.source_url)}" target="_blank" rel="noopener" style="color:var(--accent)">see source</a>` : "";
+    return `<div class="rcard dcard" data-line="${esc(r.line_id)}">
+      ${r.image_url && r.image_url.startsWith("http") ? `<img class="thumb" loading="lazy" src="${esc(r.image_url)}" alt="" />` : '<div class="thumb">no img</div>'}
+      <div class="fields">
+        <div><div class="brand">${esc(r.brand)}</div><div class="line" style="overflow-wrap:anywhere">${esc(r.name)}</div>
+          <div class="cat">${esc(r.category)}${n ? ` · in ${n} cabinet${n === 1 ? "" : "s"}` : ""}${w ? ` · on ${w} wishlist${w === 1 ? "" : "s"}` : ""}${src}</div></div>
+        ${r.note && r.draft ? `<div class="dnote">Check this one: ${esc(r.note)}</div>` : ""}
+        <textarea class="dtext" rows="1" aria-label="Description for ${esc(r.brand)} ${esc(r.name)}" placeholder="What it is, then what it does">${esc(text)}</textarea>
+        ${r.draft && r.current_line ? `<div class="meta">Now: ${esc(r.current_line)}</div>` : ""}
+        <div class="dfoot"><span class="dcount"></span>
+          ${r.draft ? '<button class="btn" data-da="skip">Skip</button>' : ""}
+          <button class="btn primary" data-da="save">${r.draft ? "Approve" : "Save"}</button></div>
+      </div></div>`;
+  }
+  const cleanDesc = (t) => t.replace(/\s+/g, " ").trim();
+  function wireDescCard(card) {
+    card.dataset.wired = "1";
+    const ta = card.querySelector("textarea"), count = card.querySelector(".dcount"), save = card.querySelector('[data-da="save"]');
+    const row = desc.rows.find(r => r.line_id === card.dataset.line);
+    const paint = () => {
+      const t = cleanDesc(ta.value), over = t.length > DESC_MAX;
+      count.textContent = over ? `${t.length - DESC_MAX} over` : `${t.length}/${DESC_MAX}`; count.classList.toggle("over", over);
+      const removing = !t && !row.draft && !!row.current_line;
+      if (!save.dataset.armed) save.textContent = removing ? "Remove" : row.draft ? "Approve" : "Save";
+      save.disabled = over || (!t && !removing) || (!row.draft && t === (row.current_line || ""));
+      ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px";
+    };
+    ta.oninput = () => { delete save.dataset.armed; paint(); }; paint();
+    ta.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); if (!save.disabled) save.click(); } };
+    save.onclick = async () => {
+      if (!cleanDesc(ta.value) && !save.dataset.armed) { save.dataset.armed = "1"; save.textContent = "Tap again to remove"; return; }
+      if (!await saveDesc(card, true)) { paintDescList(); loadDescCounts(); }
+    };
+    const skip = card.querySelector('[data-da="skip"]');
+    if (skip) skip.onclick = async () => {
+      skip.disabled = save.disabled = true;
+      const { error } = await sb.rpc("admin_skip_description", { p_line_id: row.line_id });
+      if (error) { skip.disabled = false; paint(); return toast("Failed: " + error.message, true); }
+      dropDesc(card); toast(row.current_line ? "Skipped, the current line stays" : "Skipped, it's under Missing"); paintDescList(); loadDescCounts();
+    };
+    card._paint = paint;
+  }
+  async function saveDesc(card, loud) {
+    const id = card.dataset.line, t = cleanDesc(card.querySelector("textarea").value), row = desc.rows.find(r => r.line_id === id);
+    card.querySelectorAll("button").forEach(b => b.disabled = true);
+    const { error } = await sb.rpc("admin_save_description", { p_line_id: id, p_text: t });
+    if (error) {
+      card.classList.add("failed"); card.querySelectorAll("button").forEach(b => b.disabled = false); card._paint();
+      if (loud) toast("Failed: " + error.message, true); return error;
+    }
+    card.classList.remove("failed");
+    if (desc.view === "written" && t) { row.current_line = t; card.querySelectorAll("button").forEach(b => b.disabled = false); card._paint(); }
+    else dropDesc(card);
+    if (loud) toast(t ? "Saved ✓" : "Removed"); return null;
+  }
+  function dropDesc(card) {
+    desc.rows = desc.rows.filter(r => r.line_id !== card.dataset.line); desc.total = Math.max(0, desc.total - 1);
+    card.classList.add("gone"); setTimeout(() => card.remove(), 250);
+  }
+  function paintDescList() {
+    const box = document.getElementById("dlist"), bar = document.getElementById("dbar"); if (!box) return;
+    document.getElementById("dmore")?.remove(); document.getElementById("dempty")?.remove();
+    if (!desc.rows.length && desc.total > 0) return void fetchDescs(true);   // cleared a page: bring in the next one
+    if (!desc.rows.length) box.insertAdjacentHTML("beforeend", `<div class="loading" id="dempty">${desc.q.trim() ? "Nothing matches that search" : { review: "No drafts waiting", missing: "Every product has a description", written: "No descriptions yet" }[desc.view]}</div>`);
+    else if (desc.rows.length < desc.total) {
+      box.insertAdjacentHTML("beforeend", `<button class="btn" id="dmore" style="width:100%;min-height:44px">Show more (${desc.total - desc.rows.length} left)</button>`);
+      document.getElementById("dmore").onclick = (e) => { e.currentTarget.disabled = true; fetchDescs(false); };
+    }
+    const n = desc.rows.length;
+    bar.innerHTML = desc.view === "review" && n > 1 ? `<div class="bulkbar"><span class="count">${n} shown</span><button class="btn primary" id="dall" style="min-height:44px">Approve all ${n}</button></div>` : "";
+    const all = document.getElementById("dall");
+    if (all) all.onclick = () => {
+      if (!all.dataset.armed) { all.dataset.armed = "1"; all.textContent = `Tap again to approve ${n}`; setTimeout(() => { if (all.isConnected && all.dataset.armed && !all.disabled) { delete all.dataset.armed; all.textContent = `Approve all ${n}`; } }, 3000); return; }
+      approveAllDescs(all);
+    };
+  }
+  // Approves every card on screen with its text as you left it, 4 at a time. Any that can't be saved stay, outlined red.
+  async function approveAllDescs(btn) {
+    btn.disabled = true;
+    const queue = [...document.querySelectorAll("#dlist .dcard:not(.gone)")], total = queue.length; let done = 0, failed = 0;
+    await Promise.all(Array.from({ length: 4 }, async () => { while (queue.length) {
+      const card = queue.shift(), t = cleanDesc(card.querySelector("textarea").value);
+      if (!t || t.length > DESC_MAX) { failed++; card.classList.add("failed"); }
+      else if (await saveDesc(card, false)) failed++;
+      done++; btn.textContent = `Approving ${done}/${total}…`;
+    } }));
+    toast(`${total - failed} approved${failed ? `, ${failed} need a look (outlined in red)` : " ✓"}`, !!failed);
+    paintDescList(); loadDescCounts();
+  }
+
   // ── Prompts: write, edit and schedule (admins only; RLS enforces it) ──
   // Times are entered in Chicago time. Scheduled + start time passed = live in the app,
   // and the scheduler sends one "New prompt" notification within ~10 minutes.
@@ -856,6 +997,7 @@
 
   function render() {
     if (filter === "review") return renderReview();
+    if (filter === "descriptions") return renderDescriptions();
     if (filter === "prompts") return renderPrompts();
     if (filter === "testers") return renderTesters();
     if (filter === "waitlist") return renderWaitlist();
