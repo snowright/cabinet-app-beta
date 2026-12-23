@@ -120,6 +120,7 @@
       <button class="filter" data-filter="review">Needs review <span id="reviewCount"></span></button>
       <button class="filter" data-filter="prompts">Prompts</button>
       <button class="filter" data-filter="testers">Testers</button>
+      <button class="filter" data-filter="waitlist">Waitlist</button>
       <button class="filter" data-filter="surveys">Surveys</button>
       <span class="stat" id="stat"></span>
       <span class="who" id="who"></span>
@@ -671,6 +672,44 @@
     box.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
+  // ── Waitlist: let people in (admin_waitlist RPC + api/let-in.js) ──
+  const inviteMsg = (link) => `you're in! tap this, hit Accept invite, and make your account: ${link}`;
+  async function renderWaitlist() {
+    const list = document.getElementById("list");
+    list.innerHTML = '<div class="loading">Loading waitlist…</div>';
+    const { data, error } = await sb.rpc("admin_waitlist");
+    if (filter !== "waitlist") return;
+    if (error) { list.innerHTML = ""; return toast(error.message, true); }
+    const rows = data || [];
+    const waiting = rows.filter(r => !r.let_in_at && !r.account_at), letIn = rows.filter(r => r.let_in_at && !r.account_at), joined = rows.filter(r => r.account_at);
+    document.getElementById("stat").innerHTML = `<b>${waiting.length}</b> waiting · <b>${letIn.length}</b> let in · <b>${joined.length}</b> joined`;
+    const row = (r) => `<div class="row" data-id="${r.id}" style="flex-wrap:wrap">
+      <div class="info"><div class="line" style="overflow-wrap:anywhere">${esc(r.email)}</div>
+        <div class="cat">${r.account_at ? `Joined ${ago(r.account_at)}${r.username ? " · @" + esc(r.username) : ""}`
+          : r.let_in_at ? `Let in ${ago(r.let_in_at)} · ${r.email_sent_at ? "emailed " + ago(r.email_sent_at) : "not emailed yet"}` : `On the list ${ago(r.joined_list_at)}`}</div></div>
+      ${r.account_at ? '<span class="status has">Joined</span>'
+        : `<button class="btn${r.let_in_at ? "" : " primary"}" data-wa="in" style="min-height:44px">${r.let_in_at ? (r.email_sent_at ? "Email again" : "Email them") : "Let them in"}</button>`}</div>`;
+    const group = (title, rs) => rs.length ? `<h2 style="font-size:14px;font-weight:600;margin:18px 0 8px">${title}</h2>${rs.map(row).join("")}` : "";
+    list.innerHTML = group("Waiting", waiting) + group("Let in, no account yet", letIn) + group("Joined", joined) || '<div class="loading">Nobody on the waitlist.</div>';
+    list.querySelectorAll('[data-wa="in"]').forEach(btn => btn.onclick = async () => {
+      const el = btn.closest("[data-id]"), label = btn.textContent;
+      btn.disabled = true; btn.textContent = "Sending…";
+      try {
+        const r = await authedFetch("/api/let-in", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: el.dataset.id }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "That didn't go through. Try again.");
+        if (d.sent) { toast("They're in, and the email is on its way ✓"); return renderWaitlist(); }
+        // Let in, but no email went out: give Symone the message to text instead
+        btn.remove();
+        const [w, l] = document.querySelectorAll("#stat b"); if (label === "Let them in") { w.textContent--; l.textContent++; }
+        el.querySelector(".cat").textContent = d.reason === "failed" ? "They're in, but the email didn't send. Text them this:" : "They're in. Email isn't set up yet, so text them this:";
+        el.insertAdjacentHTML("beforeend", `<div style="flex:1 1 100%;display:flex;gap:10px;align-items:center;background:var(--ivory);border-radius:8px;padding:10px 12px"><span style="flex:1;font-size:13px;overflow-wrap:anywhere">${esc(inviteMsg(d.link))}</span><button class="btn" style="min-height:44px">Copy</button></div>`);
+        const copy = el.lastElementChild.querySelector("button");
+        copy.onclick = async () => { try { await navigator.clipboard.writeText(inviteMsg(d.link)); copy.textContent = "Copied ✓"; } catch { toast("Couldn't copy. Press and hold the text instead.", true); } };
+      } catch (e) { btn.disabled = false; btn.textContent = label; toast(e.message, true); }
+    });
+  }
+
   // ── Surveys: edit questions, go live, read answers ──
   const QTYPES = { choice: "Pick one", multi: "Pick any", text: "Written", scale: "1 to 5" };
   async function renderSurveys() {
@@ -748,6 +787,7 @@
     if (filter === "review") return renderReview();
     if (filter === "prompts") return renderPrompts();
     if (filter === "testers") return renderTesters();
+    if (filter === "waitlist") return renderWaitlist();
     if (filter === "surveys") return renderSurveys();
     const list = document.getElementById("list");
     const shown = products.filter(p => filter === "all" || isMissing(p));

@@ -30,7 +30,7 @@ const sb = (path, init = {}) =>
   });
 
 // Returns the admin's user id, or null if the caller isn't a signed-in admin
-async function requireAdmin(req) {
+export async function requireAdmin(req) {
   const auth = req.headers.authorization || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : null;
   if (!token) return null;
