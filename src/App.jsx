@@ -190,7 +190,8 @@ function useCatalog({ query = "", category = null }) {
 }
 const useProductSearch = (query) => useCatalog({ query });
 
-// Sits under a product list: loads the next page just before you reach it.
+// Sits under a product list: loads the next page about two screens early, so a fast swipe doesn't hit the end.
+// Rows after the first page skip the fade-in: fading while you scroll past looks like blank space.
 function LoadMore({ list }) {
   const ref = useRef(null);
   const more = useRef(list.loadMore); more.current = list.loadMore;
@@ -200,7 +201,7 @@ function LoadMore({ list }) {
     // Watch the element that actually scrolls (a tab or a sheet), or "just before" wouldn't work inside it
     let root = ref.current.parentElement;
     while (root && !/(auto|scroll)/.test(getComputedStyle(root).overflowY)) root = root.parentElement;
-    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more.current(); }, { root, rootMargin: "600px 0px" });
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) more.current(); }, { root, rootMargin: "2000px 0px" });
     io.observe(ref.current);
     return () => io.disconnect();
   }, [hasMore, loadingMore, error, results.length]);
@@ -4823,7 +4824,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
                 </div>
                 <CountLine list={browse} />
                 {browse.searching && [1,2,3,4].map(i => <div key={i} className="skeleton" style={{ height: 68, borderRadius: 14, marginBottom: 8 }} />)}
-                {!browse.searching && browse.results.map((product, i) => <ProductCard key={product.id} product={product} index={i % CATALOG_PAGE % 10} owned={addedIds.has(product.id)} onAdd={() => handleAdd(product)} onProductClick={setSelectedProduct} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />)}
+                {!browse.searching && browse.results.map((product, i) => <ProductCard key={product.id} product={product} index={i < CATALOG_PAGE ? i : null} owned={addedIds.has(product.id)} onAdd={() => handleAdd(product)} onProductClick={setSelectedProduct} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />)}
                 <LoadMore list={browse} />
               </div>
             )}
@@ -4844,7 +4845,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
                   <SectionLabel>Products</SectionLabel>
                   {searching && productResults.length === 0 && [1,2,3].map(i => <div key={i} className="skeleton" style={{ height: 68, borderRadius: 14, marginBottom: 8 }} />)}
                   <CountLine list={found} />
-                  {productResults.map((product, i) => <ProductCard key={product.id} product={product} index={i % CATALOG_PAGE % 10} owned={addedIds.has(product.id)} onAdd={() => handleAdd(product)} onProductClick={setSelectedProduct} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />)}
+                  {productResults.map((product, i) => <ProductCard key={product.id} product={product} index={i < CATALOG_PAGE ? i : null} owned={addedIds.has(product.id)} onAdd={() => handleAdd(product)} onProductClick={setSelectedProduct} friendAvatars={friendAvatarsFor(product.id)} repurchaseRate={repurchaseRateFor(product.id)} />)}
                   {activeFilter !== "all" || (userResults.length === 0 && topicResults.length === 0)
                     ? <LoadMore list={found} />
                     : found.hasMore && <button onClick={() => setActiveFilter("products")} style={{ width: "100%", minHeight: 44, background: "none", border: "1.5px solid #E5E0D8", borderRadius: 14, fontSize: 13, color: "#555", cursor: "pointer" }}>See all {countLabel(found)}</button>}
@@ -7198,7 +7199,7 @@ export default function App() {
     if (ownsShade(myProducts, product)) { toast(product.shade ? `${product.shade} is already in your cabinet ✓` : "Already in your cabinet ✓"); return; }
     const carryNote = (product.carryNote || "").trim().slice(0, NOTE_MAX);   // "I got it" brings the wishlist note along
     product = { ...product, user_product_id: undefined, note: carryNote, status: "using", carryNote: undefined };
-    setMyProducts(prev => ownsShade(prev, product) ? prev : [...prev, { ...product, addedAt: new Date().toISOString() }]);
+    setMyProducts(prev => ownsShade(prev, product) ? prev : [{ ...product, addedAt: new Date().toISOString() }, ...prev]);   // newest first, same as a reload
     const viewCabinet = { label: "View", onClick: () => setActiveTab("cabinet") };
 
     if (!authedUser?.id || !product.id) return;
