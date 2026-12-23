@@ -5103,7 +5103,7 @@ function FrontShelf() {
   );
 }
 
-function WaitlistScreen({ onSignIn, note = null }) {
+function WaitlistScreen({ onSignIn, onLetIn, note = null }) {
   const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -5112,6 +5112,9 @@ function WaitlistScreen({ onSignIn, note = null }) {
   const join = async () => {
     if (!valid || busy) return;
     setBusy(true); setErr("");
+    // Already let in from the waitlist (quick-add › Waitlist)? Go straight to the invite instead of a number.
+    const { data: inviter } = await supabase.rpc("waitlist_pass", { p_email: email.trim() });
+    if (inviter && await onLetIn?.(inviter)) return;
     const { data, error } = await supabase.rpc("join_waitlist", { p_email: email.trim(), p_source: "app" });
     setBusy(false);
     if (error) { setErr("That didn't go through. Check the email and try again."); return; }
@@ -6642,6 +6645,14 @@ function AuthGate({ onAuthenticated }) {
     let skipped = false; try { skipped = sessionStorage.getItem("cabinet_install_skip") === "1"; } catch {}
     setScreen(!skipped && browserKind() !== "desktop" ? "install" : "signup");
   };
+  // Someone let in from the waitlist typed their email: open the inviter's link for them. A real page load, so the
+  // Home Screen icon (which copies the page's address) keeps the invite too.
+  const letIn = async (handle) => {
+    const { data } = await supabase.rpc("invite_status", { p_handle: handle });
+    if (!data?.ok) return false;
+    window.location.replace(`/?u=${encodeURIComponent(handle)}`);
+    return true;
+  };
   const inviterFirst = (invite?.display_name || invite?.username || "").split(" ")[0];
   const waitNote = invite?.reason === "full" && inviterFirst ? `${inviterFirst}'s invites are all used for now. Join the waitlist and we'll let you in soon.` : null;
   const [pendingUser, setPendingUser] = useState(null);
@@ -6772,7 +6783,7 @@ function AuthGate({ onAuthenticated }) {
     </div>
   );
 
-  if (screen === "waitlist")     return <WaitlistScreen note={waitNote} onSignIn={() => setScreen("signin")} />;
+  if (screen === "waitlist")     return <WaitlistScreen note={waitNote} onLetIn={letIn} onSignIn={() => setScreen("signin")} />;
   if (screen === "invited")      return <InvitedLanding status={invite} onAccept={acceptInvite} onSignIn={() => setScreen("signin")} />;
   if (screen === "install")      return <InstallScreen kind={browserKind()} onContinue={() => setScreen("signup")} onSignIn={() => setScreen("signin")} />;
   if (screen === "splash")       return <SplashScreen onSignIn={() => setScreen("signin")} onSignUp={() => setScreen("signup")} />;
