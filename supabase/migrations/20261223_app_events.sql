@@ -4,7 +4,7 @@ create table if not exists public.app_events (
   id bigint generated always as identity primary key,
   user_id uuid not null default auth.uid() references public.profiles(id) on delete cascade,
   name text not null check (name in ('prompt_shown','prompt_dismissed','prompt_opened','prompts_pill_opened','answer_started','answer_posted','note_started','note_saved')),
-  via text check (via in ('popup','feed','discover','notification','cabinet','wishlist')),
+  via text check (via in ('popup','feed','discover','notification','bell','cabinet','wishlist')),
   prompt_id uuid references public.prompts(id) on delete cascade,
   created_at timestamptz not null default now()
 );

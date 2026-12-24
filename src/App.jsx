@@ -3207,7 +3207,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
           <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A" }}>
             cabinet<span style={{ fontStyle: "italic", color: "#C8B8A2" }}>.</span>
           </div>
-          <ActivityBell />
+          <ActivityBell prompt={livePrompt} promptData={promptData} me={currentUserId} onOpenPrompt={(id) => setPromptSheet(id)} onAnswerPrompt={(p) => setAnswering(p)} />
         </div>
         <PillScrollRow fadeColor="#FDFAF7">
           {[{ id: "all", label: "All" }, ...CATEGORIES.map(c => ({ id: c.id, label: c.label }))].map(f => (
@@ -3435,7 +3435,7 @@ const activityStore = {
   },
   async load() {
     const { data, error } = await supabase.from("activity")
-      .select("id, actor_id, kind, product_id, comment_id, cabinet_owner_id, thread, body, created_at, read_at")
+      .select("id, actor_id, kind, product_id, comment_id, answer_id, cabinet_owner_id, thread, body, created_at, read_at")
       .order("created_at", { ascending: false }).limit(60);
     if (error) { console.warn("[activity]", error.message); return; }
     const actorIds = [...new Set((data || []).map(a => a.actor_id))];
@@ -3477,9 +3477,102 @@ function useActivity() {
   return { ...st, unreadCount: unread.length, byProduct };
 }
 
-function ActivityBell() {
-  const { unreadCount } = useActivity();
+// ─── PROMPTS IN THE BELL (Dec 23, I35) ───────────────────────────────────────
+// The live prompt gets ONE spot in Activity, and it changes with you:
+//   pin     → you haven't answered: pinned on top until you answer, skip it, or a new prompt replaces it
+//   friends → you skipped it: one line once people you follow have answered
+//   after   → you answered: one line when others answer after you
+const bellKey = (id) => `cabinet_bell_prompt_${id}`;
+const readBell = (id) => { try { return JSON.parse(localStorage.getItem(bellKey(id)) || "{}") || {}; } catch { return {}; } };
+const writeBell = (id, patch) => { try { localStorage.setItem(bellKey(id), JSON.stringify({ ...readBell(id), ...patch })); } catch {} };
+function promptForBell(prompt, data, me, followIds, saved) {
+  if (!prompt || prompt.is_evergreen || !me) return null;
+  const known = answersFor(data.answers, prompt.id).filter(a => data.people[a.user_id]);   // newest first
+  const mine = known.find(a => a.user_id === me);
+  const others = known.filter(a => a.user_id !== me);
+  if (!mine && !saved.skippedAt) return { type: "pin", prompt, list: others, fresh: !saved.seenAt };
+  const list = mine ? others.filter(a => a.created_at > mine.created_at) : others.filter(a => followIds.has(a.user_id));
+  if (!list.length) return null;
+  return { type: mine ? "after" : "friends", prompt, mine, list, at: list[0].created_at, fresh: !saved.seenAt || new Date(list[0].created_at).getTime() > saved.seenAt };
+}
+// The reason to tap: something you both picked, else what someone said, else what they picked
+function bellHook(item, data) {
+  const name = (a) => firstNameOf(data.people[a.user_id]);
+  if (item.mine) {
+    const myIds = new Set(item.mine.product_ids);
+    const brandOf = (id) => (data.products[id]?.brand || "").trim();
+    const myBrands = new Set(item.mine.product_ids.map(brandOf).filter(Boolean));
+    for (const a of item.list) { const id = a.product_ids.find(x => myIds.has(x) && data.products[x]); if (id) return `You and ${name(a)} both picked ${data.products[id].name}`; }
+    for (const a of item.list) { const id = a.product_ids.find(x => myBrands.has(brandOf(x))); if (id) return `You and ${name(a)} both picked something from ${brandOf(id)}`; }
+  }
+  const said = item.list.find(a => (a.note || "").trim());
+  if (said) { const t = said.note.trim(); return `${name(said)}: “${t.length > 80 ? t.slice(0, 78).trimEnd() + "…" : t}”`; }
+  const picks = item.list[0].product_ids.map(id => data.products[id]?.name).filter(Boolean);
+  return picks.length ? `${name(item.list[0])} picked ${picks.slice(0, 2).join(" and ")}` : "";
+}
+const firstNameOf = (p) => (p?.display_name || p?.username || "Someone").split(" ")[0];
+function namesLine(list, people, tail = "") {
+  const b = (t) => <b style={{ fontWeight: 600, color: "#1A1A1A" }}>{t}</b>;
+  const n = list.map(a => firstNameOf(people[a.user_id])), rest = n.length - 2;
+  if (n.length === 1) return <>{b(n[0])}{tail && ` ${tail}`}</>;
+  if (n.length === 2) return <>{b(n[0])} and {b(n[1])}{tail && ` ${tail}`}</>;
+  return <>{b(`${n[0]}, ${n[1]}`)} and {rest} {rest === 1 ? "other" : "others"}{tail && ` ${tail}`}</>;
+}
+const bellInitials = (p) => (p?.display_name || p?.username || "C").slice(0, 2).toUpperCase();
+
+function PromptPin({ item, data, onAnswer, onSkip }) {
+  return (
+    <section aria-label="New prompt" style={{ background: "#F5EEE4", borderRadius: 16, padding: "16px 16px 8px", marginBottom: 20, display: "flex", flexDirection: "column" }}>
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#7A5F3A" }}>PROMPT</div>
+      <div style={{ margin: "2px 0 12px", fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>{item.prompt.question}</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14, fontSize: 13, lineHeight: 1.4, color: "#5F5953" }}>
+        {item.list.length > 0 && <span aria-hidden="true" style={{ display: "flex", flexShrink: 0 }}>
+          {item.list.slice(0, 3).map((a, i) => <span key={a.id} style={{ marginLeft: i ? -10 : 0, display: "flex" }}><Avatar avatarUrl={data.people[a.user_id]?.avatar_url} initials={bellInitials(data.people[a.user_id])} size={28} /></span>)}
+        </span>}
+        <span>{item.list.length ? namesLine(item.list, data.people, "answered") : "Be the first to answer"}</span>
+      </div>
+      <AuthBtn label="Answer" onClick={onAnswer} />
+      <button onClick={onSkip} style={{ height: 44, border: "none", background: "none", color: "#5F5953", fontSize: 13 }}>Skip this one</button>
+    </section>
+  );
+}
+function PromptBellRow({ item, data, onOpen }) {
+  const hook = bellHook(item, data), two = item.list.slice(0, 2);
+  const q = <b style={{ fontWeight: 600, color: "#1A1A1A" }}>{item.prompt.question}</b>;
+  return (
+    <button onClick={onOpen} style={{ display: "flex", alignItems: "flex-start", gap: 12, width: "calc(100% + 24px)", margin: "0 -12px 8px", padding: "14px 12px", border: "none", borderRadius: 14, background: item.fresh ? "#FBF3F6" : "transparent", textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+      <span style={{ width: 8, height: 8, borderRadius: "50%", background: item.fresh ? "#D4006A" : "transparent", flexShrink: 0, marginTop: 16 }} />
+      <span aria-hidden="true" style={{ width: 44, height: 44, position: "relative", flexShrink: 0 }}>
+        {two.map((a, i) => <span key={a.id} style={{ position: "absolute", top: two.length > 1 ? i * 12 : 2, left: two.length > 1 ? i * 12 : 2 }}><Avatar avatarUrl={data.people[a.user_id]?.avatar_url} initials={bellInitials(data.people[a.user_id])} size={two.length > 1 ? 32 : 40} /></span>)}
+      </span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 1.45, color: item.fresh ? "#1A1A1A" : "#555" }}>
+        {item.type === "after" ? <>{namesLine(item.list, data.people, "answered")} {q} after you</> : <>{namesLine(item.list, data.people, item.list.length > 2 ? "you follow answered" : "answered")} {q}</>}
+        {hook && <span style={{ display: "block", marginTop: 6, padding: "8px 12px", borderRadius: 12, background: item.fresh ? "#FFF" : "#F5F1EC", color: "#5F5953", overflowWrap: "anywhere" }}>{hook}</span>}
+        <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+          <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#6E6862" }}>{timeAgo(item.at)}</span>
+          <span style={{ fontWeight: 600, color: "#7A5F3A" }}>{item.type === "after" ? "Compare" : "See answers"}</span>
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function ActivityBell({ prompt = null, promptData = null, me = null, onOpenPrompt, onAnswerPrompt }) {
+  const { unreadCount: activityUnread } = useActivity();
   const [open, setOpen] = useState(false);
+  const follows = useFollowStore();
+  const [, bump] = useState(0);   // skip / seen live in this phone's storage; re-read after a change
+  const item = promptData ? promptForBell(prompt, promptData, me, follows.ids, prompt ? readBell(prompt.id) : {}) : null;
+  const unreadCount = activityUnread + (item?.fresh ? 1 : 0);
+  const seen = () => { if (item) { writeBell(item.prompt.id, { seenAt: Date.now() }); bump(n => n + 1); } };
+  const close = () => { seen(); setOpen(false); };
+  useEffect(() => { if (open && item?.type === "pin") sawPromptCard("bell", item.prompt.id); }, [open, item?.type]);
+  const promptUi = item && { item, data: promptData, seen,
+    answer: () => { close(); openedPrompt("bell", item.prompt.id); onAnswerPrompt?.(item.prompt); },
+    open:   () => { close(); openedPrompt("bell", item.prompt.id); onOpenPrompt?.(item.prompt.id); },
+    skip:   () => { writeBell(item.prompt.id, { skippedAt: Date.now(), seenAt: Date.now() }); logEvent("prompt_dismissed", { via: "bell", promptId: item.prompt.id }); bump(n => n + 1); toast("Skipped. It's still in your Feed"); } };
+  // "Liked your answer" opens the prompt it was for
+  const openAnswer = (answerId) => { const pid = promptData?.answers.find(a => a.id === answerId)?.prompt_id; if (pid) { openedPrompt("bell", pid); onOpenPrompt?.(pid); } };
   return (
     <>
       <button onClick={() => setOpen(true)} aria-label={unreadCount ? `Activity, ${unreadCount} new` : "Activity"}
@@ -3487,13 +3580,14 @@ function ActivityBell() {
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#1A1A1A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
         {unreadCount > 0 && <span style={{ position: "absolute", top: 7, right: 8, width: 10, height: 10, borderRadius: "50%", background: "#D4006A", border: "2px solid #FFF", animation: "popIn 0.3s ease" }} />}
       </button>
-      {open && <ActivitySheet onClose={() => setOpen(false)} />}
+      {open && <ActivitySheet onClose={close} promptUi={promptUi} onOpenAnswer={openAnswer} />}
     </>
   );
 }
 
-function ActivitySheet({ onClose }) {
+function ActivitySheet({ onClose, promptUi = null, onOpenAnswer }) {
   const { items, loaded, unreadCount } = useActivity();
+  const pin = promptUi?.item.type === "pin" ? promptUi : null, group = promptUi && !pin ? promptUi : null;
   // Who you actually follow (not just what you tapped in this sheet), kept in sync with follows made anywhere
   const [followedBack, setFollowedBack] = useState(new Set());
   useEffect(() => {
@@ -3514,6 +3608,7 @@ function ActivitySheet({ onClose }) {
     activityStore.markRead([a.id]);
     onClose();
     if (a.kind === "follow") openProfile(a.actor_id);
+    else if (a.kind === "answer_like") onOpenAnswer?.(a.answer_id);
     else if (a.thread === "wishlist" && a.cabinet_owner_id && a.product_id) openWishItem(a.cabinet_owner_id, a.product_id, { openComments: !!a.comment_id });
     else if (a.kind === "mention" && a.cabinet_owner_id && a.product_id) openProfile(a.cabinet_owner_id, { productId: a.product_id, openComments: !!a.comment_id });
     else if (a.kind === "comment" && a.product_id) appActions.openOwnProduct?.(a.product_id, { openComments: true });
@@ -3561,16 +3656,19 @@ function ActivitySheet({ onClose }) {
     <BottomSheet onClose={onClose} padding="4px 20px 32px">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A" }}>Activity</div>
-        {unreadCount > 0 && <button onClick={() => activityStore.markAll()} style={{ background: "none", border: "none", fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#8B6F47", padding: "12px 4px", cursor: "pointer" }}>Mark all read</button>}
+        {(unreadCount > 0 || group?.item.fresh) && <button onClick={() => { activityStore.markAll(); group?.seen(); }} style={{ background: "none", border: "none", fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#8B6F47", padding: "12px 4px", cursor: "pointer" }}>Mark all read</button>}
       </div>
+      {pin && <PromptPin item={pin.item} data={pin.data} onAnswer={pin.answer} onSkip={pin.skip} />}
       {!loaded
         ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 60, marginBottom: 8 }} />)
-        : items.length === 0
+        : items.length === 0 && !group
           ? <div style={{ textAlign: "center", padding: "32px 12px", color: "#999", fontSize: 13, lineHeight: 1.6 }}>Nothing yet. When people comment on, save, or add from your cabinet, you'll see it here.</div>
           : <>
-              {fresh.length > 0 && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", marginBottom: 8 }}>New</div>}
+              {(fresh.length > 0 || group?.item.fresh) && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", marginBottom: 8 }}>New</div>}
+              {group?.item.fresh && <PromptBellRow item={group.item} data={group.data} onOpen={group.open} />}
               {fresh.map(a => <Row key={a.id} a={a} />)}
-              {earlier.length > 0 && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", margin: "16px 0 8px" }}>Earlier</div>}
+              {(earlier.length > 0 || (group && !group.item.fresh)) && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", margin: "16px 0 8px" }}>Earlier</div>}
+              {group && !group.item.fresh && <PromptBellRow item={group.item} data={group.data} onOpen={group.open} />}
               {earlier.map(a => <Row key={a.id} a={a} />)}
             </>}
     </BottomSheet>
@@ -3585,7 +3683,7 @@ function ActivitySheet({ onClose }) {
 const logEvent = (name, { via = null, promptId = null } = {}) => {
   try { supabase.from("app_events").insert({ name, via, prompt_id: promptId }).then(({ error }) => { if (error) console.warn("[event]", name, error.message); }, () => {}); } catch {}
 };
-let promptVia = "feed";   // where the prompt now open came from: popup | feed | discover | notification
+let promptVia = "feed";   // where the prompt now open came from: popup | feed | discover | notification | bell
 const openedPrompt = (via, promptId) => { promptVia = via; logEvent("prompt_opened", { via, promptId }); };
 const promptCardsSeen = new Set();   // count a card once per app load, not every time the tab opens
 const sawPromptCard = (via, promptId) => { const k = `${via}-${promptId}`; if (promptCardsSeen.has(k)) return; promptCardsSeen.add(k); logEvent("prompt_shown", { via, promptId }); };
