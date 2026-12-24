@@ -64,7 +64,8 @@ const CSS = `
 .dna-slow{stroke-dasharray:.5 1;stroke-dashoffset:-.25;opacity:.7;animation:dnaSlow 3.2s ease infinite}.dna-fast{stroke-dasharray:1 1;opacity:.7;animation:dnaFast 3.2s ease infinite}
 .dna-paint{stroke-dasharray:.72 1;stroke-dashoffset:-.28;animation:dnaPaint 1s .3s ease backwards}
 .dna-flake{animation:dnaFlake .9s ease backwards}.dna-pop{transform-box:fill-box;transform-origin:center;animation:dnaPop .4s ease backwards}
-@media (prefers-reduced-motion: reduce){.dna-flow *{animation:none!important;transition:none!important}}`;
+@keyframes dnaFade{from{opacity:0}}
+@media (prefers-reduced-motion: reduce){.dna-flow *{transition-property:opacity,background-color,border-color!important;animation:none!important}.dna-flow .dna-in,.dna-flow .dna-up{animation:dnaFade .6s ease backwards!important}.dna-flow .dna-sk{animation:dnaSk 1.6s ease infinite!important}}`;
 
 // ── Drawings: one hair, one drop, one job each ──
 const S = { fill: "none", stroke: INK, strokeWidth: 2.5, strokeLinecap: "round", strokeLinejoin: "round" };
@@ -323,6 +324,7 @@ function Face({ url, name, tint, size, ink }) {
 }
 
 // ── The strand: progress while you answer, the loading moment while we match, then your matches step off it ──
+// With Reduce Motion on it still turns, gently, and things fade instead of flying: a still loading screen looks broken.
 // It never waits for data. Faces join when they arrive; until then it turns on its own.
 const RUNGS = 14, STARS = [9, 13, 18];   // the ends nearest the middle carry the matches
 function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, wide = false, narrow = false }) {
@@ -339,7 +341,7 @@ function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, 
   const seatsRef = useRef(seats); seatsRef.current = seats;
   useEffect(() => {
     const el = canvas.current, g = el.getContext("2d"), calm = isCalm();
-    const k = { fill: now.current.fill * RUNGS, big: 0, out: 0, faces: 0, spin: 0, near: 0, joined: 0, landed: false };
+    const k = { fill: now.current.fill * RUNGS, big: 0, out: 0, faces: 0, spin: 0, near: 0, joined: 0, landed: false, show: 1, mode: null };
     let last = performance.now(), raf;
     const mix = (a, b, q) => a + (b - a) * q;
     const draw = (t) => {
@@ -349,15 +351,17 @@ function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, 
       if (!W) return;
       if (el.width !== Math.round(W * d) || el.height !== Math.round(H * d)) { el.width = Math.round(W * d); el.height = Math.round(H * d); }
       g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, W, H);
-      const ease = (ms) => calm ? 1 : 1 - Math.exp(-dt / ms), big = mode === "load" || mode === "message";
+      const fade = (ms) => 1 - Math.exp(-dt / ms), ease = (ms) => calm ? 1 : fade(ms), big = mode === "load" || mode === "message";
+      if (calm && k.mode !== null && k.mode !== mode && mode !== "done") k.show = 0;   // fade between places
+      k.mode = mode; k.show += (1 - k.show) * fade(450); if (calm) el.style.opacity = k.show;
       if (mode === "ask" || mode === "load") { k.out = 0; k.landed = false; }
       k.fill += ((mode === "ask" ? fill * RUNGS : RUNGS) - k.fill) * ease(130);
       k.big += ((big ? 1 : 0) - k.big) * ease(mode === "load" ? 520 : 330);
       k.out += ((mode === "done" ? 1 : 0) - k.out) * ease(330);
-      k.near += ((narrow && mode === "load" ? 1 : 0) - k.near) * ease(mode === "load" ? 420 : 200);
+      k.near += ((narrow && mode === "load" ? 1 : 0) - k.near) * fade(mode === "load" ? 420 : 200);
       k.joined = mode === "ask" || !seatsRef.current.length ? 0 : k.joined + dt;   // ms since the faces arrived
-      k.faces += ((mode !== "ask" && mode !== "message" && seatsRef.current.length ? 1 : 0) - k.faces) * ease(320);
-      k.spin += calm ? 0 : dt * (0.00035 + k.big * 0.00005);
+      k.faces += ((mode !== "ask" && mode !== "message" && seatsRef.current.length ? 1 : 0) - k.faces) * fade(320);
+      k.spin += dt * (calm ? 0.0002 + k.big * 0.0004 : 0.00035 + k.big * 0.0006);   // loading: a turn every 3.3s, or 5.2s with Reduce Motion
       const B = k.big, head = header.current ? header.current.getBoundingClientRect() : null;
       const midY = mix(head ? head.top + head.height / 2 - box.top : 48, H * (mode === "message" ? 0.34 : 0.48), B), amp = mix(9, Math.min(104, H * 0.135), B), len = mix(Math.min(216, W - (wide ? 0 : 170)), 640, B), x0 = W / 2 - len / 2;
       const at = (i, side) => { const a = k.spin * 2 + i * mix(0.62, 0.5, B) + side * Math.PI; return { x: x0 + (len * i) / (RUNGS - 1), y: midY + Math.sin(a) * amp, z: Math.cos(a) }; };
@@ -381,7 +385,7 @@ function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, 
         const o = k.out * k.out * (3 - 2 * k.out), all = [];
         for (let n = 0; n < RUNGS * 2; n++) if (seatsRef.current[n]) all.push({ n, ...at(n >> 1, n & 1) });
         all.sort((a, b) => a.z - b.z).forEach(p => {
-          const s = seatsRef.current[p.n], late = calm ? 1 : Math.max(0, Math.min(1, (k.joined - Math.abs(p.n - 13.5) * 130) / 420)), pop = late * (2 - late), r = (20 + p.z * 5) * k.faces * pop, alpha = 0.55 + (p.z + 1) * 0.225, star = STARS.indexOf(p.n);
+          const s = seatsRef.current[p.n], late = Math.max(0, Math.min(1, (k.joined - Math.abs(p.n - 13.5) * 130) / 420)), pop = late * (2 - late), r = (20 + p.z * 5) * k.faces * pop, alpha = 0.55 + (p.z + 1) * 0.225, star = STARS.indexOf(p.n);
           if (star < 0 || star >= top.length) { const a = alpha * pop * (1 - k.out) * (1 - 0.82 * k.near) * B; if (a > 0.02) face(p.x, p.y, r, s, a, "#F7F5F2"); return; }
           if (k.landed) return;   // the real card has taken over
           const slot = slots.current[star]?.getBoundingClientRect();
@@ -518,7 +522,7 @@ export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDisc
   const finish = async () => {
     const id = ++run.current, live = () => run.current === id, wait = (ms) => new Promise(r => setTimeout(r, ms));
     setMode("load"); setMessage(null); setSlow(false); setPeople(null); setLanded(false); setWord(0); setNarrow(false);
-    const min = wait(isCalm() ? 4000 : 6800);   // long enough to see it happen, however fast the matching is
+    const min = wait(6800), search = wait(4600);   // long enough to see it happen, however fast the matching is
     const tick = setInterval(() => { if (live()) setWord(w => w + 1); else clearInterval(tick); }, 1700);
     const slowTimer = setTimeout(() => { if (live()) setSlow(true); }, 9000);
     const end = () => { clearInterval(tick); clearTimeout(slowTimer); };
@@ -528,8 +532,8 @@ export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDisc
     try {
       found = await Promise.race([loadMatches(user.id, latest.current, brandNames), wait(15000).then(() => { throw new Error("timed out"); })]);
       if (!live()) return end();
-      setPeople(found); faces = wait(isCalm() ? 2400 : 4600);   // from here: faces join one by one, then your matches stand out
-      if (pickTop(found, !!signup).length) wait(isCalm() ? 1200 : 2700).then(() => { if (live()) { clearTimeout(slowTimer); setSlow(false); setNarrow(true); } });
+      setPeople(found); faces = wait(4600);   // from here: faces join one by one, then your matches stand out
+      if (pickTop(found, !!signup).length) Promise.all([search, wait(2700)]).then(() => { if (live()) { clearTimeout(slowTimer); setSlow(false); setNarrow(true); } });
       const invitedBy = signup && found.find(p => p.is_inviter && !p.is_following);
       if (invitedBy && !DNA_PREVIEW) supabase.from("follows").insert({ follower_id: user.id, following_id: invitedBy.user_id }).then(({ error }) => { if (error && error.code !== "23505") console.warn("[inviter follow]", error.message); else ui.followsChanged?.(); });
       const ids = pickTop(found, !!signup).map(p => p.user_id);
