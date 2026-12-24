@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
 import { BeautyDnaFlow, NewDnaCard, showNewDnaCard, DNA_PREVIEW, StrandBar, signupFill, takeDnaStart, dnaBell, seeDnaBell, DnaBellRow, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
+import CabinetBrowse from "./CabinetBrowse.jsx";
 
 // ─── FONTS & GLOBAL STYLES ───────────────────────────────────────────────────
 const GlobalStyles = () => (
@@ -2525,7 +2526,6 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   const [showSettings,     setShowSettings]     = useState(false);
   const [showPrivacy,      setShowPrivacy]      = useState(false);
   const [signingOut,       setSigningOut]       = useState(false);
-  const [activeFilter,     setActiveFilter]     = useState("all");
   const [cabView,          setCabView]          = useState(() => { if (window.__openWishlist) { window.__openWishlist = false; return "wishlist"; } return "cabinet"; });
   const [wishItem,         setWishItem]         = useState(null);
   const myWishlist = useWishlist(user?.id);
@@ -2624,7 +2624,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
           </div>
         )}
 
-        <div role="tablist" style={{ display: "flex", borderBottom: "1.5px solid #EDE9E3", marginBottom: cabView === "cabinet" ? 12 : 0 }}>
+        <div role="tablist" style={{ display: "flex", borderBottom: "1.5px solid #EDE9E3", marginBottom: 0 }}>
           {[{ id: "cabinet", label: `Cabinet · ${activeProducts.length}` }, { id: "wishlist", label: `Wishlist · ${myWishlist.items.length}` }, { id: "posts", label: "Posts" }].map(v => (
             <button key={v.id} role="tab" aria-selected={cabView === v.id} onClick={() => setCabView(v.id)}
               style={{ flex: 1, minHeight: 44, background: "none", border: "none", borderBottom: cabView === v.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, fontSize: 14, fontWeight: cabView === v.id ? 500 : 400, color: cabView === v.id ? "#1A1A1A" : "#767676", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, transition: "all 0.2s", cursor: "pointer" }}>
@@ -2633,15 +2633,6 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
           ))}
         </div>
 
-        {cabView === "cabinet" && <PillScrollRow fadeColor="#FDFAF7">
-          {[{ id: "all", label: `All · ${activeProducts.length}` }, ...CATEGORIES.map(cat => {
-            const count = activeProducts.filter(p => p.category === cat.id).length;
-            if (!count && activeFilter !== cat.id) return null;
-            return { id: cat.id, label: `${cat.label} · ${count}` };
-          }).filter(Boolean)].map(f => (
-            <button key={f.id} onClick={() => setActiveFilter(f.id)} style={{ background: activeFilter === f.id ? "#1A1A1A" : "transparent", border: `1.5px solid ${activeFilter === f.id ? "#1A1A1A" : "#E5E0D8"}`, borderRadius: 20, padding: "5px 12px", fontSize: 10, fontWeight: 500, color: activeFilter === f.id ? "#FFF" : "#888", whiteSpace: "nowrap", fontFamily: "'DM Mono', monospace", flexShrink: 0, cursor: "pointer", transition: "all 0.2s" }}>{f.label}</button>
-          ))}
-        </PillScrollRow>}
       </div>
 
       <div style={{ height: "0.5px", background: "#EDE9E3" }} />
@@ -2651,7 +2642,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
           ? <WishlistGrid userId={user?.id} own onOpen={setWishItem} />
           : cabView === "posts"
           ? <PostsList userId={user?.id} own />
-          : <CabinetGrid products={products} onProductClick={openOwnProduct} isOwn={true} activeFilter={activeFilter} badges={byProduct} />}
+          : <CabinetBrowse products={products} categories={CATEGORIES} style={{ marginTop: -6 }}>{(list) => <CabinetGrid products={list} onProductClick={openOwnProduct} isOwn={true} badges={byProduct} />}</CabinetBrowse>}
       </div>
       {wishItem && <WishlistItemSheet item={wishItem} own wisherId={user?.id} onClose={() => setWishItem(null)} onAddProduct={onAddProduct} />}
 
@@ -3821,12 +3812,14 @@ function WishlistGrid({ userId, own = false, theirName = "", onOpen, ownedIds = 
     </div>
   );
   return (
-    <div style={{ padding: "0 16px" }}>
-      <div style={{ fontSize: 13, color: "#555", lineHeight: 1.5, margin: "0 4px 12px" }}>
-        {own ? "Things you want to try. Tap one when you buy it and it moves into your cabinet." : `What ${theirName} wants to try next.`}
+    <CabinetBrowse products={items} categories={CATEGORIES} style={{ marginTop: own ? -6 : -12 }}>{(list) => (
+      <div style={{ padding: "0 16px" }}>
+        <div style={{ fontSize: 13, color: "#555", lineHeight: 1.5, margin: "0 4px 12px" }}>
+          {own ? "Things you want to try. Tap one when you buy it and it moves into your cabinet." : `What ${theirName} wants to try next.`}
+        </div>
+        <TileGrid items={list} keyOf={it => it.id + it.ownerId} tile={it => <CompactCard product={it} onClick={() => onOpen?.(it)} isOwn={false} owned={!own && ownsItem(ownedIds, it)} />} />
       </div>
-      <TileGrid items={items} keyOf={it => it.id + it.ownerId} tile={it => <CompactCard product={it} onClick={() => onOpen?.(it)} isOwn={false} owned={!own && ownsItem(ownedIds, it)} />} />
-    </div>
+    )}</CabinetBrowse>
   );
 }
 
@@ -4391,24 +4384,50 @@ function PeopleSection({ people, followedIds, onFollowToggle, full = false, onSe
 }
 
 // ─── USER PROFILE VIEW ───────────────────────────────────────────────────────
-// "You're both Combination and warm" (design #17): only what's really shared, header only
-function InCommon({ dna, me, theirName, common = 0 }) {
-  if (!dna || !me) return null;
-  const parts = [];
-  if (realSkin(me.skinType) && realSkin(dna.skin_type) === realSkin(me.skinType)) parts.push(realSkin(me.skinType));
-  if (realTone(me.undertone) && realTone(dna.undertone) === realTone(me.undertone)) parts.push(`${realTone(me.undertone)}-toned`);
-  if (me.hairType && dna.hair_type === me.hairType) parts.push(me.hairSubtype && dna.hair_subtype === me.hairSubtype ? `${me.hairType} ${me.hairSubtype.toUpperCase()}` : me.hairType);
-  if (!parts.length && !common) return null;
-  const line = parts.length ? `You're both ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]}` : `${common} ${common === 1 ? "product" : "products"} in common`;
-  const sub = parts.length && common ? `+ ${common} ${common === 1 ? "product" : "products"} in common` : !me.hairType && dna.hair_type ? `${theirName} is ${dnaHairLabel(dna.hair_type, dna.hair_subtype)} · add your hair to compare` : null;
+// Beauty DNA side by side: what you both have (same green check as the products you share), then what's theirs alone
+function DnaSplit({ dna, me, name }) {
+  if (!dna) return null;
+  const word = (list, v) => list.find(x => x[1] === v)?.[0];
+  const tone = word(UNDERTONES, dna.undertone), thick = word(HAIR_THICKNESS, dna.hair_thickness), curl = (dna.hair_subtype || "").toUpperCase();
+  const both = [], theirs = [];
+  const put = (same, t) => (same ? both : theirs).push(t);
+  if (realSkin(dna.skin_type)) put(realSkin(me?.skinType) === dna.skin_type, `${dna.skin_type} skin`);
+  if (tone) put(realTone(me?.undertone) === dna.undertone, `${tone} undertone`);
+  if (dna.hair_type) {
+    const sameType = me?.hairType === dna.hair_type;
+    const sameThick = !thick || me?.hairThickness === dna.hair_thickness, sameCurl = !curl || (me?.hairSubtype || "").toUpperCase() === curl;
+    const full = [thick, thick ? dna.hair_type.toLowerCase() : dna.hair_type, curl].filter(Boolean).join(" ") + " hair";
+    if (!sameType || (sameThick && sameCurl)) put(sameType, full);
+    else {   // same type, different details: only claim the part that matches
+      both.push(`${dna.hair_type} hair`);
+      const diff = [!sameThick && `${thick} strands`, !sameCurl && `${curl} curl pattern`].filter(Boolean);
+      theirs.push(...diff);
+    }
+  }
+  if (!both.length && !theirs.length) return null;
+  const col = (head, list, shared) => list.length > 0 && (
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={{ fontSize: 13, lineHeight: 1.4, color: "#6B6560", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{head}</div>
+      {list.map(t => (
+        <div key={t} style={{ display: "flex", alignItems: "flex-start", gap: 7, marginTop: 4, fontSize: 15, lineHeight: 1.35, fontWeight: shared ? 500 : 400, color: "#1A1A1A" }}>
+          {shared && <span aria-hidden="true" style={{ width: 18, height: 18, marginTop: 1, borderRadius: 9, flexShrink: 0, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", background: "#E8F3EC", border: "1px solid #9DBFA6" }}><CheckMark size={10} color="#1F5C38" /></span>}
+          <span>{t}</span>
+        </div>
+      ))}
+    </div>
+  );
+  return <div style={{ display: "flex", gap: 16, margin: "0 0 8px" }}>{col("You both have", both, true)}{both.length > 0 && theirs.length > 0 && <div style={{ width: 1, background: "#E5E0D8", flexShrink: 0 }} />}{col(`${name} has`, theirs, false)}</div>;
+}
+// "10 products in common": tap it and the grid below shows just those
+function CommonLine({ items, on, onToggle }) {
+  if (!items.length) return null;
+  const pics = [...items].sort((a, b) => (b.image_url ? 1 : 0) - (a.image_url ? 1 : 0)).slice(0, 3);
   return (
-    <section aria-label="What you have in common" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 16, background: "#1A140F", color: "#FDFAF7", marginBottom: 16, animation: "fadeUp 0.45s cubic-bezier(.22,1,.36,1) .1s both" }}>
-      <span aria-hidden="true" style={{ fontSize: 16, color: "#C8B8A2" }}>✦</span>
-      <span style={{ flex: 1, minWidth: 0 }}>
-        <span style={{ display: "block", fontSize: 14, fontWeight: 600, textTransform: "none" }}>{line}</span>
-        {sub && <span style={{ display: "block", fontSize: 12, color: "#C8B8A2", marginTop: 2 }}>{sub}</span>}
-      </span>
-    </section>
+    <button onClick={onToggle} aria-pressed={on} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 48, padding: 0, background: "none", border: "none", textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+      <span aria-hidden="true" style={{ display: "flex" }}>{pics.map((p, i) => <ProductThumb key={itemKey(p)} product={p} width={32} height={32} radius={16} fontSize={14} style={{ marginLeft: i ? -9 : 0, border: "1px solid #E5E0D8", boxSizing: "border-box" }} />)}</span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 500, color: "#1A1A1A" }}>{items.length} {items.length === 1 ? "product" : "products"} in common</span>
+      <span style={{ fontSize: 14, color: "#6B6560" }}>{on ? "Show all" : "See them"}</span>
+    </button>
   );
 }
 
@@ -4534,15 +4553,10 @@ function FollowedByRow({ userId, onOpen }) {
     return () => { live = false; };
   }, [userId]);
   if (!d || !d.total) return null;
-  const names = d.names || [];
-  const rest = d.total - names.length;
+  const names = d.names || [], rest = d.total - 1;
   return (
-    <button onClick={onOpen} style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 44, background: "none", border: "none", padding: 0, marginBottom: 12, textAlign: "left", cursor: "pointer" }}>
-      <span style={{ flex: 1, fontSize: 13, color: "#555", lineHeight: 1.4 }}>
-        Followed by {names.map((n, i) => <span key={n}>{i > 0 ? (i === names.length - 1 && rest === 0 ? " and " : ", ") : ""}<b style={{ fontWeight: 600, color: "#1A1A1A" }}>{n}</b></span>)}
-        {rest > 0 ? ` and ${rest} ${rest === 1 ? "other" : "others"} you follow` : ""}
-      </span>
-      <span aria-hidden="true" style={{ color: "#999" }}>›</span>
+    <button onClick={onOpen} style={{ display: "block", width: "100%", minHeight: 40, background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif", fontSize: 14, color: "#6B6560", ...oneLine }}>
+      Followed by <span style={{ color: "#1A1A1A" }}>{names[0]}</span>{rest > 0 ? ` and ${rest} ${rest === 1 ? "other" : "others"} you follow` : ""}
     </button>
   );
 }
@@ -4553,7 +4567,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
   const [dna, setDna]                         = useState(null);   // their public Beauty DNA (profiles_public)
   useEffect(() => {
     if (!user.id) return;
-    supabase.from("profiles_public").select("skin_type, undertone, hair_type, hair_subtype, hair_thickness").eq("id", user.id).maybeSingle()
+    supabase.from("profiles_public").select("bio, skin_type, undertone, hair_type, hair_subtype, hair_thickness").eq("id", user.id).maybeSingle()
       .then(({ data, error }) => { if (error) console.warn("[their dna]", error.message); else setDna(data || null); });
   }, [user.id]);
   const [following, setFollowing]             = useState(null);   // null = still checking, so we never show a wrong "Follow"
@@ -4575,6 +4589,8 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [wishItem, setWishItem]               = useState(null);
+  const [onlyBoth, setOnlyBoth]               = useState(false);   // "10 products in common" tapped
+  const bothHave = products.filter((p, i) => p.status !== "discontinued" && ownedIds.has(p.id) && products.findIndex(x => x.id === p.id && x.status !== "discontinued") === i);
 
   // Check if current user already follows this user
   useEffect(() => {
@@ -4669,7 +4685,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.1 }}>{user.name}</div>
           <div style={{ fontSize: 11, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>{user.handle}</div>
         </div>
-        <button onClick={() => shareLink({ handle: user.handle, title: user.name, text: `${user.name}'s cabinet on cabinet.` })} aria-label="Share this cabinet" style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 15, color: "#666", flexShrink: 0 }}>↗</button>
+        <button onClick={() => shareLink({ handle: user.handle, title: user.name, text: `${user.name}'s cabinet on cabinet.` })} aria-label="Share this cabinet" style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 15, color: "#666", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="#555" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 12V3M6.500 6L10 2.500 13.500 6M4 10v6.500h12V10" /></svg></button>
         <button onClick={handleFollowToggle} disabled={following === null} aria-pressed={!!following} style={{ background: following ? "#F0EDE8" : "#1A1A1A", border: "none", borderRadius: 20, padding: "8px 18px", fontSize: 13, fontWeight: 500, color: following ? "#666" : "#FFF", transition: "all 0.2s", flexShrink: 0, opacity: following === null ? 0.4 : 1, minWidth: 92 }}>
           {following === null ? "·····" : following ? "Following" : "Follow"}
         </button>
@@ -4680,7 +4696,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           <div style={{ display: "flex", alignItems: "flex-start", gap: 16, marginBottom: 16 }}>
             <Avatar avatarUrl={user.avatarUrl} initials={user.avatar} size={64} />
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 13, color: "#888", lineHeight: 1.5, marginBottom: 12 }}>{user.bio}</div>
+              <div style={{ fontSize: 13, color: "#888", lineHeight: 1.5, marginBottom: 12 }}>{user.bio || dna?.bio}</div>
               <div style={{ display: "flex", gap: 20 }}>
                 {[
                   { label: "products",  val: loadingProducts ? "—" : products.filter(p => p.status !== "discontinued").length },   // current products, same as Discover and your own cabinet
@@ -4698,12 +4714,12 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
               </div>
             </div>
           </div>
-          <FollowedByRow userId={user.id} onOpen={() => setFollowList("followers")} />
-          {dna && <DNARow skinType={dna.skin_type} undertone={dna.undertone} hairType={dna.hair_type} hairSubtype={dna.hair_subtype} hairThickness={dna.hair_thickness} />}
-          <InCommon dna={dna} me={me} theirName={(user.name || "").split(" ")[0] || "them"} common={loadingProducts ? 0 : products.filter(p => ownedIds.has(p.id)).length} />
+          <DnaSplit dna={dna} me={me} name={(user.name || "").split(" ")[0] || "This person"} />
+          <CommonLine items={bothHave} on={onlyBoth} onToggle={() => { setTab("cabinet"); setOnlyBoth(v => !v); }} />
+          {following === false && <FollowedByRow userId={user.id} onOpen={() => setFollowList("followers")} />}
           <div style={{ display: "flex", gap: 0, borderBottom: "1.5px solid #EDE9E3", marginBottom: 20 }}>
             {[{ id: "cabinet", label: "Cabinet" }, { id: "wishlist", label: "Wishlist" }, { id: "posts", label: "Posts" }].map(t => (
-              <button key={t.id} onClick={() => setTab(t.id)} style={{ flex: 1, background: "none", border: "none", minHeight: 44, padding: 0, fontSize: 14, fontWeight: tab === t.id ? 500 : 400, color: tab === t.id ? "#1A1A1A" : "#767676", borderBottom: tab === t.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, transition: "all 0.2s", cursor: "pointer" }}>{t.id === "wishlist" && <span aria-hidden="true" style={{ color: "#D4006A", fontSize: 13, marginRight: 6 }}>♥</span>}{t.label}</button>
+              <button key={t.id} onClick={() => setTab(t.id)} style={{ flex: 1, background: "none", border: "none", minHeight: 44, padding: 0, fontSize: 14, fontWeight: tab === t.id ? 500 : 400, color: tab === t.id ? "#1A1A1A" : "#767676", borderBottom: tab === t.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, transition: "all 0.2s", cursor: "pointer" }}>{t.id === "wishlist" && <svg width="13" height="13" viewBox="0 0 24 24" fill="#D4006A" aria-hidden="true" style={{ marginRight: 6, verticalAlign: "-1px" }}><path d="M12 21C5 15.500 2 12 2 8a5.500 5.500 0 0 1 10-3 5.500 5.500 0 0 1 10 3c0 4-3 7.500-10 13z" /></svg>}{t.label}</button>
             ))}
           </div>
         </div>
@@ -4711,7 +4727,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
         {tab === "cabinet" && (
           loadingProducts
             ? <div style={{ textAlign: "center", padding: "48px 0", color: "#CCC", fontFamily: "'DM Mono', monospace", fontSize: 11, letterSpacing: "0.08em" }}>loading cabinet…</div>
-            : <CabinetGrid products={products} onProductClick={setSelectedProduct} isOwn={false} ownedIds={ownedIds} />
+            : <CabinetBrowse key={onlyBoth ? "both" : "all"} categories={CATEGORIES} style={{ marginTop: -12 }} products={onlyBoth ? bothHave : products}>{(list) => <CabinetGrid products={list} onProductClick={setSelectedProduct} isOwn={false} ownedIds={ownedIds} />}</CabinetBrowse>
         )}
         {tab === "wishlist" && <WishlistGrid userId={user.id} theirName={(user.name || "").split(" ")[0] || "They"} onOpen={setWishItem} ownedIds={ownedIds} />}
         {tab === "posts" && <PostsList userId={user.id} theirName={(user.name || "").split(" ")[0] || "they"} />}
@@ -6128,8 +6144,7 @@ const SectionHead = ({ title, hint }) => (
 // the next-login agree sheet, the Feed catch-up for missing Beauty DNA, Settings › Privacy & data.
 // Rules: skin concerns are used only after consent (record_consent() stamps it on the server;
 // matching + profiles_public check concerns_consent_at). Bumping CURRENT_TERMS re-shows the agree sheet.
-const CURRENT_TERMS = "1.0-beta";
-const TERMS_EFFECTIVE = "Dec 15, 2026";
+const CURRENT_TERMS = "1.1-beta";   // 1.1 (Dec 24): Privacy Policy only, for the new private Beauty DNA answers. The Terms are still 1.0.
 const UNDERTONES = [["Cool", "cool"], ["Neutral", "neutral"], ["Warm", "warm"], ["Olive", "olive"]];
 const UNDERTONE_DOTS = { cool: "#E8C4BE", neutral: "#E0C3A5", warm: "#D6A465", olive: "#B3A571" };
 const HAIR_PATTERNS = [
@@ -6219,20 +6234,20 @@ function Switch({ on, onChange, labelledBy, disabled = false }) {
 // ── Policies: the short versions in-app; the full text lives at /privacy and /terms ──
 const POLICY = {
   privacy: {
-    title: "Privacy Policy", url: "/privacy",
+    title: "Privacy Policy", url: "/privacy", version: "1.1-beta", effective: "Dec 24, 2026",
     summary: "You control your cabinet. We never sell your personal info for money. Brands only see anonymous trends, and your activity helps our AI unless you turn that off.",
     sections: [
       ["What we collect", "Your account details, the products in your cabinet, notes, rebuy signals, prompt answers, Beauty DNA, who you follow, and how you use the app."],
       ["How we use it", "To run cabinet., match you with cabinets like yours, spot beauty trends, and build and improve our features, including AI. You can turn off AI use in Settings › Privacy & data."],
       ["Who we share it with", "Other members, per your settings. Service providers that run the app. Retailers when you tap a shop link. A brand only when you ask (a sample, a giveaway). Brands and partners otherwise only get aggregated, de-identified trends."],
-      ["Sensitive info", "Your foundation or concealer shade, skin concerns, hair goals, and hair and scalp details are optional and private. Other members can't see those answers. We use your shade and skin concerns only to suggest people like you, and only after you agree. A shade can hint at skin tone and skin concerns can be health information, so we never sell them, license them, or share them with brands. Change or delete them anytime in Edit profile. We don't ask for your skin tone, and we don't collect face scans."],
+      ["Private Beauty DNA", "Your best-match shade, skin concerns, hair goals, and hair and scalp details are optional, and other members can't see them unless you choose to show your skin concerns. We use them only for matching and recommendations. A shade can hint at skin tone and skin concerns can be health information, so we save those only after you agree. We never sell these answers, share them with brands or advertisers, or use them to train AI. Change or delete them anytime in Edit profile. We don't ask for your skin tone or collect face scans."],
       ["Your choices", "Go public or followers-only, hide items, turn off AI use and ads measurement, ask for your data, or delete your account anytime."],
       ["Keeping and deleting", "We keep your info while your account is active and delete or de-identify it within 30 days after you delete your account."],
       ["Changes", "We'll tell you before material changes, and ask first if we want to use data you already shared in a new way."],
     ],
   },
   terms: {
-    title: "Terms of Service", url: "/terms",
+    title: "Terms of Service", url: "/terms", version: "1.0-beta", effective: "Dec 15, 2026",
     summary: "Be real, be kind, and only post what's yours. You own your content; you let cabinet. use it to run and improve the app, including analytics and AI.",
     sections: [
       ["Your account", "You must be 18+. Keep your login safe. One person per account."],
@@ -6253,7 +6268,7 @@ function PolicySheet({ tab: initial = "privacy", onClose }) {
     <BottomSheet onClose={onClose} padding="2px 20px 32px">
       <h2 style={{ margin: "0 0 14px", fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1, color: "#1A1A1A" }}>The fine print<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h2>
       <Segmented label="Policy" options={[["privacy", "Privacy Policy"], ["terms", "Terms"]]} value={tab} onChange={(t) => { setTab(t); setOpen(0); }} />
-      <div style={{ margin: "16px 0 12px", fontSize: 12, color: "#767676" }}>Version {CURRENT_TERMS} · Effective {TERMS_EFFECTIVE}</div>
+      <div style={{ margin: "16px 0 12px", fontSize: 12, color: "#767676" }}>Version {POLICY[tab].version} · Effective {POLICY[tab].effective}</div>
       <div style={{ padding: 16, borderRadius: 16, background: "#F5F1EC", marginBottom: 16, animation: "fadeUp 0.25s ease" }} key={tab}>
         <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>THE SHORT VERSION</div>
         <div style={{ fontSize: 14, lineHeight: 1.55, color: "#1A1A1A" }}>{p.summary}</div>
@@ -6411,6 +6426,7 @@ function AgreeSheet({ user, onDone }) {
   const [policy, setPolicy] = useState(null);
   const oldConcerns = (user?.skinConcerns || []).length > 0 && !user?.concernsConsentAt;
   const [keep, setKeep] = useState(false);
+  const update = !!user?.termsVersion;   // agreed to an earlier version: only show what changed
   const first = (user?.name || "").includes("@") ? "" : (user?.name || "").trim().split(" ")[0];
   const agree = async () => {
     setBusy(true);
@@ -6418,7 +6434,7 @@ function AgreeSheet({ user, onDone }) {
     setBusy(false);
     if (error) { console.warn("[agree]", error.message); toastError("Couldn't save — try again"); return; }
     const now = new Date().toISOString();
-    toast(first ? `You're all set, ${first}. Welcome back.` : "You're all set. Welcome back.");
+    toast(update ? "Thanks. You're all set" : first ? `You're all set, ${first}. Welcome back.` : "You're all set. Welcome back.");
     onDone({ termsVersion: CURRENT_TERMS, termsAgreedAt: now, ...(oldConcerns ? (keep ? { concernsConsentAt: now } : { concernsConsentAt: null, concernsPublic: false }) : {}) });
   };
   const row = (bold, rest) => (
@@ -6432,13 +6448,19 @@ function AgreeSheet({ user, onDone }) {
     <div role="dialog" aria-modal="true" aria-labelledby="agree-title" style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 9999, background: "rgba(26,20,15,0.55)", backdropFilter: "blur(6px)", display: "flex", alignItems: "flex-end" }}>
       <div style={{ width: "100%", maxWidth: 480, margin: "0 auto", background: "#FDFAF7", borderRadius: "24px 24px 0 0", maxHeight: "calc(var(--vvh, 100dvh) - 24px)", overflowY: "auto", padding: "12px 22px calc(18px + env(safe-area-inset-bottom))", animation: "slideUp 0.45s cubic-bezier(.22,1,.36,1)" }}>
         <div aria-hidden="true" style={{ width: 36, height: 4, borderRadius: 2, background: "#E5E0D8", margin: "0 auto 20px" }} />
-        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>WELCOME BACK{first ? `, ${first.toUpperCase()}` : ""}</div>
-        <h2 id="agree-title" style={{ margin: "0 0 8px", fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.05, color: "#1A1A1A" }}>We made it official<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h2>
-        <p style={{ margin: "0 0 16px", fontSize: 14.5, lineHeight: 1.5, color: "#666" }}>cabinet. now has Terms of Service and a Privacy Policy. Here's the short version:</p>
+        <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>{update ? "PRIVACY UPDATE" : `WELCOME BACK${first ? `, ${first.toUpperCase()}` : ""}`}</div>
+        <h2 id="agree-title" style={{ margin: "0 0 8px", fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.05, color: "#1A1A1A" }}>{update ? "New questions, still private" : "We made it official"}<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h2>
+        <p style={{ margin: "0 0 16px", fontSize: 14.5, lineHeight: 1.5, color: "#666" }}>{update ? "Beauty DNA has a few new optional questions, so we updated our Privacy Policy to cover them." : "cabinet. now has Terms of Service and a Privacy Policy. Here's the short version:"}</p>
         <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 16 }}>
+          {update ? <>
+            {row("What's new:", "your best-match foundation or concealer shade, and more about your hair and scalp. Answer only what you want.")}
+            {row("Only for matching.", "Other members can't see these answers. Change or delete them anytime.")}
+            {row("Never sold,", "never shared with brands or advertisers, and never used to train AI.")}
+          </> : <>
           {row("You own your cabinet.", "Edit or delete anything, anytime.")}
           {row("We never sell your personal info.", "Brands only see anonymous trends.")}
           {row("Your activity makes cabinet. smarter,", "including our AI. Turn that off in Settings.")}
+          </>}
         </div>
         {oldConcerns && (
           <div style={{ marginBottom: 16 }}>
@@ -6446,11 +6468,11 @@ function AgreeSheet({ user, onDone }) {
           </div>
         )}
         <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
-          <button onClick={() => setPolicy("terms")} style={ghost}>Read Terms</button>
+          {!update && <button onClick={() => setPolicy("terms")} style={ghost}>Read Terms</button>}
           <button onClick={() => setPolicy("privacy")} style={ghost}>Read Privacy Policy</button>
         </div>
         <AuthBtn label="Agree and continue" onClick={agree} loading={busy} />
-        <p style={{ margin: "10px 0 0", textAlign: "center", fontSize: 12, lineHeight: 1.5, color: "#767676" }}>By tapping, you confirm you're 18+ and agree to the Terms and Privacy Policy. Questions? hello@my-cabinet.app</p>
+        <p style={{ margin: "10px 0 0", textAlign: "center", fontSize: 12, lineHeight: 1.5, color: "#767676" }}>{update ? "By tapping, you agree to the updated Privacy Policy. The Terms haven't changed." : "By tapping, you confirm you're 18+ and agree to the Terms and Privacy Policy."} Questions? hello@my-cabinet.app</p>
       </div>
       {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
     </div>
