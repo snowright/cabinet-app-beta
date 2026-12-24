@@ -5,9 +5,7 @@ begin;
 
 -- 1. New answers -------------------------------------------------------------------------------
 alter table public.profiles
-  add column if not exists skin_tone text check (skin_tone in ('fair','light','medium','tan','deep','rich')),  -- words, not color swatches; as many steps for deep skin as for light
-  add column if not exists skin_tone_public   boolean not null default false,                     -- hidden until they choose to show it
-  add column if not exists skin_tone_consent_at timestamptz,                                      -- stamped by save_skin_tone(), never by the app
+  add column if not exists shade_consent_at   timestamptz,                                      -- stamped by save_shade(), never by the app
   add column if not exists foundation_line_id uuid references public.product_lines(id) on delete set null,  -- with the existing foundation_shade
   add column if not exists hair_porosity      text check (hair_porosity in ('low','medium','high')),
   add column if not exists hair_color         text check (hair_color in ('natural','colored','bleached')),
@@ -15,22 +13,22 @@ alter table public.profiles
 -- profiles only lets people update listed columns, so new ones must be added to that list
 grant update (hair_porosity, hair_color, scalp_type)
   on public.profiles to authenticated;
-revoke update (foundation_shade) on public.profiles from authenticated;   -- tone and shade only through save_skin_tone()
+revoke update (foundation_shade) on public.profiles from authenticated;   -- only through save_shade()
 
--- Skin tone can only be saved with a clear yes. Clearing it wipes the tone, the setting and the consent date.
-create or replace function public.save_skin_tone(p_tone text default null, p_line uuid default null, p_shade text default null, p_show boolean default false, p_consent boolean default false) returns void
+-- Your best-match shade can hint at your skin tone, so it's only saved with a clear yes. Clearing it wipes the shade and the consent date.
+-- We don't ask for or store a skin tone.
+create or replace function public.save_shade(p_line uuid default null, p_shade text default null, p_consent boolean default false) returns void
 language plpgsql security definer set search_path to 'public' as $$
 declare v_shade text := nullif(left(btrim(p_shade), 60), ''); has_shade boolean := p_line is not null and nullif(btrim(p_shade), '') is not null;
 begin
   if auth.uid() is null then raise exception 'sign in first'; end if;
-  if (p_tone is not null or has_shade) and not coalesce(p_consent, false) then raise exception 'consent needed'; end if;
-  update profiles set skin_tone = p_tone, skin_tone_public = p_tone is not null and coalesce(p_show, false),
-    foundation_line_id = case when has_shade then p_line end, foundation_shade = case when has_shade then v_shade end,
-    skin_tone_consent_at = case when p_tone is not null or has_shade then coalesce(skin_tone_consent_at, now()) end
+  if has_shade and not coalesce(p_consent, false) then raise exception 'consent needed'; end if;
+  update profiles set foundation_line_id = case when has_shade then p_line end, foundation_shade = case when has_shade then v_shade end,
+    shade_consent_at = case when has_shade then coalesce(shade_consent_at, now()) end
   where id = auth.uid();
 end $$;
-revoke all on function public.save_skin_tone(text, uuid, text, boolean, boolean) from public, anon;
-grant execute on function public.save_skin_tone(text, uuid, text, boolean, boolean) to authenticated;
+revoke all on function public.save_shade(uuid, text, boolean) from public, anon;
+grant execute on function public.save_shade(uuid, text, boolean) to authenticated;
 
 -- 2. The switchboard: off = collecting, support = nudges ranking, lead = can be the reason on a card ---
 create table if not exists public.dna_traits (
@@ -46,7 +44,7 @@ insert into public.dna_traits (trait, label, category, can_lead, mode) values
   ('hair_pattern','Hair pattern','haircare',true,'lead'),   ('skin_type','Skin type','skincare',true,'support'),
   ('undertone','Undertone','makeup',true,'support'),        ('concerns','Skin concerns','skincare',false,'support'),
   ('hair_goals','Hair goals','haircare',false,'support'),   ('hair_detail','Exact hair pattern','haircare',true,'off'),
-  ('hair_thickness','Hair thickness','haircare',true,'off'),('skin_tone','Skin tone','makeup',true,'off'),
+  ('hair_thickness','Hair thickness','haircare',true,'off'),
   ('shade','Foundation or concealer shade','makeup',true,'off'), ('hair_porosity','Porosity','haircare',false,'off'),
   ('hair_color','Color-treated','haircare',false,'off'),    ('scalp_type','Scalp type','haircare',false,'off')
 on conflict (trait) do nothing;
@@ -57,7 +55,7 @@ language sql immutable set search_path to 'public' as $$
 $$;
 
 -- 3. One list of everyone's answers. The barometer and matching both read this, so they can't disagree. --
--- A hidden skin tone or best-match shade only helps its owner find people who show theirs. It never moves them in
+-- A best-match shade only helps its owner find people with that shade in their cabinet. It never moves them in
 -- anyone else's list, so nobody can work it out by changing their own answer and watching who moves up.
 create or replace function public.dna_values() returns table (user_id uuid, trait text, val text, shown boolean)
 language sql stable security definer set search_path to 'public' as $$
@@ -69,12 +67,11 @@ language sql stable security definer set search_path to 'public' as $$
   union all select id, 'hair_detail', hair_subtype, true from m where hair_subtype is not null
   union all select id, 'hair_thickness', hair_thickness, true from m where hair_thickness is not null
   union all select id, 'hair_goals', g, false from m, unnest(hair_goals) g
-  union all select id, 'skin_tone', skin_tone, skin_tone_public from m where skin_tone is not null and skin_tone_consent_at is not null
   union all select id, 'hair_porosity', hair_porosity, false from m where hair_porosity is not null
   union all select id, 'hair_color', hair_color, false from m where hair_color is not null
   union all select id, 'scalp_type', scalp_type, false from m where scalp_type is not null
   union (select m.id, 'shade', m.foundation_line_id || ':' || shade_key(m.foundation_shade), false from m   -- private: a "best match" shade gives away skin tone
-          where m.foundation_line_id is not null and shade_key(m.foundation_shade) <> '' and m.skin_tone_consent_at is not null
+          where m.foundation_line_id is not null and shade_key(m.foundation_shade) <> '' and m.shade_consent_at is not null
     union select u.user_id, 'shade', l.id || ':' || shade_key(u.shade), true
           from user_products u join m on m.id = u.user_id join products p on p.id = u.product_id join product_lines l on l.id = p.product_line_id
           where u.deleted_at is null and u.status::text <> 'discontinued' and shade_key(u.shade) <> '' and is_complexion(l.name, l.category::text))
@@ -110,7 +107,7 @@ begin
   person as (
     select a.trait, a.user_id, count(distinct b.user_id) filter (where s.n >= 3 and pub.id is not null) as backed
     from v a join dna_traits t on t.trait = a.trait
-    left join v b on b.trait = a.trait and b.val = a.val and b.user_id <> a.user_id and (b.shown or b.trait not in ('skin_tone', 'shade'))
+    left join v b on b.trait = a.trait and b.val = a.val and b.user_id <> a.user_id and (b.shown or b.trait <> 'shade')
     left join pub on pub.id = b.user_id
     left join shelf s on s.user_id = b.user_id and s.category = t.category
     group by 1, 2),
@@ -153,13 +150,13 @@ language sql stable security definer set search_path to 'public' as $$
   owners as (select bid, count(distinct uid) n from item group by 1),
   hit as (   -- shared DNA that is switched on and has 3+ products behind it
     select b.user_id uid, b.trait, min(b.val) val, count(*) n, bool_and(b.shown) shown, t.mode, t.can_lead
-    from v a join v b on b.trait = a.trait and b.val = a.val and b.user_id <> a.user_id and (b.shown or b.trait not in ('skin_tone', 'shade'))
+    from v a join v b on b.trait = a.trait and b.val = a.val and b.user_id <> a.user_id and (b.shown or b.trait <> 'shade')
     join dna_traits t on t.trait = a.trait and t.mode <> 'off'
     join shelf s on s.user_id = b.user_id and s.category = t.category and s.n >= 3
     where a.user_id = auth.uid() group by b.user_id, b.trait, t.mode, t.can_lead),
   dna as (select uid, sum(case when mode = 'lead' and shown then 3 else least(n, 2) end)::int pts from hit group by 1),
   lead as (select distinct on (uid) uid, trait, val from hit where mode = 'lead' and can_lead and shown
-    order by uid, array_position(array['shade','hair_detail','skin_tone','hair_pattern','hair_thickness','undertone','skin_type'], trait)),
+    order by uid, array_position(array['shade','hair_detail','hair_pattern','hair_thickness','undertone','skin_type'], trait)),
   br as (select o.uid, count(distinct o.bid)::int n, (array_agg(b.name order by w.n, b.name))[1] rarest
     from (select distinct uid, bid from item) o join (select distinct bid from item where uid = auth.uid()) mine using (bid)
     join owners w using (bid) join brands b on b.id = o.bid where o.uid <> auth.uid() group by 1),
@@ -177,7 +174,7 @@ language sql stable security definer set search_path to 'public' as $$
     from profiles p cross join me left join dna on dna.uid = p.id left join br on br.uid = p.id left join lead on lead.uid = p.id
     where p.id <> me.id and p.deleted_at is null and not coalesce(p.is_test, false) and p.username is not null and p.cabinet_visibility = 'public')
   select id, username, display_name, avatar_url, in_common, product_count,
-    case lead_trait when 'shade' then 'Wears your shade' when 'skin_tone' then 'Same skin tone as you'
+    case lead_trait when 'shade' then 'Wears your shade'
       when 'hair_detail' then lead_val || ' hair, like you' when 'hair_pattern' then lead_val || ' hair, like you'
       when 'hair_thickness' then 'Same hair thickness as you' when 'undertone' then initcap(lead_val) || ' undertone, like you' when 'skin_type' then lead_val || ' skin, like you'
       else case when brands > 0 then 'You both own ' || rarest when is_featured and featured_note is not null then featured_note
@@ -191,12 +188,4 @@ $$;
 
 revoke all on function public.dna_barometer(), public.set_dna_mode(text, text), public.cabinets_like_mine(integer) from public, anon;
 grant execute on function public.dna_barometer(), public.set_dna_mode(text, text), public.cabinets_like_mine(integer) to authenticated;
--- 6. Other members see a skin tone only when its owner chose to show it
-do $v$ declare def text := pg_get_viewdef('public.profiles_public'::regclass);
-begin
-  if def ~ 'skin_tone' then return; end if;
-  def := regexp_replace(def, '\s+FROM profiles', E',\n    CASE WHEN (skin_tone_public AND skin_tone_consent_at IS NOT NULL) OR id = auth.uid() THEN skin_tone END AS skin_tone\n   FROM profiles');
-  if def !~ 'skin_tone' then raise exception 'profiles_public has changed shape: add skin_tone by hand'; end if;
-  execute 'create or replace view public.profiles_public as ' || def;
-end $v$;
 commit;

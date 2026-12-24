@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
-import { BeautyDnaFlow, NewDnaCard, SkinToneVisibility, showNewDnaCard, DNA_PREVIEW, StrandBar, signupFill, takeDnaStart, dnaBell, seeDnaBell, DnaBellRow, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
+import { BeautyDnaFlow, NewDnaCard, showNewDnaCard, DNA_PREVIEW, StrandBar, signupFill, takeDnaStart, dnaBell, seeDnaBell, DnaBellRow, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
 
 // ─── FONTS & GLOBAL STYLES ───────────────────────────────────────────────────
 const GlobalStyles = () => (
@@ -2315,12 +2315,11 @@ function EditProfileScreen({ user, onClose, onUpdate }) {
             </button>
             <button className="ep-row" onClick={() => setMoreDna(true)} style={{ ...rowStyle("more"), paddingLeft: 60 }}>
               <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, fontWeight: 500 }}>Skin tone and hair details {!answeredNewDna(user) && <AddTag />}</span>
-                <span style={{ display: "block", fontSize: 12.5, color: "#767676" }}>Private unless you choose to show it</span>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, fontWeight: 500 }}>Shade and hair details {!answeredNewDna(user) && <AddTag />}</span>
+                <span style={{ display: "block", fontSize: 12.5, color: "#767676" }}>Private, used only for matching</span>
               </span>
               {chevron}
             </button>
-            <SkinToneVisibility user={user} toastError={toastError} onSaved={(patch) => onUpdate({ ...userNow.current, ...patch })} />
           </div>
           <p style={{ margin: "0 4px 22px", fontSize: 12, lineHeight: 1.45, color: "#767676" }}>Others see skin type, undertone and hair pattern. 🔒 Concerns and hair goals stay private, used only for matching.</p>
 
@@ -6226,7 +6225,7 @@ const POLICY = {
       ["What we collect", "Your account details, the products in your cabinet, notes, rebuy signals, prompt answers, Beauty DNA, who you follow, and how you use the app."],
       ["How we use it", "To run cabinet., match you with cabinets like yours, spot beauty trends, and build and improve our features, including AI. You can turn off AI use in Settings › Privacy & data."],
       ["Who we share it with", "Other members, per your settings. Service providers that run the app. Retailers when you tap a shop link. A brand only when you ask (a sample, a giveaway). Brands and partners otherwise only get aggregated, de-identified trends."],
-      ["Sensitive info", "Skin concerns are optional, private, and used only for matching after you agree. We never sell or license them. We don't collect face scans."],
+      ["Sensitive info", "Your foundation or concealer shade, skin concerns, hair goals, and hair and scalp details are optional and private. Other members can't see those answers. We use your shade and skin concerns only to suggest people like you, and only after you agree. A shade can hint at skin tone and skin concerns can be health information, so we never sell them, license them, or share them with brands. Change or delete them anytime in Edit profile. We don't ask for your skin tone, and we don't collect face scans."],
       ["Your choices", "Go public or followers-only, hide items, turn off AI use and ads measurement, ask for your data, or delete your account anytime."],
       ["Keeping and deleting", "We keep your info while your account is active and delete or de-identify it within 30 days after you delete your account."],
       ["Changes", "We'll tell you before material changes, and ask first if we want to use data you already shared in a new way."],
