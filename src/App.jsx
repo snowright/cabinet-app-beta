@@ -3795,12 +3795,14 @@ function WishlistGrid({ userId, own = false, theirName = "", onOpen, ownedIds = 
     </div>
   );
   return (
-    <div style={{ padding: "0 16px" }}>
-      <div style={{ fontSize: 13, color: "#555", lineHeight: 1.5, margin: "0 4px 12px" }}>
-        {own ? "Things you want to try. Tap one when you buy it and it moves into your cabinet." : `What ${theirName} wants to try next.`}
+    <CabinetBrowse products={items} categories={CATEGORIES} style={{ marginTop: own ? -6 : -12 }}>{(list) => (
+      <div style={{ padding: "0 16px" }}>
+        <div style={{ fontSize: 13, color: "#555", lineHeight: 1.5, margin: "0 4px 12px" }}>
+          {own ? "Things you want to try. Tap one when you buy it and it moves into your cabinet." : `What ${theirName} wants to try next.`}
+        </div>
+        <TileGrid items={list} keyOf={it => it.id + it.ownerId} tile={it => <CompactCard product={it} onClick={() => onOpen?.(it)} isOwn={false} owned={!own && ownsItem(ownedIds, it)} />} />
       </div>
-      <TileGrid items={items} keyOf={it => it.id + it.ownerId} tile={it => <CompactCard product={it} onClick={() => onOpen?.(it)} isOwn={false} owned={!own && ownsItem(ownedIds, it)} />} />
-    </div>
+    )}</CabinetBrowse>
   );
 }
 
@@ -4365,24 +4367,39 @@ function PeopleSection({ people, followedIds, onFollowToggle, full = false, onSe
 }
 
 // ─── USER PROFILE VIEW ───────────────────────────────────────────────────────
-// Their Beauty DNA as one plain sentence; what you share comes first and says so
-function DnaSentence({ dna, me }) {
+// Beauty DNA side by side: what you both have (same green check as the products you share), then what's theirs alone
+function DnaSplit({ dna, me, name }) {
   if (!dna) return null;
-  const tone = UNDERTONES.find(u => u[1] === dna.undertone)?.[0], thick = HAIR_THICKNESS.find(h => h[1] === dna.hair_thickness)?.[0];
-  const hair = dna.hair_type && [thick, dna.hair_type, (dna.hair_subtype || "").toUpperCase()].filter(Boolean).map((w, i) => /\d/.test(w) || !i ? w : w.toLowerCase()).join(" ") + " hair";
-  const parts = [
-    realSkin(dna.skin_type) && { t: `${dna.skin_type} skin`, same: realSkin(me?.skinType) === dna.skin_type },
-    tone && { t: `${tone} undertone`, same: realTone(me?.undertone) === dna.undertone },
-    hair && { t: hair, same: me?.hairType === dna.hair_type },
-  ].filter(Boolean);
-  if (!parts.length) return null;
-  const say = (l) => { const x = l.map((p, i) => i ? p.t[0].toLowerCase() + p.t.slice(1) : p.t); return x.length > 1 ? x.slice(0, -1).join(", ") + " and " + x[x.length - 1] : x[0]; };
-  const same = parts.filter(p => p.same), rest = parts.filter(p => !p.same);
-  return (
-    <p style={{ margin: "0 0 4px", fontSize: 15, lineHeight: 1.45, color: "#6B6560" }}>
-      {same.length > 0 && <span style={{ color: "#1A1A1A" }}>{say(same)}, like you. </span>}{rest.length > 0 && `${say(rest)}.`}
-    </p>
+  const word = (list, v) => list.find(x => x[1] === v)?.[0];
+  const tone = word(UNDERTONES, dna.undertone), thick = word(HAIR_THICKNESS, dna.hair_thickness), curl = (dna.hair_subtype || "").toUpperCase();
+  const both = [], theirs = [];
+  const put = (same, t) => (same ? both : theirs).push(t);
+  if (realSkin(dna.skin_type)) put(realSkin(me?.skinType) === dna.skin_type, `${dna.skin_type} skin`);
+  if (tone) put(realTone(me?.undertone) === dna.undertone, `${tone} undertone`);
+  if (dna.hair_type) {
+    const sameType = me?.hairType === dna.hair_type;
+    const sameThick = !thick || me?.hairThickness === dna.hair_thickness, sameCurl = !curl || (me?.hairSubtype || "").toUpperCase() === curl;
+    const full = [thick, thick ? dna.hair_type.toLowerCase() : dna.hair_type, curl].filter(Boolean).join(" ") + " hair";
+    if (!sameType || (sameThick && sameCurl)) put(sameType, full);
+    else {   // same type, different details: only claim the part that matches
+      both.push(`${dna.hair_type} hair`);
+      const diff = [!sameThick && `${thick} strands`, !sameCurl && `${curl} curl pattern`].filter(Boolean);
+      theirs.push(...diff);
+    }
+  }
+  if (!both.length && !theirs.length) return null;
+  const col = (head, list, shared) => list.length > 0 && (
+    <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={{ fontSize: 13, lineHeight: 1.4, color: "#6B6560", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{head}</div>
+      {list.map(t => (
+        <div key={t} style={{ display: "flex", alignItems: "flex-start", gap: 7, marginTop: 4, fontSize: 15, lineHeight: 1.35, fontWeight: shared ? 500 : 400, color: "#1A1A1A" }}>
+          {shared && <span aria-hidden="true" style={{ width: 18, height: 18, marginTop: 1, borderRadius: 9, flexShrink: 0, boxSizing: "border-box", display: "flex", alignItems: "center", justifyContent: "center", background: "#E8F3EC", border: "1px solid #9DBFA6" }}><CheckMark size={10} color="#1F5C38" /></span>}
+          <span>{t}</span>
+        </div>
+      ))}
+    </div>
   );
+  return <div style={{ display: "flex", gap: 16, margin: "0 0 8px" }}>{col("You both have", both, true)}{both.length > 0 && theirs.length > 0 && <div style={{ width: 1, background: "#E5E0D8", flexShrink: 0 }} />}{col(`${name} has`, theirs, false)}</div>;
 }
 // "10 products in common": tap it and the grid below shows just those
 function CommonLine({ items, on, onToggle }) {
@@ -4679,7 +4696,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
               </div>
             </div>
           </div>
-          <DnaSentence dna={dna} me={me} />
+          <DnaSplit dna={dna} me={me} name={(user.name || "").split(" ")[0] || "This person"} />
           <CommonLine items={bothHave} on={onlyBoth} onToggle={() => { setTab("cabinet"); setOnlyBoth(v => !v); }} />
           {following === false && <FollowedByRow userId={user.id} onOpen={() => setFollowList("followers")} />}
           <div style={{ display: "flex", gap: 0, borderBottom: "1.5px solid #EDE9E3", marginBottom: 20 }}>
