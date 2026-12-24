@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
+import CabinetExplore from "./CabinetExplore.jsx";   // preview branch only (I40)
 
 // ─── FONTS & GLOBAL STYLES ───────────────────────────────────────────────────
 const GlobalStyles = () => (
@@ -462,6 +463,17 @@ function ProductThumb({ product, width = "100%", height = "100%", radius = 0, fo
           </>}
     </div>
   );
+}
+
+// The photo on its own, no box (preview, I40). Same photo choice as ProductThumb: the exact shade first.
+function LoosePhoto({ product }) {
+  const [failed, setFailed] = useState(false);
+  const shadePhoto = useShadePhoto(product.id, product.shade);
+  const src = shadePhoto?.image_url || product.image_url;
+  useEffect(() => { setFailed(false); }, [src]);
+  return src && !failed
+    ? <img src={src} alt="" loading="lazy" onError={() => setFailed(true)} style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }} />
+    : <span style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center", fontSize: 13, lineHeight: 1.2, color: "#5B534B" }}>{product.brand || product.name}</span>;
 }
 
 // ─── COMPACT PRODUCT CARD ────────────────────────────────────────────────────
@@ -4384,11 +4396,10 @@ function InCommon({ dna, me, theirName, common = 0 }) {
   const line = parts.length ? `You're both ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]}` : `${common} ${common === 1 ? "product" : "products"} in common`;
   const sub = parts.length && common ? `+ ${common} ${common === 1 ? "product" : "products"} in common` : !me.hairType && dna.hair_type ? `${theirName} is ${dnaHairLabel(dna.hair_type, dna.hair_subtype)} · add your hair to compare` : null;
   return (
-    <section aria-label="What you have in common" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 16, background: "#1A140F", color: "#FDFAF7", marginBottom: 16, animation: "fadeUp 0.45s cubic-bezier(.22,1,.36,1) .1s both" }}>
-      <span aria-hidden="true" style={{ fontSize: 16, color: "#C8B8A2" }}>✦</span>
+    <section aria-label="What you have in common" style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid #E8E3DC", color: "#1A1A1A", marginBottom: 4 }}>
       <span style={{ flex: 1, minWidth: 0 }}>
         <span style={{ display: "block", fontSize: 14, fontWeight: 600, textTransform: "none" }}>{line}</span>
-        {sub && <span style={{ display: "block", fontSize: 12, color: "#C8B8A2", marginTop: 2 }}>{sub}</span>}
+        {sub && <span style={{ display: "block", fontSize: 13, color: "#6B6560", marginTop: 1 }}>{sub.replace(/^\+ /, "")}</span>}
       </span>
     </section>
   );
@@ -4535,7 +4546,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
   const [dna, setDna]                         = useState(null);   // their public Beauty DNA (profiles_public)
   useEffect(() => {
     if (!user.id) return;
-    supabase.from("profiles_public").select("skin_type, undertone, hair_type, hair_subtype, hair_thickness").eq("id", user.id).maybeSingle()
+    supabase.from("profiles_public").select("bio, skin_type, undertone, hair_type, hair_subtype, hair_thickness").eq("id", user.id).maybeSingle()
       .then(({ data, error }) => { if (error) console.warn("[their dna]", error.message); else setDna(data || null); });
   }, [user.id]);
   const [following, setFollowing]             = useState(null);   // null = still checking, so we never show a wrong "Follow"
@@ -4662,7 +4673,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           <div style={{ display: "flex", alignItems: "flex-start", gap: 16, marginBottom: 16 }}>
             <Avatar avatarUrl={user.avatarUrl} initials={user.avatar} size={64} />
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 13, color: "#888", lineHeight: 1.5, marginBottom: 12 }}>{user.bio}</div>
+              <div style={{ fontSize: 13, color: "#888", lineHeight: 1.5, marginBottom: 12 }}>{user.bio || dna?.bio}</div>
               <div style={{ display: "flex", gap: 20 }}>
                 {[
                   { label: "products",  val: loadingProducts ? "—" : products.filter(p => p.status !== "discontinued").length },   // current products, same as Discover and your own cabinet
@@ -4682,7 +4693,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           </div>
           <FollowedByRow userId={user.id} onOpen={() => setFollowList("followers")} />
           {dna && <DNARow skinType={dna.skin_type} undertone={dna.undertone} hairType={dna.hair_type} hairSubtype={dna.hair_subtype} hairThickness={dna.hair_thickness} />}
-          <InCommon dna={dna} me={me} theirName={(user.name || "").split(" ")[0] || "them"} common={loadingProducts ? 0 : products.filter(p => ownedIds.has(p.id)).length} />
+          <InCommon dna={dna} me={me} theirName={(user.name || "").split(" ")[0] || "them"} common={loadingProducts ? 0 : new Set(products.filter(p => p.status !== "discontinued" && ownedIds.has(p.id)).map(p => p.id)).size} />
           <div style={{ display: "flex", gap: 0, borderBottom: "1.5px solid #EDE9E3", marginBottom: 20 }}>
             {[{ id: "cabinet", label: "Cabinet" }, { id: "wishlist", label: "Wishlist" }, { id: "posts", label: "Posts" }].map(t => (
               <button key={t.id} onClick={() => setTab(t.id)} style={{ flex: 1, background: "none", border: "none", minHeight: 44, padding: 0, fontSize: 14, fontWeight: tab === t.id ? 500 : 400, color: tab === t.id ? "#1A1A1A" : "#767676", borderBottom: tab === t.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, transition: "all 0.2s", cursor: "pointer" }}>{t.id === "wishlist" && <span aria-hidden="true" style={{ color: "#D4006A", fontSize: 13, marginRight: 6 }}>♥</span>}{t.label}</button>
@@ -4693,7 +4704,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
         {tab === "cabinet" && (
           loadingProducts
             ? <div style={{ textAlign: "center", padding: "48px 0", color: "#CCC", fontFamily: "'DM Mono', monospace", fontSize: 11, letterSpacing: "0.08em" }}>loading cabinet…</div>
-            : <CabinetGrid products={products} onProductClick={setSelectedProduct} isOwn={false} ownedIds={ownedIds} />
+            : <CabinetExplore products={products} onProductClick={setSelectedProduct} Photo={LoosePhoto} name={(user.name || "").split(" ")[0] || "them"} hairType={dna?.hair_type} />
         )}
         {tab === "wishlist" && <WishlistGrid userId={user.id} theirName={(user.name || "").split(" ")[0] || "They"} onOpen={setWishItem} ownedIds={ownedIds} />}
         {tab === "posts" && <PostsList userId={user.id} theirName={(user.name || "").split(" ")[0] || "they"} />}
