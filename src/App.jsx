@@ -3169,7 +3169,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
     }
     if (!open) return;
     attentionTried.current = true;
-    const t = setTimeout(open, 1200);   // let the Feed land first
+    const t = setTimeout(() => { if (claimPopup()) open(); }, 1200);   // let the Feed land first
     return () => clearTimeout(t);
   }, [loading, promptData.prompts, survey.loaded, survey.due, openPromptId, openSurveyKey]);
   // Answers from other people, as Feed cards
@@ -3570,6 +3570,19 @@ function ActivitySheet({ onClose }) {
 
 // ─── APP ACTIONS — open a profile / share from anywhere (2026-12-10) ─────────
 // App registers these on mount; any component can call them without prop-drilling.
+// ─── POP-UP GATE (Dec 23, B51) ───────────────────────────────────────────────
+// Every sheet that opens BY ITSELF (prompt, survey, notifications ask, What's new) asks here first.
+// One per visit, none in the visit where you just signed in or finished onboarding, and never on top of
+// something already open. A visit ends after 30 minutes away. Things a person taps never go through this.
+const VISIT_GAP_MS = 30 * 60e3;
+const popups = { used: false, quiet: false, covered: false, hiddenAt: 0 };
+const claimPopup = () => { if (popups.used || popups.quiet || popups.covered) return false; popups.used = true; return true; };
+const quietVisit = () => { popups.quiet = true; };
+if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") { popups.hiddenAt = Date.now(); return; }
+  if (popups.hiddenAt && Date.now() - popups.hiddenAt > VISIT_GAP_MS) { popups.used = false; popups.quiet = false; }
+});
+
 const appActions = { openProfile: null, openOwnProduct: null };
 const openProfile = (userOrId, opts = {}) => appActions.openProfile?.(userOrId, opts);
 // Open one wishlist item from anywhere (bell, push link): the App loads it and shows the wishlist sheet
@@ -6852,13 +6865,13 @@ function AuthGate({ onAuthenticated }) {
   if (screen === "invited")      return <InvitedLanding status={invite} onAccept={acceptInvite} onSignIn={() => setScreen("signin")} />;
   if (screen === "install")      return <InstallScreen kind={browserKind()} onContinue={() => setScreen("signup")} onSignIn={() => setScreen("signin")} />;
   if (screen === "splash")       return <SplashScreen onSignIn={() => setScreen("signin")} onSignUp={() => setScreen("signup")} />;
-  if (screen === "signin")       return <SignInScreen onBack={() => setScreen(home)} onForgot={() => setScreen("forgot")} onSuccess={user => { if (user.onboardingComplete === false) { setPendingUser(user); setScreen("onboarding"); } else onAuthenticated(user); }} />;
+  if (screen === "signin")       return <SignInScreen onBack={() => setScreen(home)} onForgot={() => setScreen("forgot")} onSuccess={user => { if (user.onboardingComplete === false) { setPendingUser(user); setScreen("onboarding"); } else { quietVisit(); onAuthenticated(user); } }} />;
   if (screen === "signup")       return <SignUpScreen onBack={() => setScreen(home)} onSuccess={user => { setPendingUser(user); setScreen("verify"); }} />;
   if (screen === "forgot")       return <ForgotPasswordScreen expired={resetExpired} onBack={() => { setResetExpired(false); setScreen("signin"); }} />;
   if (screen === "verify")       return <VerifyEmailScreen user={pendingUser} onVerified={async () => { await ensureProfileBasics(pendingUser); setScreen("onboarding"); }} />;
   if (screen === "resetPassword") return <ResetPasswordScreen onDone={() => setScreen("signin")} />;
-  if (screen === "catchup") return <OnboardingScreen user={pendingUser} catchUp onComplete={() => onAuthenticated(pendingUser)} />;
-  if (screen === "onboarding") return <OnboardingScreen user={pendingUser} onComplete={(theme, cabinetName) => onAuthenticated({ ...pendingUser, cabinetTheme: theme, cabinetName })} />;
+  if (screen === "catchup") return <OnboardingScreen user={pendingUser} catchUp onComplete={() => { quietVisit(); onAuthenticated(pendingUser); }} />;
+  if (screen === "onboarding") return <OnboardingScreen user={pendingUser} onComplete={(theme, cabinetName) => { quietVisit(); onAuthenticated({ ...pendingUser, cabinetTheme: theme, cabinetName }); }} />;
   return null;
 }
 
@@ -6892,7 +6905,7 @@ function WhatsNew({ blocked = false }) {
       const joined = session?.user?.created_at ? new Date(session.user.created_at).getTime() : 0;
       const seen = (k) => { try { return !!localStorage.getItem(seenKey(k)); } catch { return false; } };
       const due = ANNOUNCEMENTS.find(a => Date.now() >= new Date(a.at).getTime() && !seen(a.key) && joined && joined < new Date(a.at).getTime());
-      if (live && due && !window.__whatsNewShown) { window.__whatsNewShown = true; setCurrent(due); }   // once per visit
+      if (live && due && !window.__whatsNewShown && claimPopup()) { window.__whatsNewShown = true; setCurrent(due); }   // once per visit
     });
     return () => { live = false; };
   }, [blocked, tick, current]);
@@ -6968,7 +6981,7 @@ export default function App() {
     // Asked once per device (a new Home Screen install, like the move to my-cabinet.app, asks again)
     let askedHere = false; try { askedHere = localStorage.getItem("cabinet_notif_asked_here") === "1"; } catch {}
     if (notifPermission() === "default" && isStandalone() && !askedHere) {
-      const t = setTimeout(() => setShowNotifyAsk(true), 2500);
+      const t = setTimeout(() => { if (claimPopup()) setShowNotifyAsk(true); }, 2500);
       return () => clearTimeout(t);
     }
   }, [authedUser?.id]);
@@ -6984,6 +6997,7 @@ export default function App() {
   }, [authedUser?.id]);
   const patchUser = (patch) => setAuthedUser(u => u && ({ ...u, ...patch }));
   const needsAgree = !!authedUser?.extrasLoaded && authedUser.termsVersion !== CURRENT_TERMS;
+  useEffect(() => { if (needsAgree) quietVisit(); }, [needsAgree]);   // the Terms sheet is this visit's one interruption
   const termsSettled = !!authedUser?.extrasFailed || (!!authedUser?.extrasLoaded && !needsAgree);
 
   // Activity: load on sign-in, refresh every 60s and whenever the app comes back to the foreground
@@ -7047,6 +7061,7 @@ export default function App() {
     if (!authedUser?.id) return;
     let pending = null;
     try { pending = JSON.parse(sessionStorage.getItem("cabinet_pending_open") || "null"); sessionStorage.removeItem("cabinet_pending_open"); } catch {}
+    if (pending) quietVisit();
     handlePushOpen(pending);
   }, [authedUser?.id]);
   // App was already open: the service worker hands the link over directly
@@ -7077,7 +7092,12 @@ export default function App() {
       try { standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true; } catch {}
       try { signedIn = Object.keys(localStorage).some(k => k.startsWith("sb-") && k.endsWith("-auth-token")); } catch {}
       if (standalone && signedIn) { window.history.replaceState(null, "", window.location.pathname); return; }
-      try { sessionStorage.setItem("cabinet_pending_link", JSON.stringify({ u, p: params.get("p") })); } catch {}
+      // B50 (Dec 23): ?u is also there when nobody tapped a link: index.html puts a saved invite back for anyone
+      // signed out, and the Home Screen icon carries it. Opening it after sign-in dropped returning members on the
+      // inviter's cabinet. Now: a cabinet link opens only if you're already signed in, a product link also waits
+      // through sign-in, and an invite only says who invited you. Everyone else lands on the Feed.
+      const tapped = !standalone && !window.__inviteRestored;
+      if (tapped && (signedIn || params.get("p"))) try { sessionStorage.setItem("cabinet_pending_link", JSON.stringify({ u, p: params.get("p") })); } catch {}
       try { localStorage.setItem(INVITE_KEY, JSON.stringify({ u: u.toLowerCase().replace(/[^a-z0-9_]/g, ""), p: params.get("p") || null })); } catch {}
       // Signed out: leave ?u in the address. Instagram's "Open in browser" (and copying the link) passes on
       // the current address, so cleaning it here dropped the invite and landed people on the waitlist.
@@ -7128,6 +7148,7 @@ export default function App() {
     if (!authedUser?.id) return;
     let pending = null;
     try { pending = JSON.parse(sessionStorage.getItem("cabinet_pending_link") || "null"); sessionStorage.removeItem("cabinet_pending_link"); } catch {}
+    if (pending?.u) quietVisit();   // they came to see something: nothing pops up over it
     if (pending?.u) setTimeout(() => openProfile({ username: pending.u }, { productId: pending.p }), 300);
   }, [authedUser?.id]);
 
@@ -7421,6 +7442,7 @@ export default function App() {
   );
 
   if (!authedUser) return shell(<AuthGate onAuthenticated={handleAuthenticated} />);
+  popups.covered = !!(profileView || wishOpen || showAddModal || activeTab !== "feed");
   const wishSheet = wishOpen && <WishlistItemSheet key={wishOpen.ownerId + wishOpen.item.id} item={wishOpen.item} own={wishOpen.own} wisherId={wishOpen.ownerId} listOwnerName={wishOpen.name}
     openComments={wishOpen.openComments} onClose={() => setWishOpen(null)} onAddProduct={handleAddProduct} ownedIds={ownedIndex(myProducts)} />;
 

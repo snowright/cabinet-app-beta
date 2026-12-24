@@ -23,6 +23,7 @@
             var s = JSON.parse(localStorage.getItem("cabinet_invite") || "null");
             if (!s || !s.u) return;
             q.set("u", s.u); if (s.p) q.set("p", s.p);
+            window.__inviteRestored = true;   // put back by us, not tapped: the app must not open that cabinet
           } catch (e) { return; }
         } else return;
         history.replaceState(null, "", "/?" + q + location.hash);
