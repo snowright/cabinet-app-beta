@@ -4374,27 +4374,38 @@ function PeopleSection({ people, followedIds, onFollowToggle, full = false, onSe
 }
 
 // ─── USER PROFILE VIEW ───────────────────────────────────────────────────────
-// "You're both Combination and warm" (design #17): only what's really shared, header only
-function InCommon({ dna, me, theirName, common = 0 }) {
-  if (!dna || !me) return null;
-  const parts = [];
-  if (realSkin(me.skinType) && realSkin(dna.skin_type) === realSkin(me.skinType)) parts.push(realSkin(me.skinType));
-  if (realTone(me.undertone) && realTone(dna.undertone) === realTone(me.undertone)) parts.push(`${realTone(me.undertone)}-toned`);
-  if (me.hairType && dna.hair_type === me.hairType) parts.push(me.hairSubtype && dna.hair_subtype === me.hairSubtype ? `${me.hairType} ${me.hairSubtype.toUpperCase()}` : me.hairType);
-  if (!parts.length && !common) return null;
-  const line = parts.length ? `You're both ${parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1] : parts[0]}` : `${common} ${common === 1 ? "product" : "products"} in common`;
-  const sub = parts.length && common ? `+ ${common} ${common === 1 ? "product" : "products"} in common` : !me.hairType && dna.hair_type ? `${theirName} is ${dnaHairLabel(dna.hair_type, dna.hair_subtype)} · add your hair to compare` : null;
+// Their Beauty DNA as one plain sentence; what you share comes first and says so
+function DnaSentence({ dna, me }) {
+  if (!dna) return null;
+  const tone = UNDERTONES.find(u => u[1] === dna.undertone)?.[0], thick = HAIR_THICKNESS.find(h => h[1] === dna.hair_thickness)?.[0];
+  const hair = dna.hair_type && [thick, dna.hair_type, (dna.hair_subtype || "").toUpperCase()].filter(Boolean).map((w, i) => /\d/.test(w) || !i ? w : w.toLowerCase()).join(" ") + " hair";
+  const parts = [
+    realSkin(dna.skin_type) && { t: `${dna.skin_type} skin`, same: realSkin(me?.skinType) === dna.skin_type },
+    tone && { t: `${tone} undertone`, same: realTone(me?.undertone) === dna.undertone },
+    hair && { t: hair, same: me?.hairType === dna.hair_type },
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  const say = (l) => { const x = l.map((p, i) => i ? p.t[0].toLowerCase() + p.t.slice(1) : p.t); return x.length > 1 ? x.slice(0, -1).join(", ") + " and " + x[x.length - 1] : x[0]; };
+  const same = parts.filter(p => p.same), rest = parts.filter(p => !p.same);
   return (
-    <section aria-label="What you have in common" style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid #E8E3DC", color: "#1A1A1A", marginBottom: 4 }}>
-      <span style={{ flex: 1, minWidth: 0 }}>
-        <span style={{ display: "block", fontSize: 14, fontWeight: 600, textTransform: "none" }}>{line}</span>
-        {sub && <span style={{ display: "block", fontSize: 13, color: "#6B6560", marginTop: 1 }}>{sub.replace(/^\+ /, "")}</span>}
-      </span>
-    </section>
+    <p style={{ margin: "0 0 4px", fontSize: 15, lineHeight: 1.45, color: "#6B6560" }}>
+      {same.length > 0 && <span style={{ color: "#1A1A1A" }}>{say(same)}, like you. </span>}{rest.length > 0 && `${say(rest)}.`}
+    </p>
+  );
+}
+// "10 products in common": tap it and the grid below shows just those
+function CommonLine({ items, on, onToggle }) {
+  if (!items.length) return null;
+  const pics = [...items].sort((a, b) => (b.image_url ? 1 : 0) - (a.image_url ? 1 : 0)).slice(0, 3);
+  return (
+    <button onClick={onToggle} aria-pressed={on} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 48, padding: 0, background: "none", border: "none", textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+      <span aria-hidden="true" style={{ display: "flex" }}>{pics.map((p, i) => <ProductThumb key={itemKey(p)} product={p} width={32} height={32} radius={16} fontSize={14} style={{ marginLeft: i ? -9 : 0, border: "1px solid #E5E0D8", boxSizing: "border-box" }} />)}</span>
+      <span style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: 500, color: "#1A1A1A" }}>{items.length} {items.length === 1 ? "product" : "products"} in common</span>
+      <span style={{ fontSize: 14, color: "#6B6560" }}>{on ? "Show all" : "See them"}</span>
+    </button>
   );
 }
 
-// ─── FOLLOWERS / FOLLOWING (Dec 17, F42) ─────────────────────────────────────
 // Tap a profile's counts → this list, sorted by most in common with you (products, then brands).
 // "In common" is counted in the database only for cabinets you're allowed to see.
 function inCommonLine(r) {
@@ -4516,15 +4527,10 @@ function FollowedByRow({ userId, onOpen }) {
     return () => { live = false; };
   }, [userId]);
   if (!d || !d.total) return null;
-  const names = d.names || [];
-  const rest = d.total - names.length;
+  const names = d.names || [], rest = d.total - 1;
   return (
-    <button onClick={onOpen} style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", minHeight: 44, background: "none", border: "none", padding: 0, marginBottom: 12, textAlign: "left", cursor: "pointer" }}>
-      <span style={{ flex: 1, fontSize: 13, color: "#555", lineHeight: 1.4 }}>
-        Followed by {names.map((n, i) => <span key={n}>{i > 0 ? (i === names.length - 1 && rest === 0 ? " and " : ", ") : ""}<b style={{ fontWeight: 600, color: "#1A1A1A" }}>{n}</b></span>)}
-        {rest > 0 ? ` and ${rest} ${rest === 1 ? "other" : "others"} you follow` : ""}
-      </span>
-      <span aria-hidden="true" style={{ color: "#999" }}>›</span>
+    <button onClick={onOpen} style={{ display: "block", width: "100%", minHeight: 40, background: "none", border: "none", padding: 0, textAlign: "left", cursor: "pointer", fontFamily: "'Jost', sans-serif", fontSize: 14, color: "#6B6560", ...oneLine }}>
+      Followed by <span style={{ color: "#1A1A1A" }}>{names[0]}</span>{rest > 0 ? ` and ${rest} ${rest === 1 ? "other" : "others"} you follow` : ""}
     </button>
   );
 }
@@ -4557,6 +4563,8 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [selectedProduct, setSelectedProduct] = useState(null);
   const [wishItem, setWishItem]               = useState(null);
+  const [onlyBoth, setOnlyBoth]               = useState(false);   // "10 products in common" tapped
+  const bothHave = products.filter((p, i) => p.status !== "discontinued" && ownedIds.has(p.id) && products.findIndex(x => x.id === p.id && x.status !== "discontinued") === i);
 
   // Check if current user already follows this user
   useEffect(() => {
@@ -4651,7 +4659,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
           <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.1 }}>{user.name}</div>
           <div style={{ fontSize: 11, color: "#AAA", fontFamily: "'DM Mono', monospace" }}>{user.handle}</div>
         </div>
-        <button onClick={() => shareLink({ handle: user.handle, title: user.name, text: `${user.name}'s cabinet on cabinet.` })} aria-label="Share this cabinet" style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 15, color: "#666", flexShrink: 0 }}>↗</button>
+        <button onClick={() => shareLink({ handle: user.handle, title: user.name, text: `${user.name}'s cabinet on cabinet.` })} aria-label="Share this cabinet" style={{ background: "#F0EDE8", border: "none", borderRadius: "50%", width: 36, height: 36, fontSize: 15, color: "#666", flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "center" }}><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="#555" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 12V3M6.500 6L10 2.500 13.500 6M4 10v6.500h12V10" /></svg></button>
         <button onClick={handleFollowToggle} disabled={following === null} aria-pressed={!!following} style={{ background: following ? "#F0EDE8" : "#1A1A1A", border: "none", borderRadius: 20, padding: "8px 18px", fontSize: 13, fontWeight: 500, color: following ? "#666" : "#FFF", transition: "all 0.2s", flexShrink: 0, opacity: following === null ? 0.4 : 1, minWidth: 92 }}>
           {following === null ? "·····" : following ? "Following" : "Follow"}
         </button>
@@ -4680,12 +4688,12 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
               </div>
             </div>
           </div>
-          <FollowedByRow userId={user.id} onOpen={() => setFollowList("followers")} />
-          {dna && <DNARow skinType={dna.skin_type} undertone={dna.undertone} hairType={dna.hair_type} hairSubtype={dna.hair_subtype} hairThickness={dna.hair_thickness} />}
-          <InCommon dna={dna} me={me} theirName={(user.name || "").split(" ")[0] || "them"} common={loadingProducts ? 0 : new Set(products.filter(p => p.status !== "discontinued" && ownedIds.has(p.id)).map(p => p.id)).size} />
+          <DnaSentence dna={dna} me={me} />
+          <CommonLine items={bothHave} on={onlyBoth} onToggle={() => { setTab("cabinet"); setOnlyBoth(v => !v); }} />
+          {following === false && <FollowedByRow userId={user.id} onOpen={() => setFollowList("followers")} />}
           <div style={{ display: "flex", gap: 0, borderBottom: "1.5px solid #EDE9E3", marginBottom: 20 }}>
             {[{ id: "cabinet", label: "Cabinet" }, { id: "wishlist", label: "Wishlist" }, { id: "posts", label: "Posts" }].map(t => (
-              <button key={t.id} onClick={() => setTab(t.id)} style={{ flex: 1, background: "none", border: "none", minHeight: 44, padding: 0, fontSize: 14, fontWeight: tab === t.id ? 500 : 400, color: tab === t.id ? "#1A1A1A" : "#767676", borderBottom: tab === t.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, transition: "all 0.2s", cursor: "pointer" }}>{t.id === "wishlist" && <span aria-hidden="true" style={{ color: "#D4006A", fontSize: 13, marginRight: 6 }}>♥</span>}{t.label}</button>
+              <button key={t.id} onClick={() => setTab(t.id)} style={{ flex: 1, background: "none", border: "none", minHeight: 44, padding: 0, fontSize: 14, fontWeight: tab === t.id ? 500 : 400, color: tab === t.id ? "#1A1A1A" : "#767676", borderBottom: tab === t.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, transition: "all 0.2s", cursor: "pointer" }}>{t.id === "wishlist" && <svg width="13" height="13" viewBox="0 0 24 24" fill="#D4006A" aria-hidden="true" style={{ marginRight: 6, verticalAlign: "-1px" }}><path d="M12 21C5 15.500 2 12 2 8a5.500 5.500 0 0 1 10-3 5.500 5.500 0 0 1 10 3c0 4-3 7.500-10 13z" /></svg>}{t.label}</button>
             ))}
           </div>
         </div>
@@ -4693,7 +4701,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
         {tab === "cabinet" && (
           loadingProducts
             ? <div style={{ textAlign: "center", padding: "48px 0", color: "#CCC", fontFamily: "'DM Mono', monospace", fontSize: 11, letterSpacing: "0.08em" }}>loading cabinet…</div>
-            : <CabinetBrowse products={products}>{(list) => <CabinetGrid products={list} onProductClick={setSelectedProduct} isOwn={false} ownedIds={ownedIds} />}</CabinetBrowse>
+            : <CabinetBrowse key={onlyBoth ? "both" : "all"} products={onlyBoth ? bothHave : products}>{(list) => <CabinetGrid products={list} onProductClick={setSelectedProduct} isOwn={false} ownedIds={ownedIds} />}</CabinetBrowse>
         )}
         {tab === "wishlist" && <WishlistGrid userId={user.id} theirName={(user.name || "").split(" ")[0] || "They"} onOpen={setWishItem} ownedIds={ownedIds} />}
         {tab === "posts" && <PostsList userId={user.id} theirName={(user.name || "").split(" ")[0] || "they"} />}
