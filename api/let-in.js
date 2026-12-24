@@ -5,7 +5,7 @@ import { requireAdmin } from "./save-image.js";
 const SUPABASE_URL = "https://zailubkqzouvjauodmrk.supabase.co";
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const RESEND_KEY = process.env.RESEND_API_KEY;
-const FROM = "cabinet. <hello@my-cabinet.app>";
+const FROM = "Symone from cabinet. <hello@my-cabinet.app>";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const sb = (path, init = {}) => fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
@@ -15,8 +15,9 @@ const read = async (path) => { const r = await sb(path); if (!r.ok) throw new Er
 const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 export function inviteEmail(first, link) {
-  const subject = "You're in. Your cabinet is ready";
-  const text = `Hi,\n\nYou joined the cabinet. waitlist, and your spot just opened up. You can make your account now:\n\n${link}\n\nTap Accept invite and sign up with any email you like. Then add a few products you actually use, and you'll see who shares your taste.\n\nSee you in there,\n${first}`;
+  const subject = "You're in. Come see my cabinet";
+  const optOut = "Not interested anymore? Just reply and I'll take you off the list.";
+  const text = `Hi,\n\nYou joined the cabinet. waitlist, and your spot just opened up. You can make your account now:\n\n${link}\n\nTap Accept invite and sign up with any email you like. Then add a few products you actually use, and you'll see who shares your taste.\n\nSee you in there,\n${first}\n\n${optOut}`;
   const p = (t) => `<p style="margin:0 0 18px;font-size:16px;line-height:1.55;color:#1A1A1A">${t}</p>`;
   const html = `<div style="background:#FDFAF7;padding:36px 20px;font-family:Helvetica,Arial,sans-serif"><div style="max-width:440px;margin:0 auto">
 <div style="font-family:Georgia,serif;font-size:28px;font-weight:600;color:#1A1A1A;margin-bottom:28px">cabinet<i style="color:#C8B8A2">.</i></div>
@@ -24,6 +25,7 @@ ${p("Hi,")}${p("You joined the cabinet. waitlist, and your spot just opened up. 
 <a href="${esc(link)}" style="display:block;background:#1A1A1A;color:#FFFFFF;text-decoration:none;text-align:center;font-size:16px;font-weight:600;padding:16px;border-radius:14px;margin:0 0 22px">Open your invite</a>
 ${p("Tap Accept invite and sign up with any email you like. Then add a few products you actually use, and you'll see who shares your taste.")}
 ${p(`See you in there,<br>${esc(first)}`)}
+<p style="margin:0;font-size:13px;line-height:1.5;color:#6F675C">${optOut}</p>
 </div></div>`;
   return { subject, text, html };
 }
