@@ -1,6 +1,6 @@
-// PREVIEW ONLY (I40): the cabinet still opens on every product. One line of words narrows the same grid in place.
-// Canvas: https://claude.ai/artifact/P4PmiruuV6nDc6dsmdwtLX. Reads what the profile already loaded; writes nothing.
-import { useMemo, useState } from "react";
+// PREVIEW ONLY (I40): the category pills, the same on every cabinet, with a lighter row of sub-pills for what's inside.
+// Canvas: https://claude.ai/artifact/P4PmiruuV6nDc6dsmdwtLX. Reads what's already loaded; writes nothing.
+import { useEffect, useMemo, useRef, useState } from "react";
 
 // The catalog only knows broad categories, so the kind is read from the product's name. First match wins.
 const RULES = {
@@ -11,44 +11,50 @@ const RULES = {
   bodycare: [["hand|foot", "Hand + foot"], ["wash|shower|scrub|\\bbar\\b", "Wash + scrub"], [".", "Body lotion"]],
   fragrance: [[".", "Fragrance"]], supplements: [[".", "Wellness"]], tools: [[".", "Tools"]],
 };
-const PLACE = { Foundation: "Face", Concealer: "Face", Powder: "Face", "Setting spray": "Face", Primer: "Face", "Other makeup": "Face", Blush: "Cheeks", "Bronzer + contour": "Cheeks", Highlighter: "Cheeks", Eyes: "Eyes", Brows: "Eyes", Mascara: "Eyes", Lips: "Lips" };
-const CAT_PLACE = { skincare: "Skin", haircare: "Hair", bodycare: "Body", supplements: "Body", fragrance: "Scent" };
-const MAKEUP = ["Face", "Cheeks", "Eyes", "Lips"];
-const WORDS = [["All", null], ["Makeup", "makeup"], ["Skin", "Skin"], ["Hair", "Hair"], ["Body", "Body"], ["Scent", "Scent"], ["Tools", "Tools"]];
+const kindName = (k) => ({ Eyes: "Shadow + liner", Lips: "Lipstick + liner" })[k] || k;
+const kindOf = (p) => (RULES[p.category] || RULES.tools).find(([re]) => new RegExp(re).test((p.name || "").toLowerCase()))[1];
 
-function Word({ label, on, onClick }) {
+function Pill({ label, on, sub, onClick }) {
+  const ref = useRef(null);
+  // A pill half hidden at the edge slides into view when picked
+  useEffect(() => { if (on) ref.current?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" }); }, [on]);
+  // Same look as the pills on your own cabinet today; the button around each is taller, so it's easier to tap
+  const look = sub ? { background: on ? "#E3D3BD" : "#EFE9E0", border: `1.5px solid ${on ? "#8B6F47" : "#EFE9E0"}`, color: on ? "#1A1A1A" : "#6B5F56" }
+    : { background: on ? "#1A1A1A" : "transparent", border: `1.5px solid ${on ? "#1A1A1A" : "#E5E0D8"}`, color: on ? "#FFF" : "#888" };
   return (
-    <button onClick={onClick} aria-pressed={on} style={{ background: "none", border: "none", minHeight: 44, padding: "0 4px", fontFamily: "'Jost', sans-serif", fontSize: 15, fontWeight: on ? 500 : 400, color: on ? "#1A1A1A" : "#6B6560", cursor: "pointer" }}>
-      <span style={{ paddingBottom: 3, borderBottom: `1.5px solid ${on ? "#1A1A1A" : "transparent"}`, transition: "border-color .2s" }}>{label}</span>
+    <button ref={ref} onClick={onClick} aria-pressed={on} style={{ background: "none", border: "none", padding: 0, height: 40, flexShrink: 0, display: "flex", alignItems: "center", cursor: "pointer" }}>
+      <span style={{ boxSizing: "border-box", display: "flex", alignItems: "center", borderRadius: 20, padding: "5px 12px", fontFamily: "'DM Mono', monospace", fontSize: 10, fontWeight: 500, whiteSpace: "nowrap", transition: "background .2s, border-color .2s, color .2s", ...look }}>{label}</span>
     </button>
   );
 }
+const Row = ({ children, style }) => (
+  <div style={{ position: "relative", ...style }}>
+    <div style={{ display: "flex", gap: 6, overflowX: "auto", scrollbarWidth: "none", padding: "0 40px 0 16px" }}>{children}</div>
+    <span aria-hidden="true" style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: 40, background: "linear-gradient(to right, rgba(247,245,242,0), #F7F5F2)", pointerEvents: "none" }} />
+  </div>
+);
 
 // children(list) draws the grid, so the cards are the app's own
-export default function CabinetBrowse({ products, children }) {
-  const [at, setAt] = useState(null);
-  const items = useMemo(() => products.map(p => {
-    const kind = (RULES[p.category] || RULES.tools).find(([re]) => new RegExp(re).test((p.name || "").toLowerCase()))[1];
-    return { p, kind, place: p.category === "makeup" ? PLACE[kind] : CAT_PLACE[p.category] || "Tools" };
-  }), [products]);
+export default function CabinetBrowse({ products, categories, style, children }) {
+  const [cat, setCat] = useState(null), [kind, setKind] = useState(null);
+  const items = useMemo(() => products.map(p => ({ p, kind: kindOf(p) })), [products]);
   const current = items.filter(i => i.p.status !== "discontinued");
-  const has = (w) => w === null || current.some(i => w === "makeup" ? MAKEUP.includes(i.place) : i.place === w);
-  const words = WORDS.filter(([, w]) => has(w));
-  const inMakeup = at === "makeup" || MAKEUP.includes(at);
-  let list = items.filter(i => at === null || (at === "makeup" ? MAKEUP.includes(i.place) : i.place === at));
-  if (at && at !== "makeup") {   // same kinds sit together: all the blushes, then the bronzers
-    const n = {}; list.forEach(i => { n[i.kind] = (n[i.kind] || 0) + 1; });
-    list = [...list].sort((a, b) => n[b.kind] - n[a.kind] || a.kind.localeCompare(b.kind));
-  }
+  const cats = categories.map(c => ({ ...c, n: current.filter(i => i.p.category === c.id).length })).filter(c => c.n);
+  const at = cats.some(c => c.id === cat) ? cat : null;                       // the last one in a category was removed
+  const counts = {}; if (at) current.filter(i => i.p.category === at).forEach(i => { counts[i.kind] = (counts[i.kind] || 0) + 1; });
+  const kinds = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const k = counts[kind] ? kind : null;
+  const list = items.filter(i => (!at || i.p.category === at) && (!k || i.kind === k)).map(i => i.p);
   return (<>
-    {words.length > 2 && (   // everything is one category: nothing to narrow
-      <div style={{ padding: "0 16px", marginTop: -14 }}>
-        <div style={{ display: "flex", justifyContent: words.length > 5 ? "space-between" : "flex-start", gap: words.length > 5 ? 0 : 14 }}>
-          {words.map(([l, w]) => <Word key={l} label={l} on={w === "makeup" ? inMakeup : at === w} onClick={() => setAt(w)} />)}
-        </div>
-        {inMakeup && <div style={{ display: "flex", gap: 18, marginTop: -6, animation: "fadeUp .25s ease" }}>{MAKEUP.filter(has).map(m => <Word key={m} label={m} on={at === m} onClick={() => setAt(at === m ? "makeup" : m)} />)}</div>}
+    {cats.length > 1 || kinds.length > 1 ? (
+      <div style={style}>
+        <Row>
+          <Pill label={`All · ${current.length}`} on={!at} onClick={() => { setCat(null); setKind(null); }} />
+          {cats.map(c => <Pill key={c.id} label={`${c.label} · ${c.n}`} on={at === c.id} onClick={() => { setCat(c.id); setKind(null); }} />)}
+        </Row>
+        {kinds.length > 1 && <Row key={at} style={{ marginTop: -10, animation: "fadeUp .25s ease" }}>{kinds.map(([x, n]) => <Pill key={x} sub label={`${kindName(x)} · ${n}`} on={k === x} onClick={() => setKind(k === x ? null : x)} />)}</Row>}
       </div>
-    )}
-    <div key={at || "all"} style={{ paddingTop: 6 }}>{children(list.map(i => i.p))}</div>
+    ) : null}
+    <div key={`${at}-${k}`} style={{ paddingTop: 6 }}>{children(list)}</div>
   </>);
 }
