@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
-import CabinetBrowse from "./CabinetBrowse.jsx";   // preview branch only (I40)
+import CabinetBrowse from "./CabinetBrowse.jsx";
 
 // ─── FONTS & GLOBAL STYLES ───────────────────────────────────────────────────
 const GlobalStyles = () => (
@@ -2515,7 +2515,6 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   const [showSettings,     setShowSettings]     = useState(false);
   const [showPrivacy,      setShowPrivacy]      = useState(false);
   const [signingOut,       setSigningOut]       = useState(false);
-  const [activeFilter,     setActiveFilter]     = useState("all");
   const [cabView,          setCabView]          = useState(() => { if (window.__openWishlist) { window.__openWishlist = false; return "wishlist"; } return "cabinet"; });
   const [wishItem,         setWishItem]         = useState(null);
   const myWishlist = useWishlist(user?.id);
@@ -4414,6 +4413,7 @@ function CommonLine({ items, on, onToggle }) {
   );
 }
 
+// ─── FOLLOWERS / FOLLOWING (Dec 17, F42) ─────────────────────────────────────
 // Tap a profile's counts → this list, sorted by most in common with you (products, then brands).
 // "In common" is counted in the database only for cabinets you're allowed to see.
 function inCommonLine(r) {
