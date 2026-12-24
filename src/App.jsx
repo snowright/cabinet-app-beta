@@ -3560,6 +3560,11 @@ function PromptBellRow({ item, data, onOpen }) {
 function ActivityBell({ prompt = null, promptData = null, me = null, onOpenPrompt, onAnswerPrompt }) {
   const { unreadCount: activityUnread } = useActivity();
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const show = () => { if (window.__openActivity) { window.__openActivity = false; setOpen(true); } };
+    show(); window.addEventListener("cabinet:open-activity", show);
+    return () => window.removeEventListener("cabinet:open-activity", show);
+  }, []);
   const follows = useFollowStore();
   const [, bump] = useState(0);   // skip / seen live in this phone's storage; re-read after a change
   const item = promptData ? promptForBell(prompt, promptData, me, follows.ids, prompt ? readBell(prompt.id) : {}) : null;
@@ -7168,7 +7173,8 @@ export default function App() {
       activityStore.markRead([pending.n]);
     }
     const [kind, val, extra, flag] = (pending.open || "").split(":");
-    if (kind === "wish" && val && extra) setTimeout(() => openWishItem(val, extra, { openComments: flag === "c" }), 300);
+    if (kind === "activity") { setProfileView(null); setActiveTab("feed"); window.__openActivity = true; window.dispatchEvent(new Event("cabinet:open-activity")); }   // a grouped push opens the bell
+    else if (kind === "wish" && val && extra) setTimeout(() => openWishItem(val, extra, { openComments: flag === "c" }), 300);
     else if (kind === "item" && val && extra) setTimeout(() => openProfile(val, { productId: extra }), 300);
     else if (kind === "thread" && val && extra) setTimeout(() => openProfile(val, { productId: extra, openComments: true }), 300);
     else if (kind === "mine" && val) setTimeout(() => appActions.openOwnProduct?.(val, { openComments: extra === "c" }), 300);
