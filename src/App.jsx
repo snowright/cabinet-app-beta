@@ -678,39 +678,19 @@ function CompactCard({ product, onClick, isOwn, repurchaseStatus, badge = null, 
 }
 
 // The one grid. Cabinet and Wishlist both use it, so switching tabs never changes the layout.
-function TileGrid({ items, keyOf = itemKey, tile, style = {}, wide = null }) {
+function TileGrid({ items, keyOf = itemKey, tile, style = {} }) {
   return (
     <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8, ...style }}>
       {items.map((p, i) => (
-        <div key={keyOf(p)} className="fade-up" style={{ animationDelay: `${Math.min(i, 10) * 0.04}s`, opacity: 0, minWidth: 0, gridColumn: wide?.(p) ? "1 / -1" : undefined }}>{tile(p)}</div>
+        <div key={keyOf(p)} className="fade-up" style={{ animationDelay: `${Math.min(i, 10) * 0.04}s`, opacity: 0, minWidth: 0 }}>{tile(p)}</div>
       ))}
     </div>
   );
 }
 
-// A product they've written about gets a wide card with their words on it (preview, I40)
-const hasSay = (p) => { const n = (p.note || "").trim().length; return n >= 40 && n <= 170; };
-// First note after one row, then one every two rows, so there's something to read before you tap anything
-function mixNotes(list) {
-  const said = list.filter(hasSay), plain = list.filter(p => !hasSay(p)), out = [];
-  while (plain.length || said.length) { out.push(...plain.splice(0, out.length ? 6 : 3)); if (said.length) out.push({ ...said.shift(), wide: true }); }
-  return out;
-}
-function NoteTile({ product, onClick }) {
-  return (
-    <div {...tapProps(() => onClick(product))} style={{ background: "#FFF", border: "1px solid #EDE9E3", borderRadius: 12, overflow: "hidden", display: "flex", alignItems: "center", minHeight: 124, cursor: "pointer" }}>
-      <ProductThumb product={product} width={108} height={124} />
-      <div style={{ flex: 1, minWidth: 0, padding: "12px 14px 12px 6px" }}>
-        <div style={{ fontSize: 16, lineHeight: 1.4, color: "#1A1A1A", ...clampTo(4) }}>“{product.note.trim()}”</div>
-        <div style={{ marginTop: 6, fontSize: 13, color: "#6B6560", ...oneLine }}>{product.brand} {product.name}</div>
-      </div>
-    </div>
-  );
-}
-
 // ─── CABINET GRID ────────────────────────────────────────────────────────────
-function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "all", badges = null, ownedIds = null, withNotes = false }) {
-  const tile = (p) => p.wide ? <NoteTile product={p} onClick={onProductClick} /> : <CompactCard product={p} onClick={onProductClick} isOwn={isOwn} repurchaseStatus={p.status} badge={badges?.[p.id] || null} owned={!isOwn && ownsItem(ownedIds, p)} />;
+function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "all", badges = null, ownedIds = null }) {
+  const tile = (p) => <CompactCard product={p} onClick={onProductClick} isOwn={isOwn} repurchaseStatus={p.status} badge={badges?.[p.id] || null} owned={!isOwn && ownsItem(ownedIds, p)} />;
   const activeProducts   = products.filter(p => p.status !== "discontinued");
   const archivedProducts = products.filter(p => p.status === "discontinued");
   const [showArchive, setShowArchive] = useState(false);
@@ -727,7 +707,7 @@ function CabinetGrid({ products, onProductClick, isOwn = true, activeFilter = "a
           {isOwn && <div style={{ fontSize: 12, color: "#CCC", marginTop: 4 }}>Tap + to add your first product</div>}
         </div>
       ) : (
-        <TileGrid items={withNotes ? mixNotes(filteredActive) : filteredActive} tile={tile} wide={p => p.wide} />
+        <TileGrid items={filteredActive} tile={tile} />
       )}
 
       {filteredArchived.length > 0 && (
@@ -4713,7 +4693,7 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
         {tab === "cabinet" && (
           loadingProducts
             ? <div style={{ textAlign: "center", padding: "48px 0", color: "#CCC", fontFamily: "'DM Mono', monospace", fontSize: 11, letterSpacing: "0.08em" }}>loading cabinet…</div>
-            : <CabinetBrowse products={products}>{(list, withNotes) => <CabinetGrid products={list} onProductClick={setSelectedProduct} isOwn={false} ownedIds={ownedIds} withNotes={withNotes} />}</CabinetBrowse>
+            : <CabinetBrowse products={products}>{(list) => <CabinetGrid products={list} onProductClick={setSelectedProduct} isOwn={false} ownedIds={ownedIds} />}</CabinetBrowse>
         )}
         {tab === "wishlist" && <WishlistGrid userId={user.id} theirName={(user.name || "").split(" ")[0] || "They"} onOpen={setWishItem} ownedIds={ownedIds} />}
         {tab === "posts" && <PostsList userId={user.id} theirName={(user.name || "").split(" ")[0] || "they"} />}

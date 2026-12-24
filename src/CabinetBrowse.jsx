@@ -24,11 +24,9 @@ function Word({ label, on, onClick }) {
   );
 }
 
-// children(list, withNotes) draws the grid, so the cards are the app's own
+// children(list) draws the grid, so the cards are the app's own
 export default function CabinetBrowse({ products, children }) {
   const [at, setAt] = useState(null);
-  const [notes, setNotes] = useState(() => { try { return localStorage.getItem("cabinet_browse_preview") === "notes"; } catch { return false; } });
-  const pickNotes = (v) => { setNotes(v); try { localStorage.setItem("cabinet_browse_preview", v ? "notes" : "grid"); } catch {} };
   const items = useMemo(() => products.map(p => {
     const kind = (RULES[p.category] || RULES.tools).find(([re]) => new RegExp(re).test((p.name || "").toLowerCase()))[1];
     return { p, kind, place: p.category === "makeup" ? PLACE[kind] : CAT_PLACE[p.category] || "Tools" };
@@ -43,17 +41,14 @@ export default function CabinetBrowse({ products, children }) {
     list = [...list].sort((a, b) => n[b.kind] - n[a.kind] || a.kind.localeCompare(b.kind));
   }
   return (<>
-    <div role="group" aria-label="Preview only: switch versions" style={{ margin: "0 16px 6px", padding: 3, borderRadius: 12, border: "1.5px dashed #C8B8A2", display: "grid", gridTemplateColumns: "1fr 1fr" }}>
-      {[["1. Just the grid", false], ["2. With notes", true]].map(([t, v]) => <button key={t} onClick={() => pickNotes(v)} aria-pressed={notes === v} style={{ height: 36, border: "none", borderRadius: 9, fontFamily: "'Jost', sans-serif", fontSize: 13, color: "#1A1A1A", background: notes === v ? "#EADFD0" : "none", cursor: "pointer" }}>{t}</button>)}
-    </div>
     {words.length > 2 && (   // everything is one category: nothing to narrow
-      <div style={{ padding: "0 16px" }}>
+      <div style={{ padding: "0 16px", marginTop: -14 }}>
         <div style={{ display: "flex", justifyContent: words.length > 5 ? "space-between" : "flex-start", gap: words.length > 5 ? 0 : 14 }}>
           {words.map(([l, w]) => <Word key={l} label={l} on={w === "makeup" ? inMakeup : at === w} onClick={() => setAt(w)} />)}
         </div>
         {inMakeup && <div style={{ display: "flex", gap: 18, marginTop: -6, animation: "fadeUp .25s ease" }}>{MAKEUP.filter(has).map(m => <Word key={m} label={m} on={at === m} onClick={() => setAt(at === m ? "makeup" : m)} />)}</div>}
       </div>
     )}
-    <div key={at || "all"} style={{ paddingTop: 6 }}>{children(list.map(i => i.p), notes)}</div>
+    <div key={at || "all"} style={{ paddingTop: 6 }}>{children(list.map(i => i.p))}</div>
   </>);
 }
