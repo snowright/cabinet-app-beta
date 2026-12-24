@@ -2755,7 +2755,7 @@ function PromptSheet({ data, promptId, me, onClose, onAnswer, ownedIds = null, o
   const tally = {}; list.forEach(a => a.product_ids.forEach(id => { tally[id] = (tally[id] || 0) + 1; }));
   const mostPicked = Object.entries(tally).filter(([id, n]) => n > 1 && data.products[id]).sort((a, b) => b[1] - a[1]).slice(0, 3);
   return (
-    <BottomSheet onClose={onClose} padding="4px 20px 20px" keepFooter footer={
+    <BottomSheet onClose={() => { if (!mine) logEvent("prompt_dismissed", { via: promptVia, promptId: prompt.id }); onClose(); }} padding="4px 20px 20px" keepFooter footer={
       <AuthBtn label={mine ? "Edit your answer" : "Answer"} onClick={() => onAnswer(prompt)} />}>
       <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47" }}>PROMPT</div>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A", marginTop: 2 }}>{prompt.question}</div>
@@ -2802,6 +2802,11 @@ function AnswerSheet({ prompt, existing, myProducts, onAddProduct, onClose, onPo
     if (ready.length) { pending.current = pending.current.filter(id => !ready.includes(id)); setSelected(s => [...new Set([...s, ...ready])].slice(0, 3)); }
   }, [myProducts]);
 
+  const started = useRef(false);
+  useEffect(() => {   // first product picked or first word typed on a new answer
+    if (existing || started.current || !(selected.length || note.trim())) return;
+    started.current = true; logEvent("answer_started", { via: promptVia, promptId: prompt.id });
+  }, [selected, note]);
   const toggle = (id) => setSelected(s => s.includes(id) ? s.filter(x => x !== id) : s.length < 3 ? [...s, id] : (toast("Pick up to 3"), s));
   const q = filter.trim().toLowerCase();
   const shown = myProducts.filter(p => p.status !== "discontinued" && (!q || `${p.brand} ${p.name}`.toLowerCase().includes(q)));
@@ -2811,6 +2816,7 @@ function AnswerSheet({ prompt, existing, myProducts, onAddProduct, onClose, onPo
     const { error } = await supabase.from("prompt_answers").upsert({ prompt_id: prompt.id, user_id: me, product_ids: selected, note: note.trim() || null, updated_at: new Date().toISOString() }, { onConflict: "prompt_id,user_id" });
     setPosting(false);
     if (error) { console.warn("[answer]", error.message); toastError("Couldn't post — try again"); return; }
+    if (!existing) logEvent("answer_posted", { via: promptVia, promptId: prompt.id });
     toast(existing ? "Answer updated ✓" : "Answer posted ✓");
     onPosted();
   };
@@ -3136,7 +3142,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
   useEffect(() => {   // opened from a "New prompt" notification
     if (!openPromptId || !promptData.prompts) return;
     const p = promptData.prompts.find(x => x.id === openPromptId);
-    if (p) { const mine = answersFor(promptData.answers, p.id).some(a => a.user_id === currentUserId); mine ? setPromptSheet(p.id) : setAnswering(p); }
+    if (p) { openedPrompt("notification", p.id); const mine = answersFor(promptData.answers, p.id).some(a => a.user_id === currentUserId); mine ? setPromptSheet(p.id) : setAnswering(p); }
     onPromptOpened?.();
   }, [openPromptId, promptData.prompts]);
   useEffect(() => {   // opened from a survey notification or link (?open=survey:<key>)
@@ -3165,13 +3171,16 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
       const due = survey.due;
       open = () => { mark(`cabinet_auto_survey_${due.key}`); setSurveyOpen({ survey: due, preview: false }); };
     } else if (newPrompt && !seen(`cabinet_auto_prompt_${newPrompt.id}`)) {
-      open = () => { mark(`cabinet_auto_prompt_${newPrompt.id}`); setPromptSheet(newPrompt.id); };
+      open = () => { mark(`cabinet_auto_prompt_${newPrompt.id}`); promptVia = "popup"; logEvent("prompt_shown", { via: "popup", promptId: newPrompt.id }); setPromptSheet(newPrompt.id); };
     }
     if (!open) return;
     attentionTried.current = true;
     const t = setTimeout(() => { if (claimPopup()) open(); }, 1200);   // let the Feed land first
     return () => clearTimeout(t);
   }, [loading, promptData.prompts, survey.loaded, survey.due, openPromptId, openSurveyKey]);
+  useEffect(() => {
+    if (!loading && livePrompt && currentUserId && !answersFor(promptData.answers, livePrompt.id).some(a => a.user_id === currentUserId)) sawPromptCard("feed", livePrompt.id);
+  }, [loading, livePrompt?.id]);
   // Answers from other people, as Feed cards
   const answerPosts = filter !== "all" ? [] : (promptData.answers || []).filter(a => promptData.people[a.user_id] && !isLateAnswer(a, promptData.prompts)).slice(0, 15).map(a => ({
     id: "answer-" + a.id, kind: "answer", mine: a.user_id === currentUserId, createdAt: a.created_at, answer: a, person: promptData.people[a.user_id], products: promptData.products,   // createdAt matches the time AnswerRow shows
@@ -3223,7 +3232,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
           ))
         ) : (<>
           {livePrompt && <PromptCard prompt={livePrompt} answers={promptData.answers} people={promptData.people} me={currentUserId}
-            onOpen={(mode) => mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id)} />}
+            onOpen={(mode) => { openedPrompt("feed", livePrompt.id); mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id); }} />}
           {showDnaCard(me) && <DNACatchUpCard me={me} onStart={(patch) => setDnaSeed(patch)} onLater={snoozeDna} />}
           {dnaSnoozed && !showDnaCard(me) && (
             <div role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 14px", marginBottom: 12, borderRadius: 14, background: "#F5F1EC", fontSize: 13, color: "#666", animation: "fadeUp 0.25s ease" }}>
@@ -3570,6 +3579,17 @@ function ActivitySheet({ onClose }) {
 
 // ─── APP ACTIONS — open a profile / share from anywhere (2026-12-10) ─────────
 // App registers these on mount; any component can call them without prop-drilling.
+// ─── EVENTS (Dec 23, I33) ────────────────────────────────────────────────────
+// Eight events, prompts and notes only (app_events; read them in prompt_funnel). Fire and forget: logging never
+// blocks or breaks anything, and never includes what someone wrote.
+const logEvent = (name, { via = null, promptId = null } = {}) => {
+  try { supabase.from("app_events").insert({ name, via, prompt_id: promptId }).then(({ error }) => { if (error) console.warn("[event]", name, error.message); }, () => {}); } catch {}
+};
+let promptVia = "feed";   // where the prompt now open came from: popup | feed | discover | notification
+const openedPrompt = (via, promptId) => { promptVia = via; logEvent("prompt_opened", { via, promptId }); };
+const promptCardsSeen = new Set();   // count a card once per app load, not every time the tab opens
+const sawPromptCard = (via, promptId) => { const k = `${via}-${promptId}`; if (promptCardsSeen.has(k)) return; promptCardsSeen.add(k); logEvent("prompt_shown", { via, promptId }); };
+
 // ─── POP-UP GATE (Dec 23, B51) ───────────────────────────────────────────────
 // Every sheet that opens BY ITSELF (prompt, survey, notifications ask, What's new) asks here first.
 // One per visit, none in the visit where you just signed in or finished onboarding, and never on top of
@@ -3751,7 +3771,7 @@ function WishlistItemSheet({ item, own = false, wisherId = null, listOwnerName =
         </div>
       )}
       {item.ownerNote && <NoteBlock label={`${who}'s note`} note={item.ownerNote} onOpenUser={openUser} />}
-      <NoteBlock label={own ? "Your note" : `${listFirst}'s note`} note={wishNote} editable={own} onSave={saveNote}
+      <NoteBlock label={own ? "Your note" : `${listFirst}'s note`} note={wishNote} editable={own} place="wishlist" onSave={saveNote}
         placeholder="Why do you want this?" visibility="Visible on your wishlist" onOpenUser={openUser} />
     </BottomSheet>
   );
@@ -3991,7 +4011,7 @@ function MentionSuggestions({ suggestions, pick, style = {} }) {
 // One note block for every item sheet (cabinet note, wishlist note, someone else's note).
 // Not italic; @handles are bold and open that person. Editable ones get the @ picker.
 const itemLabel = { fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#767676", marginBottom: 6 };
-function NoteBlock({ label, note = "", editable = false, onSave, placeholder = "What do you love about this?", visibility = "Visible on your cabinet", onOpenUser }) {
+function NoteBlock({ label, note = "", editable = false, onSave, placeholder = "What do you love about this?", visibility = "Visible on your cabinet", onOpenUser, place = "cabinet" }) {
   const [value, setValue]     = useState(note || "");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft]     = useState(note || "");
@@ -4008,6 +4028,7 @@ function NoteBlock({ label, note = "", editable = false, onSave, placeholder = "
     const ok = await onSave?.(text);
     setSaving(false);
     if (ok === false) { setErr("Couldn't save — try again"); return; }
+    if (text && !value) logEvent("note_saved", { via: place });
     setValue(text); setEditing(false); m.reset();
   };
   if (!editable && !value) return null;
@@ -4041,7 +4062,7 @@ function NoteBlock({ label, note = "", editable = false, onSave, placeholder = "
           )}
         </div>
       ) : (
-        <button onClick={() => { setDraft(""); setEditing(true); }} style={{ width: "100%", border: "1px dashed #D8D2CA", background: "none", borderRadius: 12, padding: 14, textAlign: "center", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+        <button onClick={() => { setDraft(""); setEditing(true); logEvent("note_started", { via: place }); }} style={{ width: "100%", border: "1px dashed #D8D2CA", background: "none", borderRadius: 12, padding: 14, textAlign: "center", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
           <span style={{ display: "block", fontSize: 13, color: "#555" }}>{placeholder}</span>
           <span style={{ display: "block", fontSize: 11, color: "#767676", marginTop: 4 }}>✎ Add a note · {visibility.toLowerCase()} · @ to tag someone</span>
         </button>
@@ -4675,6 +4696,7 @@ function PromptsView({ data, me, onOpen, onAnswer }) {
 function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowChange, followVersion = 0 , initialFilter = "all" }) {
   const [query, setQuery]                 = useState("");
   const [activeFilter, setActiveFilter]   = useState(initialFilter);   // "people" when opened from "See cabinets like yours"
+  useEffect(() => { if (activeFilter === "prompts") logEvent("prompts_pill_opened", { via: "discover" }); }, [activeFilter]);
   const [activeCategory, setActiveCategory] = useState(null);
   const [addedIds, setAddedIds]           = useState(new Set(myProducts.map(p => p.id)));
   const [selectedProduct, setSelectedProduct] = useState(null);
@@ -4811,7 +4833,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
           <PeopleSection people={people} followedIds={followedIds} onFollowToggle={handleFollowFromRow} full />
         )}
         {query.length === 0 && activeFilter === "prompts" && (
-          <PromptsView data={promptData} me={currentUserId} onOpen={(p) => setPromptSheet(p.id)} onAnswer={(p) => setAnswering(p)} />
+          <PromptsView data={promptData} me={currentUserId} onOpen={(p) => { openedPrompt("discover", p.id); setPromptSheet(p.id); }} onAnswer={(p) => { openedPrompt("discover", p.id); setAnswering(p); }} />
         )}
         {query.length === 0 && activeFilter !== "people" && activeFilter !== "prompts" && (
           <div>
@@ -4821,7 +4843,7 @@ function DiscoverTab({ myProducts = [], onAddProduct, currentUserId, onFollowCha
                   <SectionLabel>{livePrompt.is_evergreen ? "Start here" : "This week's prompt"}</SectionLabel>
                   <button onClick={() => setActiveFilter("prompts")} style={{ background: "none", border: "none", color: "#8B6F47", fontSize: 12, padding: 0 }}>All prompts →</button>
                 </div>
-                <DiscoverPromptRow prompt={livePrompt} data={promptData} me={currentUserId} onOpen={() => setPromptSheet(livePrompt.id)} onAnswer={() => setAnswering(livePrompt)} />
+                <DiscoverPromptRow prompt={livePrompt} data={promptData} me={currentUserId} onOpen={() => { openedPrompt("discover", livePrompt.id); setPromptSheet(livePrompt.id); }} onAnswer={() => { openedPrompt("discover", livePrompt.id); setAnswering(livePrompt); }} />
               </div>
             )}
             {activeFilter !== "topics" && <TrendingSection addedIds={addedIds} onAdd={handleAdd} onProductClick={setSelectedProduct} />}
