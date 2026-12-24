@@ -32,7 +32,8 @@ const GlobalStyles = () => (
     .product-slot:active { transform: scale(0.93); }
     .product-slot { transition: transform 0.15s ease; }
     .shelf-item { transition: transform 0.2s ease, box-shadow 0.2s ease; }
-    .shelf-item:hover { transform: translateY(-3px); }
+    /* Mouse only: on phones :hover sticks after a tap and left the last-tapped card sitting 3px high */
+    @media (hover: hover) and (pointer: fine) { .shelf-item:hover { transform: translateY(-3px); } }
     .shelf-item:active { transform: scale(0.95); }
     .tab-btn { transition: all 0.25s ease; }
     .tab-btn.active { color: #1A1A1A; }
@@ -2491,6 +2492,10 @@ function InviteSheet({ user, data: initial, onClose }) {
   );
 }
 
+// Tappable stat (followers / following). Buttons center their content by default, which dropped
+// these below the plain products stat; pin to the top so all three share a line. 44px tap area stays.
+const statButton = { background: "none", border: "none", padding: 0, minHeight: 44, textAlign: "left", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "flex-start", justifyContent: "flex-start" };
+
 // ─── PROFILE TAB ─────────────────────────────────────────────────────────────
 function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemoveProduct, onRestoreProduct, onRepurchaseChange, onSaveNote, onSaveShade, onSwapProduct, onFixDetails, onFlagPhoto, onSignOut, onUpdateUser, loading, openProductId = null, openProductComments = false, onProductOpened }) {
   const [myFollowList, setMyFollowList] = useState(null);   // "followers" | "following" when your own list is open
@@ -2552,15 +2557,18 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
     <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain", WebkitOverflowScrolling: "touch", paddingBottom: 100 }}>
       <div style={{ padding: "20px 20px 14px", background: "#FDFAF7" }}>
 
-        <div style={{ display: "flex", alignItems: "flex-start", gap: 12, marginBottom: 12 }}>
+        {/* Buttons sit beside the name when it fits, and drop to their own row when it doesn't */}
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", gap: 12, marginBottom: 12 }}>
+          <div style={{ flex: "1 1 auto", minWidth: 0, maxWidth: "100%", display: "flex", alignItems: "flex-start", gap: 12 }}>
           <div style={{ position: "relative", flexShrink: 0 }}>
             <Avatar avatarUrl={user?.avatarUrl} initials={initials} size={60} />
             <div onClick={() => setShowEditProfile(true)} style={{ position: "absolute", bottom: 0, right: 0, width: 20, height: 20, background: "#1A1A1A", borderRadius: "50%", border: "2px solid #FDFAF7", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "#FFF", cursor: "pointer" }}>✎</div>
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.15 }}>{cabinetName}</div>
+            <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.15, overflowWrap: "anywhere" }}>{cabinetName}</div>
             <div style={{ fontSize: 12, fontWeight: 500, color: "#555", marginTop: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{displayName}</div>
             <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, color: "#AAA", marginTop: 1 }}>{handle}</div>
+          </div>
           </div>
           <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
             <button onClick={() => shareLink({ handle, title: cabinetName, text: `See what's in my cabinet — ${cabinetName}` })} aria-label="Share my cabinet" style={{ background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 8, padding: "5px 10px", fontSize: 11, color: "#888", fontFamily: "'Jost', sans-serif" }}>↗ Share</button>
@@ -2574,10 +2582,10 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
         ) : null}
 
         <div style={{ display: "flex", gap: 20, marginBottom: 12 }}>
-          <div><div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{activeProducts.length}</div><div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>products</div></div>
+          <div><div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1, fontVariantNumeric: "lining-nums" }}>{activeProducts.length}</div><div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>products</div></div>
           {[["followers", user.followerCount || 0], ["following", user.followingCount || 0]].map(([k, n]) => (
-            <button key={k} onClick={() => setMyFollowList(k)} aria-label={`See your ${n} ${k}`} style={{ background: "none", border: "none", padding: 0, minHeight: 44, textAlign: "left", cursor: "pointer" }}>
-              <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{n}</div>
+            <button key={k} onClick={() => setMyFollowList(k)} aria-label={`See your ${n} ${k}`} style={statButton}>
+              <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, fontWeight: 600, color: "#1A1A1A", lineHeight: 1, fontVariantNumeric: "lining-nums" }}>{n}</div>
               <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 8, color: "#BBB", textTransform: "uppercase", letterSpacing: "0.06em", marginTop: 2 }}>{k}</div>
             </button>
           ))}
@@ -4525,11 +4533,11 @@ function UserProfileView({ user, onBack, currentUserId, onFollowChange, onAddPro
                   { label: "following", val: followingCount.toLocaleString(), open: "following" }
                 ].map(s => {
                   const inner = (<>
-                    <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, color: "#1A1A1A", lineHeight: 1 }}>{s.val}</div>
+                    <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, color: "#1A1A1A", lineHeight: 1, fontVariantNumeric: "lining-nums" }}>{s.val}</div>
                     <div style={{ fontSize: 10, color: "#AAA", fontFamily: "'DM Mono', monospace", marginTop: 2 }}>{s.label}</div>
                   </>);
                   return s.open
-                    ? <button key={s.label} onClick={() => setFollowList(s.open)} aria-label={`See ${s.val} ${s.label}`} style={{ background: "none", border: "none", padding: 0, minHeight: 44, textAlign: "left", cursor: "pointer" }}>{inner}</button>
+                    ? <button key={s.label} onClick={() => setFollowList(s.open)} aria-label={`See ${s.val} ${s.label}`} style={statButton}>{inner}</button>
                     : <div key={s.label}>{inner}</div>;
                 })}
               </div>
