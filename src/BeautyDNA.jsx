@@ -8,6 +8,12 @@ import { previewMatches } from "./lib/dnaPreview";
 // Preview links share the live database, so there nothing in this flow is written to it: answers stay on this device.
 export const DNA_PREVIEW = /\.vercel\.app$|^localhost$|^127\.0\.0\.1$/.test(window.location.hostname);
 export const DNA_EXTRA_COLS = DNA_PREVIEW ? "" : ", skin_tone, skin_tone_public, skin_tone_consent_at, foundation_shade, hair_porosity, hair_color, scalp_type, foundation_line:product_lines!profiles_foundation_line_id_fkey ( id, name, brands ( name ) )";
+// Preview: opening the app with ?dna=reset clears this device's test answers, so the flow can be run again from the start
+const RESET_URL = "/?dna=reset";
+if (DNA_PREVIEW && new URLSearchParams(window.location.search).get("dna") === "reset") {
+  try { Object.keys(localStorage).filter(k => k.startsWith("cabinet_dna_preview_") || k.startsWith("cabinet_dna_new_later_")).forEach(k => localStorage.removeItem(k)); } catch {}
+  window.history.replaceState(null, "", "/");
+}
 const localKey = (id) => `cabinet_dna_preview_${id}`;
 const readLocal = (id) => { try { return JSON.parse(localStorage.getItem(localKey(id)) || "{}"); } catch { return {}; } };
 export const dnaExtras = (d, userId) => DNA_PREVIEW ? readLocal(userId) : {
@@ -247,6 +253,7 @@ function Updating({ userId, v, ui, onSeeAll, onDone }) {
       {end && <div style={{ flexShrink: 0, animation: calm ? "none" : "dnaIn .45s ease .5s both" }}>
         <Main onClick={onSeeAll}>{n ? "See everyone like me" : "Go to Discover"}</Main>
         <button type="button" onClick={onDone} style={{ width: "100%", minHeight: 44, marginTop: 4, border: "none", background: "none", fontFamily: sans, fontSize: 15, color: GREY, cursor: "pointer" }}>Done</button>
+        {DNA_PREVIEW && <button type="button" onClick={() => window.location.replace(RESET_URL)} style={{ width: "100%", minHeight: 44, border: "none", background: "none", fontFamily: sans, fontSize: 14, color: "#7A5F3A", cursor: "pointer" }}>Preview only: start over</button>}
       </div>}
     </div>
   );
