@@ -1,5 +1,5 @@
 -- Beauty DNA: new traits, barometer, and matching that only uses traits that are ready.
--- NOT APPLIED. Review first. Additive except cabinets_like_mine(), which is replaced
+-- APPLIED Dec 23, 2026. Additive except cabinets_like_mine(), which is replaced
 -- (dna_score is no longer returned: with shared_skin/shared_hair it gave away how many private concerns two people share).
 begin;
 

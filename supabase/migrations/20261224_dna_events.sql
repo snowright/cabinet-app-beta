@@ -1,4 +1,4 @@
--- Beauty DNA events (Dec 24). Run before merging beauty-dna-questions, next to 20261223_beauty_dna_barometer.sql.
+-- Beauty DNA events (Dec 24). Applied Dec 23, 2026, right after 20261223_beauty_dna_barometer.sql.
 -- Stores which question and what happened. Never the answer.
 alter table public.app_events drop constraint if exists app_events_name_check;
 alter table public.app_events add constraint app_events_name_check check (name in (
