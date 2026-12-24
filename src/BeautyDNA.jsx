@@ -114,7 +114,8 @@ const Private = ({ children = "Only you see this" }) => <p style={{ flexShrink: 
   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke={GREY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="2" /><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" /></svg>{children}</p>;
 // What people agree to, next to the button that says yes. Keep it true: change the words here if what we do changes.
 const Small = ({ children }) => <p style={{ flexShrink: 0, margin: "8px 0 12px", fontSize: 12.5, lineHeight: 1.45, color: GREY }}>{children}</p>;
-const Body = ({ children, gap = 10 }) => <div style={{ flex: 1, minHeight: 0, overflowY: "auto", margin: "0 -4px", padding: "0 4px 12px", display: "flex", flexDirection: "column", gap }}>{children}</div>;
+const FADE = "linear-gradient(#000 calc(100% - 22px), transparent)";   // soft edge, so a list that scrolls looks like it does
+const Body = ({ children, gap = 10 }) => <div style={{ flex: 1, minHeight: 0, overflowY: "auto", margin: "0 -4px", padding: "0 4px 22px", display: "flex", flexDirection: "column", gap, WebkitMaskImage: FADE, maskImage: FADE }}>{children}</div>;
 function WordTiles({ options, value, onPick, height = 88, dim }) {
   return <div style={{ flexShrink: 0, display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
     {options.map(([label, val], i) => <button key={val} type="button" aria-pressed={value === val} onClick={() => onPick(val)} className="dna-card dna-in" style={{ ...tileLook(value === val), opacity: dim && value && value !== val ? 0.5 : 1, animationDelay: `${i * 0.03}s`, height, padding: 0, ...serif, fontSize: 23 }}>{label}</button>)}
@@ -236,11 +237,11 @@ function ShadeStep({ mine, v, choice, setChoice, onSearch, onUse, onNone, onRemo
   const list = mine ? [...(picked && !mine.some(p => sameShade(p, picked)) ? [{ ...picked, key: "picked" }] : []), ...mine.filter(p => p.shade || p.lineId !== picked?.lineId)].slice(0, 5) : null;
   return <>
     <Private />
-    <Body gap={12}>
+    <Body gap={10}>
       {!list ? <div role="status" aria-label="Loading your shades" style={{ display: "flex", flexDirection: "column", gap: 12 }}>{[0, 1].map(i => <div key={i} className="dna-sk" style={{ height: 88, animationDelay: `${i * 0.15}s` }} />)}</div>
         : list.map((p, i) => { const on = !!p.shade && sameShade(p, picked), opened = open === p.key; return (
           <div key={p.key} className="dna-card dna-in" style={{ ...tileLook(on), flexShrink: 0, animationDelay: `${i * 0.05}s`, cursor: "default" }}>
-            <button type="button" aria-pressed={p.shade ? on : undefined} aria-expanded={p.shade ? undefined : opened} onClick={() => { if (p.shade) { setOpen(null); setChoice({ lineId: p.lineId, name: p.name, brand: p.brand, shade: p.shade }); } else setOpen(opened ? null : p.key); }} style={{ width: "100%", minHeight: 85, padding: "12px 22px", border: "none", background: "none", textAlign: "left", fontFamily: sans, color: INK, display: "flex", flexDirection: "column", justifyContent: "center", gap: 3, cursor: "pointer" }}>
+            <button type="button" aria-pressed={p.shade ? on : undefined} aria-expanded={p.shade ? undefined : opened} onClick={() => { if (p.shade) { setOpen(null); setChoice({ lineId: p.lineId, name: p.name, brand: p.brand, shade: p.shade }); } else setOpen(opened ? null : p.key); }} style={{ width: "100%", minHeight: 70, padding: "10px 20px", border: "none", background: "none", textAlign: "left", fontFamily: sans, color: INK, display: "flex", flexDirection: "column", justifyContent: "center", gap: 3, cursor: "pointer" }}>
               <span style={{ ...serif, fontSize: 24, lineHeight: 1.1, color: p.shade ? INK : "#7A5F3A" }}>{p.shade || "Add your shade"}</span><span style={{ fontSize: 14.5, lineHeight: 1.3, color: GREY }}>{p.brand} {p.name}</span></button>
             {opened && <div style={{ padding: "0 16px 16px" }}><ShadeEntry p={p} onPick={x => { setOpen(null); setChoice(x); }} /></div>}
           </div>); })}
@@ -341,7 +342,7 @@ function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, 
   const seatsRef = useRef(seats); seatsRef.current = seats;
   useEffect(() => {
     const el = canvas.current, g = el.getContext("2d"), calm = isCalm();
-    const k = { fill: now.current.fill * RUNGS, big: 0, out: 0, faces: 0, spin: 0, near: 0, joined: 0, landed: false, show: 1, mode: null };
+    const k = { fill: now.current.fill * RUNGS, big: 0, out: 0, faces: 0, spin: 0, near: 0, joined: 0, landed: false, show: 1, mode: null, line: 1, from: null };
     let last = performance.now(), raf;
     const mix = (a, b, q) => a + (b - a) * q;
     const draw = (t) => {
@@ -355,9 +356,13 @@ function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, 
       if (calm && k.mode !== null && k.mode !== mode && mode !== "done") k.show = 0;   // fade between places
       k.mode = mode; k.show += (1 - k.show) * fade(450); if (calm) el.style.opacity = k.show;
       if (mode === "ask" || mode === "load") { k.out = 0; k.landed = false; }
+      const leaving = mode === "done" && !calm && k.big > 0.05;
+      if (mode !== "done") k.from = null;
+      k.line += ((leaving ? 0 : 1) - k.line) * fade(leaving ? 130 : 260);
+      if (leaving && k.line < 0.04) k.big = 0;
       k.fill += ((mode === "ask" ? fill * RUNGS : RUNGS) - k.fill) * ease(130);
-      k.big += ((big ? 1 : 0) - k.big) * ease(mode === "load" ? 520 : 330);
-      k.out += ((mode === "done" ? 1 : 0) - k.out) * ease(330);
+      if (!leaving) k.big += ((big ? 1 : 0) - k.big) * ease(mode === "load" ? 520 : 330);
+      k.out += ((mode === "done" ? 1 : 0) - k.out) * ease(270);
       k.near += ((narrow && mode === "load" ? 1 : 0) - k.near) * fade(mode === "load" ? 420 : 200);
       k.joined = mode === "ask" || !seatsRef.current.length ? 0 : k.joined + dt;   // ms since the faces arrived
       k.faces += ((mode !== "ask" && mode !== "message" && seatsRef.current.length ? 1 : 0) - k.faces) * fade(320);
@@ -369,10 +374,10 @@ function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, 
       g.lineCap = "round";
       for (let i = 0; i < RUNGS; i++) {
         const lit = Math.max(0, Math.min(1, k.fill - i)), a = at(i, 0), b = at(i, 1);
-        g.globalAlpha = 1; line(a, b, "#DDD6CC", 1.5);
-        if (lit > 0) { g.globalAlpha = lit * mix(1, 0.4, B); line(a, b, "#8B7760", mix(2, 1.5, B)); }
+        g.globalAlpha = k.line; line(a, b, "#DDD6CC", 1.5);
+        if (lit > 0) { g.globalAlpha = k.line * lit * mix(1, 0.4, B); line(a, b, "#8B7760", mix(2, 1.5, B)); }
       }
-      g.globalAlpha = 1;
+      g.globalAlpha = k.line;
       for (let e = 0; e < 2; e++) for (let i = 0; i < (RUNGS - 1) * 6; i++) line(at(i / 6, e), at((i + 1) / 6, e), k.fill - i / 6 > 0.4 ? INK : "#D3CABE", mix(1.8, 1.5, B));
       if (k.faces > 0.02) {
         const face = (x, y, r, s, alpha, ring) => {
@@ -384,13 +389,15 @@ function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, 
         };
         const o = k.out * k.out * (3 - 2 * k.out), all = [];
         for (let n = 0; n < RUNGS * 2; n++) if (seatsRef.current[n]) all.push({ n, ...at(n >> 1, n & 1) });
+        if (leaving && !k.from) k.from = Object.fromEntries(all.map(p => [p.n, p]));   // matches fly from where they were
         all.sort((a, b) => a.z - b.z).forEach(p => {
           const s = seatsRef.current[p.n], late = Math.max(0, Math.min(1, (k.joined - Math.abs(p.n - 13.5) * 130) / 420)), pop = late * (2 - late), r = (20 + p.z * 5) * k.faces * pop, alpha = 0.55 + (p.z + 1) * 0.225, star = STARS.indexOf(p.n);
-          if (star < 0 || star >= top.length) { const a = alpha * pop * (1 - k.out) * (1 - 0.82 * k.near) * B; if (a > 0.02) face(p.x, p.y, r, s, a, "#F7F5F2"); return; }
+          if (star < 0 || star >= top.length) { const a = alpha * pop * (1 - k.out) * (1 - 0.82 * k.near) * B * k.line; if (a > 0.02) face(p.x, p.y, r, s, a, "#F7F5F2"); return; }
           if (k.landed) return;   // the real card has taken over
           const slot = slots.current[star]?.getBoundingClientRect();
           if (!slot) { if (B > 0.1) face(p.x, p.y, r * (1 + 0.3 * k.near), s, mix(alpha * pop, 1, k.near), "#F7F5F2"); return; }
-          face(mix(p.x, slot.left + slot.width / 2 - box.left, o), mix(p.y, slot.top + slot.height / 2 - box.top, o), mix(r * (1 + 0.3 * k.near), slot.width / 2, o), s, 1, o > 0.5 ? "#FFF" : "#F7F5F2");
+          const at0 = k.from?.[p.n] || p;
+          face(mix(at0.x, slot.left + slot.width / 2 - box.left, o), mix(at0.y, slot.top + slot.height / 2 - box.top, o), mix(r * (1 + 0.3 * k.near), slot.width / 2, o), s, 1, o > 0.5 ? "#FFF" : "#F7F5F2");
         });
       }
       if (mode === "done" && !k.landed && k.out > 0.992) { k.landed = true; onLanded(); }
@@ -410,30 +417,30 @@ export const signupFill = (added) => START * Math.min(3, added) / 3;
 
 // ── Your closest matches ──
 function Matches({ me, top, shared, following, landed, slots, onToggle, onOpen, onFollowAll, onSeeAll, onDone, signup, inviter }) {
-  const [hero, ...rest] = top, small = window.innerHeight < 740, size = small ? 64 : 80;
+  const [hero, ...rest] = top, small = window.innerHeight < 740, size = small ? 56 : 80;
   const left = top.filter(p => !following.has(p.user_id)).length, n = top.length;
   const brands = (p) => shared[p.user_id] || [];
   const why = (p) => p.reason_kind === "brand" && brands(p).length > 1 ? `${brands(p).length} brands in common` : p.reason;
   const list = brands(hero), more = list.length - 2;
   const both = hero.reason_kind === "brand" && list.length < 2 ? "" : list.length > 2 ? `You both own ${list.slice(0, 2).join(", ")} and ${more} more` : list.length ? `You both own ${list.join(" and ")}` : "";
-  const FollowBtn = ({ p, wide }) => { const on = following.has(p.user_id); return <button type="button" onClick={() => onToggle(p)} aria-pressed={on} aria-label={`${on ? "Following" : "Follow"} ${nameOf(p)}`} style={{ height: wide ? 48 : 44, width: wide ? "100%" : undefined, minWidth: 92, flexShrink: 0, padding: "0 18px", border: `1.5px solid ${on ? "#EFE8DE" : "#CFC6BA"}`, borderRadius: 24, background: on ? "#EFE8DE" : "#FFF", fontFamily: sans, fontSize: 16, color: INK, cursor: "pointer", transition: "background .25s, border-color .25s" }}>{on ? "Following" : "Follow"}</button>; };
+  const FollowBtn = ({ p, wide }) => { const on = following.has(p.user_id); return <button type="button" onClick={() => onToggle(p)} aria-pressed={on} aria-label={`${on ? "Following" : "Follow"} ${nameOf(p)}`} style={{ height: wide && !small ? 48 : 44, width: wide ? "100%" : undefined, minWidth: 92, flexShrink: 0, padding: "0 18px", border: `1.5px solid ${on ? "#EFE8DE" : "#CFC6BA"}`, borderRadius: 24, background: on ? "#EFE8DE" : "#FFF", fontFamily: sans, fontSize: 16, color: INK, cursor: "pointer", transition: "background .25s, border-color .25s" }}>{on ? "Following" : "Follow"}</button>; };
   const heroOn = landed && following.has(hero.user_id), meName = me.displayName || me.username, slide = "transform .45s cubic-bezier(.34,1.4,.5,1), opacity .2s";
   return <>
-    <h1 tabIndex={-1} data-dna-title className="dna-in" style={{ ...h1Style, animationDelay: ".55s", flexShrink: 0, textAlign: "center", margin: "2px 0 14px" }}>{n > 1 ? "Your closest matches" : "Your closest match"}</h1>
-    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 12, paddingBottom: 12 }}>
-      <section aria-label={nameOf(hero)} className="dna-in" style={{ animationDelay: ".1s", flexShrink: 0, padding: small ? "16px 18px" : "22px 20px 18px", borderRadius: 28, background: "#FFF", display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center" }}>
+    <h1 tabIndex={-1} data-dna-title className="dna-in" style={{ ...h1Style, animationDelay: ".75s", flexShrink: 0, textAlign: "center", margin: small ? "0 0 10px" : "2px 0 14px" }}>{n > 1 ? "Your closest matches" : "Your closest match"}</h1>
+    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: small ? 10 : 12, paddingBottom: small ? 8 : 12 }}>
+      <section aria-label={nameOf(hero)} className="dna-in" style={{ animationDelay: ".45s", flexShrink: 0, padding: small ? "14px 14px 12px" : "22px 20px 18px", borderRadius: 28, background: "#FFF", display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center" }}>
         <div style={{ position: "relative", width: size, height: size }}>
           <span ref={el => { slots.current[0] = el; }} style={{ position: "absolute", inset: 0 }} />
           <span style={{ position: "absolute", inset: 0, opacity: heroOn ? 1 : 0, transform: heroOn ? `translateX(${size * 0.41}px)` : "translateX(0) scale(.5)", transition: slide }}><Face url={me.avatarUrl} name={meName} tint={INK} ink="#FFF" size={size} /></span>
           <span style={{ position: "absolute", inset: 0, borderRadius: "50%", boxShadow: "0 0 0 3px #FFF", opacity: landed ? 1 : 0, transform: heroOn ? `translateX(${-size * 0.41}px)` : "none", transition: "transform .45s cubic-bezier(.34,1.4,.5,1)" }}><Face url={hero.avatar_url} name={nameOf(hero)} tint={TINTS[hash(hero.user_id) % 5]} size={size} /></span>
         </div>
-        <button type="button" disabled={signup} onClick={() => onOpen(hero)} style={{ minHeight: 44, margin: "8px 0 0", padding: "4px 12px 0", border: "none", background: "none", ...serif, fontSize: 28, lineHeight: 1.1, color: INK, cursor: "pointer" }}>{nameOf(hero)}</button>
+        <button type="button" disabled={signup} onClick={() => onOpen(hero)} style={{ minHeight: small ? 40 : 44, margin: small ? "2px 0 0" : "8px 0 0", padding: "4px 12px 0", border: "none", background: "none", ...serif, fontSize: 28, lineHeight: 1.1, color: INK, cursor: "pointer" }}>{nameOf(hero)}</button>
         <p style={{ margin: 0, fontSize: 16.5, lineHeight: 1.35 }}>{why(hero)}</p>
-        {both && <p style={{ margin: "6px 0 0", maxWidth: 270, fontSize: 14.5, lineHeight: 1.4, color: GREY, textWrap: "balance" }}>{both}</p>}
-        <div style={{ width: "100%", marginTop: 16 }}><FollowBtn p={hero} wide /></div>
+        {both && <p style={{ margin: small ? "3px 0 0" : "6px 0 0", maxWidth: small ? 330 : 270, fontSize: small ? 14 : 14.5, lineHeight: 1.4, color: GREY, textWrap: "balance" }}>{both}</p>}
+        <div style={{ width: "100%", marginTop: small ? 10 : 16 }}><FollowBtn p={hero} wide /></div>
       </section>
       {rest.map((p, i) => { const on = landed && following.has(p.user_id); return (
-        <section key={p.user_id} aria-label={nameOf(p)} className="dna-in" style={{ animationDelay: `${0.2 + i * 0.08}s`, flexShrink: 0, minHeight: 86, boxSizing: "border-box", padding: "8px 14px 8px 18px", borderRadius: 24, background: "#FFF", display: "flex", alignItems: "center", gap: 14 }}>
+        <section key={p.user_id} aria-label={nameOf(p)} className="dna-in" style={{ animationDelay: `${0.55 + i * 0.08}s`, flexShrink: 0, minHeight: small ? 68 : 86, boxSizing: "border-box", padding: small ? "6px 12px 6px 14px" : "8px 14px 8px 18px", borderRadius: 24, background: "#FFF", display: "flex", alignItems: "center", gap: 14 }}>
           <span style={{ position: "relative", width: 52, height: 52, flexShrink: 0 }}>
             <span ref={el => { slots.current[i + 1] = el; }} style={{ position: "absolute", inset: 0, opacity: landed ? 1 : 0 }}><Face url={p.avatar_url} name={nameOf(p)} tint={TINTS[hash(p.user_id) % 5]} size={52} /></span>
             <span style={{ position: "absolute", right: -5, bottom: -5, borderRadius: "50%", boxShadow: "0 0 0 2px #FFF", transform: on ? "scale(1)" : "scale(0)", transition: slide }}><Face url={me.avatarUrl} name={meName} tint={INK} ink="#FFF" size={22} /></span>
@@ -443,9 +450,9 @@ function Matches({ me, top, shared, following, landed, slots, onToggle, onOpen, 
             <span style={{ display: "block", marginTop: 2, fontSize: 14.5, lineHeight: 1.25, color: GREY }}>{why(p)}</span></button>
           <FollowBtn p={p} />
         </section>); })}
-      {inviter && <p className="dna-in" style={{ flexShrink: 0, animationDelay: ".7s", margin: "4px 0 0", textAlign: "center", fontSize: 15, lineHeight: 1.35, color: GREY }}>{firstName(inviter)} invited you, so you follow them already</p>}
+      {inviter && <p className="dna-in" style={{ flexShrink: 0, animationDelay: ".9s", margin: "4px 0 0", textAlign: "center", fontSize: 15, lineHeight: 1.35, color: GREY }}>{firstName(inviter)} invited you, so you follow them already</p>}
     </div>
-    <div className="dna-in" style={{ flexShrink: 0, animationDelay: ".5s" }}>
+    <div className="dna-in" style={{ flexShrink: 0, animationDelay: ".8s" }}>
       {left > 1 ? <Main onClick={onFollowAll}>{left === 3 ? "Follow all three" : left === n ? "Follow both" : `Follow the other ${left === 2 ? "two" : left}`}</Main> : <Main onClick={onDone}>{signup ? "Continue" : "Done"}</Main>}
       {left > 1 ? <Quiet onClick={onDone}>Not now</Quiet> : signup ? <div style={{ height: 44 }} /> : <Quiet onClick={onSeeAll}>See everyone like me</Quiet>}
     </div>
@@ -589,7 +596,7 @@ export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDisc
           {DNA_PREVIEW && <p style={{ flexShrink: 0, margin: "10px 0 0", textAlign: "center", fontSize: 12.5, color: "#7A5F3A" }}>{demo ? "Preview: nothing here is saved" : "Preview: stays on this device"}</p>}
         </div>}
         {mode === "load" && <>
-          <h1 tabIndex={-1} data-dna-title role="status" key={`${slow}${narrow}`} className="dna-in" style={{ ...h1Style, marginTop: "7vh", textAlign: "center", fontSize: 34 }}>{narrow ? "Found them" : slow ? "Still looking" : "Finding your people"}</h1>
+          <h1 tabIndex={-1} data-dna-title role="status" key={`${slow}${narrow}`} className="dna-in" style={{ ...h1Style, animationDelay: narrow || slow ? "0s" : ".8s", marginTop: "7vh", textAlign: "center", fontSize: 34 }}>{narrow ? "Found them" : slow ? "Still looking" : "Finding your people"}</h1>
           {!narrow && <p key={word % about.length} aria-hidden="true" className="dna-in" style={{ position: "absolute", left: 0, right: 0, top: "74%", margin: 0, textAlign: "center", fontSize: 18, color: GREY }}>{about[word % about.length]}</p>}</>}
         {mode === "done" && <Matches me={user} top={top} shared={shared} following={following} landed={landed} slots={slots} onToggle={p => follow(p, !following.has(p.user_id))} onOpen={p => { onClose(); ui.openProfile(p.user_id); }} onFollowAll={followAll} onSeeAll={seeAll} onDone={close} signup={!!signup} inviter={inviter} />}
         {mode === "message" && <>
@@ -621,7 +628,7 @@ export function NewDnaCard({ user, onOpen, onLater, logEvent }) {
   return (
     <section aria-labelledby="new-dna-title" style={{ background: "#FFF", borderRadius: 28, padding: "26px 22px 10px", marginBottom: 12, fontFamily: sans, color: INK }}>
       <StrandBar fill={progress({ ...user, shade: null }, false)} style={{ margin: "0 auto 18px" }} />
-      <h2 id="new-dna-title" style={{ margin: 0, ...serif, fontSize: 28, lineHeight: 1.08, letterSpacing: "-0.01em" }}>{dnaAsk(user).title}</h2>
+      <h2 id="new-dna-title" style={{ margin: 0, ...serif, fontSize: 28, lineHeight: 1.08, letterSpacing: "-0.01em", textWrap: "balance" }}>{dnaAsk(user).title}</h2>
       <p style={{ margin: "8px 0 18px", fontSize: 16, lineHeight: 1.4, color: GREY }}>{dnaAsk(user).sub}</p>
       <Main onClick={onOpen}>Show me</Main><Quiet onClick={later}>Later</Quiet>
     </section>
