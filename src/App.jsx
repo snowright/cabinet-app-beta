@@ -578,6 +578,25 @@ function ShadeChip({ shade, hex }) {
   return <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, background: "#F5EEE4", borderRadius: 12, padding: "3px 10px", color: "#1A1A1A" }}><ShadeDot hex={hex} />{shade}</span>;
 }
 
+// Drawn, never typed: iPhones turn the text heart and arrow characters into emoji (B56). Takes the text color around it.
+const Heart = ({ filled = false, size = 14, style }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill={filled ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" aria-hidden="true" style={{ display: "inline-block", flexShrink: 0, verticalAlign: "-0.12em", ...style }}>
+    <path d="M12 20s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.1a4.3 4.3 0 0 1 7.5 2.7C19.5 15.4 12 20 12 20z" />
+  </svg>
+);
+const SaveLabel = ({ saved }) => <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}><Heart filled={saved} />{saved ? "Saved" : "Save"}</span>;
+
+// Your own shade on an item sheet (cabinet and wishlist): tap to change it, dashed when there isn't one yet.
+function ShadeButton({ shade, hex, onClick, emptyLabel = "+ Add your shade" }) {
+  return (
+    <button onClick={onClick} aria-label={shade ? `Shade: ${shade}. Change shade` : emptyLabel.replace("+ ", "")}
+      style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, background: shade ? "#F5EEE4" : "none", border: shade ? "none" : "1.5px dashed #D9CFC2", borderRadius: 14, padding: "5px 12px", color: shade ? "#1A1A1A" : "#8B6F47", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
+      <ShadeDot hex={hex} />{shade || emptyLabel}
+      {shade && <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ marginLeft: 2 }}><path d="M2.5 4l2.5 2.5L7.5 4" stroke="#8B6F47" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+    </button>
+  );
+}
+
 function CardShadeDot({ product }) {
   const shadePhoto = useShadePhoto(product.id, product.shade);
   const hex = product.shadeHex || shadePhoto?.hex;
@@ -657,7 +676,7 @@ function CompactCard({ product, onClick, isOwn, repurchaseStatus, badge = null, 
           <span aria-label="New activity" style={{ position: "absolute", top: 6, left: 6, display: "flex", alignItems: "center", gap: 4, background: "#D4006A", color: "#FFF", borderRadius: 10, padding: "2px 7px", fontFamily: "'DM Mono', monospace", fontSize: 10, fontWeight: 500, zIndex: 2, animation: "popIn 0.3s ease" }}>
             {badge.comments > 0
               ? <><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#FFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>{badge.comments} new</>
-              : badge.likes > 0 ? <>♥ {badge.likes}</> : <>+{badge.adds} added</>}
+              : badge.likes > 0 ? <><Heart filled size={10} />{badge.likes}</> : <>+{badge.adds} added</>}
           </span>
         )}
         {owned && <span role="img" aria-label="In your cabinet" style={{ ...corner, right: "auto", left: 6, background: "#E8F3EC", border: "1px solid #9DBFA6" }}><CheckMark size={11} color="#1F5C38" /></span>}
@@ -1041,11 +1060,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             {(shade || (canEditShade && needsShade(product))) && (
               <div style={{ marginTop: 10, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                 {canEditShade
-                  ? <button onClick={() => setShadePicker("change")} aria-label={shade ? `Shade: ${shade}. Change shade` : "Add your shade"}
-                      style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, background: shade ? "#F5EEE4" : "none", border: shade ? "none" : "1.5px dashed #D9CFC2", borderRadius: 14, padding: "5px 12px", color: shade ? "#1A1A1A" : "#8B6F47", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
-                      <ShadeDot hex={shadeHex || sheetShade?.hex} />{shade || "+ Add your shade"}
-                      {shade && <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ marginLeft: 2 }}><path d="M2.5 4l2.5 2.5L7.5 4" stroke="#8B6F47" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round"/></svg>}
-                    </button>
+                  ? <ShadeButton shade={shade} hex={shadeHex || sheetShade?.hex} onClick={() => setShadePicker("change")} />
                   : <ShadeChip shade={shade} hex={shadeHex || sheetShade?.hex} />}
                 {canEditShade && shade && onAddShade && (
                   <button onClick={() => setShadePicker("add")} style={{ border: "none", background: "none", padding: 0, color: "#8B6F47", fontSize: 13, cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>+ Another shade</button>
@@ -1190,7 +1205,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
   const [shadeFor, setShadeFor] = useState(null);   // product id whose "another shade" box is open
   const [shadeText, setShadeText] = useState("");
   const handleWish = async (product) => {
-    if (wishedIds.has(product.id)) { toast("Already on your wishlist ♥"); return; }
+    if (wishedIds.has(product.id)) { toast("Already on your wishlist"); return; }
     const ok = await saveToWishlist(null, product.id);
     if (!ok) { toastError("Couldn't save that one — try again"); return; }
     toast("Saved to your wishlist", { action: { label: "View", onClick: openMyWishlist } });
@@ -1218,7 +1233,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
   // to go through handleAdd, which for a product you already own (another shade) opened a shade box
   // that only exists in search results, so "Yes, that's it" just dropped you back on this page.
   const addManual = (p) => {
-    if (wish) { if (wishedIds.has(p.id)) { toast("Already on your wishlist ♥"); onClose(); return; } handleWish(p); return; }
+    if (wish) { if (wishedIds.has(p.id)) { toast("Already on your wishlist"); onClose(); return; } handleWish(p); return; }
     const owned = ownedIds.hasShade ? ownedIds.hasShade(p.id, p.shade) : ownedIds.has(p.id);
     if (owned) { toast(p.shade ? `${p.shade} is already in your cabinet ✓` : "Already in your cabinet ✓"); onClose(); return; }
     onAdd(p); onClose();
@@ -1230,7 +1245,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
     return <ProductRow product={product} onClick={() => handleAdd(product)}
       sub={!wish && have && <span style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 3 }}><InCabinetChip />{needsShade(product) && <span style={{ fontSize: 12, color: "#8B6F47" }}>+ another shade</span>}</span>}
       right={wish
-        ? <span style={{ flexShrink: 0, minHeight: 36, display: "flex", alignItems: "center", padding: "0 14px", borderRadius: 20, fontSize: 13, fontWeight: 600, boxSizing: "border-box", border: `1.5px solid ${wished ? "#D4006A" : "#1A1A1A"}`, background: wished ? "#D4006A" : "#FFF", color: wished ? "#FFF" : "#1A1A1A" }}>{wished ? "♥ Saved" : "♡ Save"}</span>
+        ? <span style={{ flexShrink: 0, minHeight: 36, display: "flex", alignItems: "center", padding: "0 14px", borderRadius: 20, fontSize: 13, fontWeight: 600, boxSizing: "border-box", border: `1.5px solid ${wished ? "#D4006A" : "#1A1A1A"}`, background: wished ? "#D4006A" : "#FFF", color: wished ? "#FFF" : "#1A1A1A" }}><SaveLabel saved={wished} /></span>
         : have ? null : <span style={{ flexShrink: 0, minHeight: 36, display: "flex", alignItems: "center", padding: "0 14px", borderRadius: 20, fontSize: 13, fontWeight: 600, boxSizing: "border-box", border: "1.5px solid #1A1A1A", color: "#1A1A1A" }}>+ Add</span>} />;
   };
   const shadeBox = (product) => shadeFor === product.id ? (
@@ -1254,7 +1269,7 @@ function AddProductModal({ onClose, onAdd, onBulkAdd, ownedIds = new Set(), user
       </div>
 
       <div role="tablist" aria-label="Where it goes" style={{ display: "flex", background: "#F0EDE8", borderRadius: 12, padding: 3, marginBottom: 14 }}>
-        {[{ id: "cabinet", label: "I own it" }, { id: "wishlist", label: "♡ I want it" }].map(m => (
+        {[{ id: "cabinet", label: "I own it" }, { id: "wishlist", label: <><Heart /> I want it</> }].map(m => (
           <button key={m.id} role="tab" aria-selected={mode === m.id} onClick={() => setMode(m.id)}
             style={{ flex: 1, minHeight: 40, border: "none", borderRadius: 10, background: mode === m.id ? "#FFF" : "transparent", boxShadow: mode === m.id ? "0 1px 3px rgba(0,0,0,0.08)" : "none", fontSize: 13, fontWeight: mode === m.id ? 500 : 400, color: mode === m.id ? (m.id === "wishlist" ? "#D4006A" : "#1A1A1A") : "#767676", fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>{m.label}</button>
         ))}
@@ -2027,9 +2042,9 @@ function RollupFeedCard({ post, index, ownedIds }) {
 
 // ─── FEED POST CARD ──────────────────────────────────────────────────────────
 function FeedPostCard({ post, index, owned = false }) {
-  const mine = !!post.mine;
+  const mine = !!post.mine, wish = post.kind === "wish";
   const goProfile = () => post.ownerId && openProfile(post.ownerId);
-  const goProduct = () => post.ownerId && openProfile(post.ownerId, { productId: post.product.id });
+  const goProduct = () => wish ? openWishItem(post.ownerId, post.product.id) : post.ownerId && openProfile(post.ownerId, { productId: post.product.id });
   return (
     <div className="fade-up" style={{ background: "#FFF", borderRadius: 16, border: "1px solid #EDE9E3", padding: "18px", marginBottom: 12, animationDelay: `${index * 0.07}s`, opacity: 0 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 14 }}>
@@ -2040,7 +2055,7 @@ function FeedPostCard({ post, index, owned = false }) {
         </div>
         {!mine && <FeedFollowPill ownerId={post.ownerId} name={post.user} />}
       </div>
-      <div style={{ fontSize: 13, color: "#555", marginBottom: 12 }}>{post.kind === "note" ? "left a note on" : "added to their cabinet"}</div>
+      <div style={{ fontSize: 13, color: "#555", marginBottom: 12 }}>{wish ? "wants to try" : post.kind === "note" ? "left a note on" : "added to their cabinet"}</div>
       <div onClick={goProduct} style={{ display: "flex", alignItems: "center", gap: 14, background: "#F7F4F0", borderRadius: 14, padding: "14px", marginBottom: 14, cursor: "pointer" }}>
         <ProductThumb product={post.product} width={56} height={70} radius={10} fontSize={26} style={{ border: "1px solid #EDE9E3", boxSizing: "border-box" }} />
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -2051,12 +2066,12 @@ function FeedPostCard({ post, index, owned = false }) {
             {owned && !mine && <InCabinetChip />}
           </div>
         </div>
-        {!mine && <SavePill ownerId={post.ownerId} productId={post.product.id} />}
+        {!mine && <SavePill ownerId={wish ? null : post.ownerId} productId={post.product.id} fromLibrary={wish} />}
       </div>
       {post.note && (
         <div style={{ fontSize: 14, color: "#333", lineHeight: 1.55, margin: "-2px 0 14px", whiteSpace: "pre-wrap", wordBreak: "break-word" }}><CommentBody body={post.note} onOpenUser={(username) => openProfile({ username })} /></div>
       )}
-      <SocialBar ownerId={post.ownerId} productId={post.product.id} ownerHandle={post.handle} productName={post.product.name} product={post.product} initial={post.social} mine={mine} showSave={false} />
+      <SocialBar thread={wish ? "wishlist" : "cabinet"} likeable ownerId={post.ownerId} productId={post.product.id} ownerHandle={post.handle} productName={post.product.name} product={post.product} initial={post.social} mine={mine} showSave={false} />
     </div>
   );
 }
@@ -2496,7 +2511,7 @@ function InviteSheet({ user, data: initial, onClose }) {
             <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 9.5, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 4 }}>YOUR MESSAGE</div>
             <div style={{ fontSize: 13.5, lineHeight: 1.45, color: "#1A1A1A", overflowWrap: "anywhere" }}>{message.replace(link, shortLink)}</div>
           </div>
-          <AuthBtn label="Share invite ↗" onClick={share} />
+          <AuthBtn label="Share invite" onClick={share} />
           <p style={{ margin: "10px 0 0", textAlign: "center", fontSize: 12, color: "#767676" }}>Friends you invite see “{first} invited you” and follow you automatically.</p>
         </>}
       </>}
@@ -2582,7 +2597,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
           </div>
           </div>
           <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
-            <button onClick={() => shareLink({ handle, title: cabinetName, text: `See what's in my cabinet — ${cabinetName}` })} aria-label="Share my cabinet" style={{ background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 8, padding: "5px 10px", fontSize: 11, color: "#888", fontFamily: "'Jost', sans-serif" }}>↗ Share</button>
+            <button onClick={() => shareLink({ handle, title: cabinetName, text: `See what's in my cabinet — ${cabinetName}` })} aria-label="Share my cabinet" style={{ background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 8, padding: "5px 10px", fontSize: 11, color: "#888", fontFamily: "'Jost', sans-serif" }}><span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}><LineIcon size={13}>{ICON_SHARE}</LineIcon>Share</span></button>
             <button onClick={() => setShowEditProfile(true)} style={{ background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 8, padding: "5px 10px", fontSize: 11, color: "#888", fontFamily: "'Jost', sans-serif" }}>Edit</button>
             <button onClick={() => setShowSettings(s => !s)} style={{ background: "#F0EDE8", border: "1.5px solid #E5E0D8", borderRadius: 8, width: 32, height: 30, fontSize: 15, color: "#888", display: "flex", alignItems: "center", justifyContent: "center" }}>⚙</button>
           </div>
@@ -2628,7 +2643,7 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
           {[{ id: "cabinet", label: `Cabinet · ${activeProducts.length}` }, { id: "wishlist", label: `Wishlist · ${myWishlist.items.length}` }, { id: "posts", label: "Posts" }].map(v => (
             <button key={v.id} role="tab" aria-selected={cabView === v.id} onClick={() => setCabView(v.id)}
               style={{ flex: 1, minHeight: 44, background: "none", border: "none", borderBottom: cabView === v.id ? "2px solid #1A1A1A" : "2px solid transparent", marginBottom: -1.5, fontSize: 14, fontWeight: cabView === v.id ? 500 : 400, color: cabView === v.id ? "#1A1A1A" : "#767676", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6, transition: "all 0.2s", cursor: "pointer" }}>
-              {v.id === "wishlist" && <span aria-hidden="true" style={{ color: "#D4006A", fontSize: 13 }}>♥</span>}{v.label}
+              {v.id === "wishlist" && <Heart filled size={13} style={{ color: "#D4006A" }} />}{v.label}
             </button>
           ))}
         </div>
@@ -2880,10 +2895,11 @@ function usePosts(userId) {
     if (!userId) return;
     let live = true;
     (async () => {
-      const [{ data: notes }, { data: answers }, { data: owned }] = await Promise.all([
+      const [{ data: notes }, { data: answers }, { data: owned }, wishes] = await Promise.all([
         supabase.from("feed_posts").select("id, product_id, note, created_at").eq("user_id", userId).eq("post_type", "note").order("created_at", { ascending: false }).limit(60),
         supabase.from("prompt_answers").select("id, prompt_id, product_ids, note, created_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(60),
         supabase.from("user_products").select("product_id, status, updated_at, shade, shade_hex").eq("user_id", userId).is("deleted_at", null),
+        loadWishPosts(userId, 60),
       ]);
       const ownedIds = new Set((owned || []).map(r => r.product_id));
       const rebuys = (owned || []).filter(r => r.status === "repurchased");
@@ -2904,6 +2920,7 @@ function usePosts(userId) {
           products: (a.product_ids || []).map(id => prBy[id]).filter(Boolean) })),
         ...(notes || []).filter(n => n.note && ownedIds.has(n.product_id) && prBy[n.product_id]).map(n => ({ kind: "note", id: "n-" + n.id, at: n.created_at, product: prBy[n.product_id], text: n.note })),
         ...rebuys.filter(r => prBy[r.product_id]).map(r => ({ kind: "rebuy", id: "r-" + r.product_id, at: r.updated_at, product: prBy[r.product_id], text: "" })),
+        ...wishes.map(w => ({ kind: "wish", id: wishPostKey(userId, w.product_id), at: w.note_at, product: w.product, text: w.note, comments: w.comments })),
       ].sort((x, y) => new Date(y.at) - new Date(x.at));
       // Like + comment counts in two batch calls
       const prodItems = items.filter(i => i.product);
@@ -2916,7 +2933,7 @@ function usePosts(userId) {
       const aBy = Object.fromEntries((aSocial || []).map(r => [r.answer_id, r]));
       items.forEach(i => {
         const r = i.product ? sBy[i.product.id] : aBy[i.answerId];
-        i.likes = Number(r?.likes || 0); i.comments = Number(r?.comments || 0);
+        i.likes = Number(r?.likes || 0); if (i.kind !== "wish") i.comments = Number(r?.comments || 0);
       });
       if (live) setSt({ items, loaded: true });
     })().catch(e => { console.warn("[posts]", e); if (live) setSt({ items: [], loaded: true }); });
@@ -2931,18 +2948,18 @@ function PostsList({ userId, own = false, theirName = "They" }) {
   if (!items.length) return (
     <div style={{ textAlign: "center", padding: "48px 24px", color: "#888" }}>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 18, color: "#1A1A1A", marginBottom: 6 }}>No posts yet</div>
-      <div style={{ fontSize: 13, lineHeight: 1.5 }}>{own ? "Answer a prompt or add a note to a product, and it shows up here." : `When ${theirName} answers a prompt or leaves a note, it shows up here.`}</div>
+      <div style={{ fontSize: 13, lineHeight: 1.5 }}>{own ? "Answer a prompt, or add a note to something in your cabinet or on your wishlist, and it shows up here." : `When ${theirName} answers a prompt or leaves a note, it shows up here.`}</div>
     </div>
   );
-  const open = (i) => { if (!i.product) return; own ? appActions.openOwnProduct?.(i.product.id) : openProfile(userId, { productId: i.product.id }); };
-  const label = { answer: "Prompt", note: "Note", rebuy: "↻ Rebuy" };
+  const open = (i) => { if (!i.product) return; i.kind === "wish" ? openWishItem(userId, i.product.id) : own ? appActions.openOwnProduct?.(i.product.id) : openProfile(userId, { productId: i.product.id }); };
+  const label = { answer: "Prompt", note: "Note", wish: "Wishlist", rebuy: "↻ Rebuy" };
   const mono = { fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase" };
   return (
     <div style={{ padding: "0 16px", display: "flex", flexDirection: "column", gap: 10 }}>
       <div style={{ fontSize: 12, color: "#888" }}>{own ? "Everything you've shared to the Feed, newest first" : "Everything they've shared to the Feed, newest first"}</div>
       {items.map(i => {
         const Tag = i.product ? "button" : "div";
-        const meta = [i.likes > 0 ? `♡ ${i.likes}` : "", i.comments > 0 ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+        const meta = [i.likes > 0 ? `${i.likes} like${i.likes === 1 ? "" : "s"}` : "", i.comments > 0 ? `${i.comments} comment${i.comments === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
         return (
           <Tag key={i.id} {...(i.product ? { onClick: () => open(i) } : {})}
             style={{ display: "flex", gap: 12, width: "100%", textAlign: "left", background: "#FFF", border: "1px solid #EDE9E3", borderRadius: 16, padding: 14, cursor: i.product ? "pointer" : "default", fontFamily: "'Jost', sans-serif", boxSizing: "border-box" }}>
@@ -3195,7 +3212,10 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
 
   useEffect(() => {
     if (!currentUserId) return;
-    loadFeed(currentUserId, filter).then(p => { setPosts(p); setLoading(false); });
+    let live = true;
+    const load = () => loadFeed(currentUserId, filter).then(p => { if (live) { setPosts(p); setLoading(false); } });
+    load(); window.addEventListener("cabinet:wish-post", load);   // edited a wishlist note or shade from its Feed card
+    return () => { live = false; window.removeEventListener("cabinet:wish-post", load); };
   }, [currentUserId, filter]);
   useEffect(() => {   // who I follow, for the Follow pills (2026-12-18)
     if (!currentUserId) return;
@@ -3385,6 +3405,19 @@ async function loadFeed(userId, categoryFilter = "all") {
     }
   } catch (e) { console.warn("[loadFeed] notes", e); }
 
+  // Wishlist notes: same card, its own thread
+  for (const w of await loadWishPosts()) {
+    if (categoryFilter !== "all" && w.product.category !== categoryFilter) continue;
+    const name = w.display_name || w.username || "cabinet. user", key = wishPostKey(w.user_id, w.product_id);
+    posts.push({
+      id: key, key, kind: "wish", mine: w.user_id === userId, note: w.note, createdAt: w.note_at, ownerId: w.user_id,
+      user: name, handle: w.username ? "@" + w.username : "@user",
+      initials: name.split(/[\s._-]/).map(x => x[0]).filter(Boolean).join("").slice(0,2).toUpperCase() || "CB",
+      avatarUrl: w.avatar_url || null, avatarColor: stringToColor(w.user_id), time: timeAgo(w.note_at),
+      product: w.product, comments: w.comments, likes: 0,
+    });
+  }
+
   // One card per person+product: a note card replaces the plain "added" card
   const noteKeys = new Set(posts.filter(p => p.kind === "note").map(p => p.key));
   const merged = posts.filter(p => p.kind === "note" || !noteKeys.has(p.key));
@@ -3394,7 +3427,7 @@ async function loadFeed(userId, categoryFilter = "all") {
     const single = out.filter(p => p.kind !== "rollup");
     const { data: social } = await supabase.rpc("item_social", { p_owner_ids: single.map(p => p.ownerId), p_product_ids: single.map(p => p.product.id) });
     const by = Object.fromEntries((social || []).map(r => [`${r.owner_id}-${r.product_id}`, { likes: Number(r.likes), liked_by_me: !!r.liked_by_me, comments: Number(r.comments) }]));
-    single.forEach(p => { p.social = by[`${p.ownerId}-${p.product.id}`] || { likes: 0, liked_by_me: false, comments: 0 }; });
+    single.forEach(p => { p.social = by[`${p.ownerId}-${p.product.id}`] || { likes: 0, liked_by_me: false, comments: 0 }; if (p.kind === "wish") p.social = { ...p.social, comments: p.comments }; });
   } catch (e) { console.warn("[loadFeed] social", e); }
   return out;
 }
@@ -3642,6 +3675,7 @@ function ActivitySheet({ onClose, promptUi = null, onOpenAnswer, dnaRow = null }
     if (a.kind === "mention") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> mentioned you on <b style={{ fontWeight: 600 }}>{p}</b>{a.thread === "wishlist" ? " on a wishlist" : ""}{a.body ? `: "${a.body}"` : ""}</>;
     if (a.kind === "comment" && a.thread === "wishlist") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> commented on <b style={{ fontWeight: 600 }}>{p}</b> on your wishlist{a.body ? `: "${a.body}"` : ""}</>;
     if (a.kind === "comment") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> commented on your <b style={{ fontWeight: 600 }}>{p}</b>{a.body ? `: "${a.body}"` : ""}</>;
+    if (a.kind === "like" && a.thread === "wishlist") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> liked your wishlist note on <b style={{ fontWeight: 600 }}>{p}</b></>;
     if (a.kind === "like") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> liked your <b style={{ fontWeight: 600 }}>{p}</b></>;
     if (a.kind === "save") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> saved <b style={{ fontWeight: 600 }}>{p}</b> from your cabinet to their wishlist</>;
     if (a.kind === "add_from") return <><b style={{ fontWeight: 600 }}>{a.actorName.split(" ")[0]}</b> added <b style={{ fontWeight: 600 }}>{p}</b> from your cabinet</>;
@@ -3732,10 +3766,10 @@ function toUserCard(p) {
 }
 
 // Native share sheet on phones; copy link on desktop
-async function shareLink({ handle, productId, title, text }) {
+async function shareLink({ handle, productId, title, text, wishOf = null }) {   // wishOf: links to that person's wishlist item
   const username = (handle || "").replace(/^@/, "");
-  if (!username || username === "user") { toastError("This cabinet can't be shared yet"); return; }
-  const url = `${window.location.origin}/?u=${encodeURIComponent(username)}${productId ? `&p=${productId}` : ""}`;
+  if (!wishOf && (!username || username === "user")) { toastError("This cabinet can't be shared yet"); return; }
+  const url = wishOf ? `${window.location.origin}/?open=wish:${wishOf}:${productId}` : `${window.location.origin}/?u=${encodeURIComponent(username)}${productId ? `&p=${productId}` : ""}`;
   try {
     if (navigator.share) { await navigator.share({ title, text, url }); return; }
     await navigator.clipboard.writeText(url);
@@ -3754,13 +3788,15 @@ async function shareLink({ handle, productId, title, text }) {
 const wishlistChanged = () => window.dispatchEvent(new Event("cabinet:wishlist"));
 const firstName = (s) => (s || "").split(" ")[0] || "them";
 const shortDay = (iso) => { try { return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" }); } catch { return ""; } };
-function mapWishlistRow(r) {
+// userId = whose wishlist it is. owner = that same person: saved straight from search, not from anyone's cabinet
+function mapWishlistRow(r, userId) {
+  const self = r.owner_id === userId;
   const cat = r.category || "other";
   return { id: r.product_id, name: r.name || "", brand: r.brand || "", category: cat, image_url: r.image_url || null,
-    price: r.price_usd ? `$${r.price_usd}` : "", shade: r.shade || "", color: categoryColor(cat), emoji: categoryEmoji(cat),
-    ownerId: r.owner_id, ownerHandle: r.owner_username || "", ownerName: r.owner_name || r.owner_username || "",
-    ownerNote: r.owner_note || "", ownerRepurchased: !!r.owner_repurchased, savedAt: r.saved_at,
-    wishNote: r.wish_note || "", comments: Number(r.comments || 0) };
+    price: r.price_usd ? `$${r.price_usd}` : "", shade: r.shade || "", shadeHex: r.shade_hex || "", color: categoryColor(cat), emoji: categoryEmoji(cat),
+    self, ownerId: r.owner_id, ownerHandle: self ? "" : r.owner_username || "", ownerName: self ? "" : r.owner_name || r.owner_username || "",
+    ownerNote: self ? "" : r.owner_note || "", ownerRepurchased: !self && !!r.owner_repurchased, savedAt: r.saved_at,
+    wishNote: r.wish_note || "", noteAt: r.note_at || null, comments: Number(r.comments || 0) };
 }
 function useWishlist(userId) {
   const [st, setSt] = useState({ items: [], loaded: false });
@@ -3770,8 +3806,7 @@ function useWishlist(userId) {
     const load = () => supabase.rpc("wishlist_items", { p_user: userId }).then(({ data, error }) => {
       if (!live) return;
       if (error) console.warn("[wishlist]", error.message);
-      // owner = the list's own person: saved straight from search, not from anyone's cabinet
-      setSt({ items: (data || []).map(r => { const m = mapWishlistRow(r); return m.ownerId === userId ? { ...m, self: true, ownerHandle: "", ownerName: "", ownerNote: "", ownerRepurchased: false } : m; }), loaded: true });
+      setSt({ items: (data || []).map(r => mapWishlistRow(r, userId)), loaded: true });
     });
     load();
     window.addEventListener("cabinet:wishlist", load);
@@ -3780,13 +3815,14 @@ function useWishlist(userId) {
   return st;
 }
 // ownerId = whose cabinet it came from; leave it empty for something found in search (stored with you as owner).
-async function saveToWishlist(ownerId, productId) {
+// keep = the note and shade a removed item had, so Undo puts it back whole.
+async function saveToWishlist(ownerId, productId, keep = {}) {
   const { data: { session } } = await supabase.auth.getSession();
   const me = session?.user?.id;
   ownerId = ownerId || me;
   if (!me || !productId) return false;
   // A like and a save can sit side by side (Dec 17: key includes wishlist), so a save never removes your like.
-  const { error } = await supabase.from("cabinet_likes").insert({ owner_id: ownerId, product_id: productId, wishlist: true });
+  const { error } = await supabase.from("cabinet_likes").insert({ owner_id: ownerId, product_id: productId, wishlist: true, ...keep });
   if (error && error.code !== "23505") { console.warn("[save]", error.message); return false; }
   wishlistChanged();
   return true;
@@ -3799,6 +3835,18 @@ async function removeFromWishlist(ownerId, productId) {
   wishlistChanged();
   return true;
 }
+// Wishlist notes as posts: everyone's for the Feed, one person's for their Posts tab. Read off the
+// wishlist item itself, so an edit, a cleared note, "I got it" or a removal shows everywhere.
+const wishPostKey = (userId, productId) => `wish-${userId}-${productId}`;
+async function loadWishPosts(userId = null, limit = 20) {
+  const { data, error } = await supabase.rpc("wishlist_posts", { p_user: userId, p_limit: limit });
+  if (error) { console.warn("[wishlist posts]", error.message); return []; }
+  const seen = new Set();   // the same product saved from two people is one post (newest note)
+  return (data || []).filter(r => { const k = wishPostKey(r.user_id, r.product_id); return !seen.has(k) && seen.add(k); })
+    .map(r => { const cat = r.category || "other"; return { ...r, comments: Number(r.comments || 0),
+    product: { id: r.product_id, name: r.name || "", brand: r.brand || "", category: cat, price: r.price_usd ? `$${r.price_usd}` : "", image_url: r.image_url || null,
+      emoji: categoryEmoji(cat), color: categoryColor(cat), shade: r.shade || "", shadeHex: r.shade_hex || "" } }; });
+}
 const openMyWishlist = () => { window.__openWishlist = true; window.dispatchEvent(new Event("cabinet:open-wishlist")); };
 
 function WishlistGrid({ userId, own = false, theirName = "", onOpen, ownedIds = null }) {
@@ -3806,7 +3854,7 @@ function WishlistGrid({ userId, own = false, theirName = "", onOpen, ownedIds = 
   if (!loaded) return <div style={{ textAlign: "center", padding: "48px 0", color: "#CCC", fontFamily: "'DM Mono', monospace", fontSize: 11, letterSpacing: "0.08em" }}>loading wishlist…</div>;
   if (!items.length) return (
     <div style={{ textAlign: "center", padding: "40px 24px", color: "#999" }}>
-      <div style={{ fontSize: 26, color: "#D4006A", marginBottom: 8 }}>♡</div>
+      <div style={{ color: "#D4006A", marginBottom: 8 }}><Heart size={28} /></div>
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 17, color: "#1A1A1A", marginBottom: 6 }}>{own ? "Nothing saved yet" : `${theirName} hasn't saved anything yet`}</div>
       {own && <div style={{ fontSize: 13, lineHeight: 1.5 }}>Tap Save on anything in someone's cabinet, or tap + and search for it. It lands here, and when you buy it, one tap moves it into your cabinet.</div>}
     </div>
@@ -3828,10 +3876,15 @@ function WishlistGrid({ userId, own = false, theirName = "", onOpen, ownedIds = 
 function WishlistItemSheet({ item, own = false, wisherId = null, listOwnerName = "", onClose, onAddProduct, ownedIds = null, openComments = false }) {
   const [busy, setBusy] = useState(false);
   const [wishNote, setWishNote] = useState(item.wishNote || "");
+  const [noteAt, setNoteAt]     = useState(item.noteAt || null);
+  const [shade, setShade]       = useState(item.shade || "");
+  const [shadeHex, setShadeHex] = useState(item.shadeHex || "");
+  const [picking, setPicking]   = useState(false);
+  const sheetShade = useShadePhoto(item.id, shade);
   const who = firstName(item.ownerName);
   const listFirst = firstName(listOwnerName);
   const owned = !!ownedIds?.has?.(item.id);
-  const product = { id: item.id, name: item.name, brand: item.brand, category: item.category, image_url: item.image_url, price: item.price, shade: item.shade, color: item.color, emoji: item.emoji };
+  const product = { id: item.id, name: item.name, brand: item.brand, category: item.category, image_url: item.image_url, price: item.price, shade, shadeHex, color: item.color, emoji: item.emoji };
   const openUser = (username) => { onClose?.(); openProfile({ username }); };
   const gotIt = async () => {
     if (busy) return; setBusy(true);
@@ -3844,16 +3897,29 @@ function WishlistItemSheet({ item, own = false, wisherId = null, listOwnerName =
     if (busy) return; setBusy(true);
     const ok = await removeFromWishlist(item.ownerId, item.id);
     setBusy(false);
-    if (ok) { toast("Removed from your wishlist", { action: { label: "Undo", onClick: () => saveToWishlist(item.ownerId, item.id) } }); onClose?.(); } else toastError();
+    if (ok) { toast("Removed from your wishlist", { action: { label: "Undo", onClick: () => saveToWishlist(item.ownerId, item.id, { note: wishNote || null, note_at: noteAt, shade: shade || null, shade_hex: shadeHex || null }) } }); onClose?.(); } else toastError();
+  };
+  const saveOnItem = async (patch) => {
+    const me = await myId();
+    const { error } = await supabase.from("cabinet_likes").update(patch)
+      .eq("owner_id", item.ownerId).eq("product_id", item.id).eq("user_id", me).eq("wishlist", true);
+    if (error) { console.warn("[wishlist item]", error.message); return false; }
+    wishlistChanged(); window.dispatchEvent(new Event("cabinet:wish-post"));
+    return true;
   };
   const saveNote = async (text) => {
-    const me = await myId();
-    const { error } = await supabase.from("cabinet_likes").update({ note: text || null })
-      .eq("owner_id", item.ownerId).eq("product_id", item.id).eq("user_id", me).eq("wishlist", true);
-    if (error) { console.warn("[wishlist note]", error.message); return false; }
-    setWishNote(text); wishlistChanged();
-    toast(text ? "Note saved · visible on your wishlist" : "Note removed");
+    if (!(await saveOnItem({ note: text || null }))) return false;
+    setWishNote(text); setNoteAt(text ? noteAt || new Date().toISOString() : null);
+    toast(text ? "Note saved · on your wishlist and in the Feed" : "Note removed");
     return true;
+  };
+  const saveShade = async (name, hex) => {
+    const n = (name || "").trim().slice(0, 60), h = hex || "";
+    if (!n || (n === shade && h === shadeHex)) { setPicking(false); return; }
+    if (!(await saveOnItem({ shade: n, shade_hex: h || null }))) { toastError("Couldn't save the shade — try again"); return; }
+    setShade(n); setShadeHex(h); setPicking(false);
+    requestShadePhoto(item.id, n);
+    toast("Shade saved");
   };
   const footer = own
     ? <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -3864,19 +3930,22 @@ function WishlistItemSheet({ item, own = false, wisherId = null, listOwnerName =
         {owned
           ? <div style={{ flex: 1, padding: "14px 0", background: "#E8F3EC", color: "#1F5C38", borderRadius: 12, fontSize: 14, fontWeight: 500, textAlign: "center" }}>✓ In your cabinet</div>
           : <button onClick={() => { onAddProduct?.({ ...product, addedFrom: item.self ? undefined : item.ownerId }); onClose?.(); }} style={{ flex: 1, padding: "14px 0", background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>+ Add to cabinet</button>}
-        {!item.self && item.ownerId && <SavePill ownerId={item.ownerId} productId={item.id} block />}
+        <SavePill ownerId={item.self ? null : item.ownerId} productId={item.id} fromLibrary={item.self} block />
       </div>;
   return (
-    <BottomSheet onClose={onClose} maxHeight="88dvh" footer={footer}>
-      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.12em", textTransform: "uppercase", color: "#B8005C", marginBottom: 10 }}>♥ On {own ? "your" : `${listFirst}'s`} wishlist</div>
+    <BottomSheet onClose={onClose} maxHeight="88dvh" footer={picking ? null : footer}>
+      {picking ? <ShadePicker product={product} mode="change" current={shade} onCancel={() => setPicking(false)} onPick={(list) => saveShade(list[0]?.name, list[0]?.hex)} /> : <>
+      <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.12em", textTransform: "uppercase", color: "#B8005C", marginBottom: 10 }}><Heart filled size={11} /> On {own ? "your" : `${listFirst}'s`} wishlist</div>
       <ProductThumb product={product} height={180} radius={16} fontSize={56} style={{ border: "1px solid #EDE9E3", marginBottom: 12 }} />
       <div style={{ marginBottom: 14, borderBottom: "0.5px solid #F0EDE8", paddingBottom: 6 }}>
         <div style={{ fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#767676", fontFamily: "'DM Mono', monospace", marginBottom: 3 }}>{item.brand}</div>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#1A1A1A", lineHeight: 1.2, marginBottom: 4 }}>{item.name}</div>
         <div style={{ fontSize: 12, color: "#767676" }}>{CATEGORIES.find(c => c.id === item.category)?.label || item.category}{item.price ? ` · ${item.price}` : ""}</div>
         <ProductDescription productId={item.id} />
-        {item.shade && <div style={{ marginTop: 10 }}><ShadeChip shade={item.shade} /></div>}
-        {wisherId && <div style={{ marginTop: 6 }}><SocialBar thread="wishlist" ownerId={wisherId} productId={item.id} productName={item.name} product={product} initial={{ likes: 0, liked_by_me: false, comments: item.comments || 0 }} mine={own} showSave={false} autoOpenComments={openComments} /></div>}
+        {(shade || (own && needsShade(product))) && <div style={{ marginTop: 10 }}>{own
+          ? <ShadeButton shade={shade} hex={shadeHex || sheetShade?.hex} onClick={() => setPicking(true)} emptyLabel="+ Pick a shade" />
+          : <ShadeChip shade={shade} hex={shadeHex || sheetShade?.hex} />}</div>}
+        {wisherId && <div style={{ marginTop: 6 }}><SocialBar thread="wishlist" likeable={!!wishNote} ownerId={wisherId} productId={item.id} productName={item.name} product={product} initial={{ comments: item.comments || 0 }} mine={own} showSave={false} autoOpenComments={openComments} /></div>}
       </div>
       {item.ownerHandle && (
         <div style={{ fontSize: 13, color: "#555", lineHeight: 1.5, marginBottom: 14 }}>
@@ -3886,7 +3955,8 @@ function WishlistItemSheet({ item, own = false, wisherId = null, listOwnerName =
       )}
       {item.ownerNote && <NoteBlock label={`${who}'s note`} note={item.ownerNote} onOpenUser={openUser} />}
       <NoteBlock label={own ? "Your note" : `${listFirst}'s note`} note={wishNote} editable={own} place="wishlist" onSave={saveNote}
-        placeholder="Why do you want this?" visibility="Visible on your wishlist" onOpenUser={openUser} />
+        placeholder="Why do you want this?" visibility="On your wishlist + Feed" onOpenUser={openUser} />
+      </>}
     </BottomSheet>
   );
 }
@@ -3950,7 +4020,7 @@ function SavePill({ ownerId: fromOwner, productId, small = false, block = false,
       style={{ flexShrink: 0, minHeight: block ? 50 : small ? 32 : 36, minWidth: 44, padding: small ? "0 10px" : "0 14px", borderRadius: block ? 12 : 20, fontSize: block ? 14 : small ? 12 : 13, fontWeight: block ? 500 : 600, ...(block ? { flex: 1 } : {}),
         border: `1.5px solid ${saved ? "#D4006A" : "#1A1A1A"}`, background: saved ? "#D4006A" : "#FFF", color: saved ? "#FFF" : "#1A1A1A",
         fontFamily: "'Jost', sans-serif", cursor: "pointer", transition: "all 0.2s" }}>
-      {saved ? "♥ Saved" : "♡ Save"}
+      <SaveLabel saved={saved} />
     </button>
   );
 }
@@ -3958,8 +4028,9 @@ function SavePill({ ownerId: fromOwner, productId, small = false, block = false,
 const ICON_COMMENT = <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />;
 const ICON_SHARE = <path d="M12 3v12M7 8l5-5 5 5M5 14v5h14v-5" />;
 const LineIcon = ({ children, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>;
-// thread "wishlist": ownerId is the person whose wishlist it is; no likes (a save isn't a post), comments only.
-function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false, showSave = true, autoOpenComments = false, thread = "cabinet", product = null }) {
+// thread "wishlist": ownerId is the person whose wishlist it is. A bare save gets comments only; once it has
+// a note it's a post (likeable), with the same ♡ · comment · share as every other Feed card.
+function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false, showSave = true, autoOpenComments = false, thread = "cabinet", likeable = thread === "cabinet", product = null }) {
   const [likes, setLikes]       = useState(initial?.likes ?? 0);
   const [liked, setLiked]       = useState(initial?.liked_by_me ?? false);
   const [comments, setComments] = useState(initial?.comments ?? 0);
@@ -3978,12 +4049,12 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
   const isMine = mine || (!!me && me === ownerId);
 
   useEffect(() => {
-    if (initial || !ownerId || !productId || thread !== "cabinet") return;
+    if (initial?.likes !== undefined || !ownerId || !productId || !likeable) return;
     supabase.rpc("item_social", { p_owner_ids: [ownerId], p_product_ids: [productId] }).then(({ data }) => {
       const r = data?.[0]; if (!r) return;
-      setLikes(Number(r.likes)); setLiked(!!r.liked_by_me); setComments(Number(r.comments));
+      setLikes(Number(r.likes)); setLiked(!!r.liked_by_me); if (thread === "cabinet") setComments(Number(r.comments));
     });
-  }, [ownerId, productId]);
+  }, [ownerId, productId, likeable]);
 
   const toggleLike = async () => {
     if (busy || !ownerId || !productId || !me) return;
@@ -4001,7 +4072,7 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
   return (
     <>
       <div style={{ display: "flex", gap: compact ? 14 : 16, alignItems: "center" }}>
-        {thread !== "cabinet" ? null : isMine
+        {!likeable ? null : isMine
           ? (likes > 0 && <span aria-label={`${likes} likes`} style={{ ...btn, cursor: "default", color: "#D4006A", minHeight: 44 }}><HeartIcon on size={18} />{likes}</span>)
           : <button onClick={toggleLike} aria-label={liked ? "Unlike" : "Like"} aria-pressed={liked}
               style={{ ...btn, color: liked ? "#D4006A" : "#555", minHeight: 44, minWidth: 44 }}>
@@ -4012,7 +4083,7 @@ function SocialBar({ ownerId, productId, ownerHandle, productName = "", initial 
         </button>
         <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 14 }}>
           {showSave && !isMine && <SavePill ownerId={ownerId} productId={productId} small={compact} />}
-          {thread === "cabinet" && <button onClick={() => shareLink({ handle: ownerHandle, productId, title: productName, text: `${productName} on cabinet.` })} aria-label="Share" style={{ ...btn, color: "#555", minHeight: 44 }}>
+          {likeable && <button onClick={() => shareLink({ handle: ownerHandle, productId, title: productName, text: `${productName} on cabinet.`, wishOf: thread === "wishlist" ? ownerId : null })} aria-label="Share" style={{ ...btn, color: "#555", minHeight: 44 }}>
             <LineIcon>{ICON_SHARE}</LineIcon>{!compact && !(showSave && !isMine) && "Share"}
           </button>}
         </span>
@@ -4251,7 +4322,7 @@ function CommentsSheet({ ownerId, ownerHandle = "", productId, productName, prod
     <BottomSheet onClose={onClose} footer={composer} keepFooter padding="4px 20px 16px">
       <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 20, fontWeight: 600, color: "#1A1A1A", marginBottom: 2 }}>Comments</div>
       <div style={{ marginBottom: thread === "wishlist" ? 10 : 16 }}><ProductRow product={product || { id: productId, name: productName }} bare lines={1} /></div>
-      {thread === "wishlist" && <div style={{ display: "inline-block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: "#B8005C", background: "#FCEAF3", borderRadius: 10, padding: "3px 8px", marginBottom: 16 }}>♥ On {ownerId === me ? "your" : `${firstName(people[ownerId]?.display_name || people[ownerId]?.username || "their")}'s`} wishlist</div>}
+      {thread === "wishlist" && <div style={{ display: "inline-block", fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.08em", textTransform: "uppercase", color: "#B8005C", background: "#FCEAF3", borderRadius: 10, padding: "3px 8px", marginBottom: 16 }}><Heart filled size={11} /> On {ownerId === me ? "your" : `${firstName(people[ownerId]?.display_name || people[ownerId]?.username || "their")}'s`} wishlist</div>}
       {items === null
         ? [1, 2].map(i => <div key={i} className="skeleton" style={{ height: 44, marginBottom: 10 }} />)
         : items.length === 0
@@ -6283,7 +6354,7 @@ function PolicySheet({ tab: initial = "privacy", onClose }) {
           </div>
         ))}
       </div>
-      <a href={p.url} target="_blank" rel="noopener noreferrer" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: 48, marginTop: 14, fontSize: 14, fontWeight: 600, color: "#8B6F47" }}>Read the full {p.title} ↗</a>
+      <a href={p.url} target="_blank" rel="noopener noreferrer" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: 48, marginTop: 14, fontSize: 14, fontWeight: 600, color: "#8B6F47" }}>Read the full {p.title}</a>
       <div style={{ textAlign: "center", fontSize: 12, color: "#767676" }}>Questions? privacy@my-cabinet.app</div>
     </BottomSheet>
   );
@@ -6873,7 +6944,7 @@ function AuthGate({ onAuthenticated }) {
 // after it goes live, never two in one visit. People who joined after it went live skip it (nothing's "new").
 const ANNOUNCEMENTS = [
   { key: "like-save-2026-12-17", at: "2026-12-17T09:00:00-06:00",
-    title: <>Love a post? ♡ it.<br />Want the product? Save it.</>,
+    title: <>Love a post? Like it.<br />Want the product? Save it.</>,
     body: "The heart is back for posts, so friends see what you loved. Save sits on the product and goes straight to your wishlist.",
     demo: "like-save", cta: "Got it" },
   { key: "posts-tab-2026-12-17", at: "2026-12-17T16:00:00-06:00",
@@ -7025,9 +7096,10 @@ export default function App() {
         supabase.rpc("wishlist_items", { p_user: ownerId }),
         supabase.from("profiles_public").select("display_name, username").eq("id", ownerId).maybeSingle(),
       ]);
-      const row = (data || []).find(r => r.product_id === productId);
+      const rows = (data || []).filter(r => r.product_id === productId);   // can be saved from two people: open the one with the note
+      const row = rows.find(r => r.note_at) || rows[0];
       if (!row) { toast("That's no longer on the wishlist"); return; }
-      setWishOpen({ item: mapWishlistRow(row), ownerId, own: ownerId === authedUser?.id, name: prof?.display_name || prof?.username || "", openComments: !!openComments });
+      setWishOpen({ item: mapWishlistRow(row, ownerId), ownerId, own: ownerId === authedUser?.id, name: prof?.display_name || prof?.username || "", openComments: !!openComments });
     };
     window.addEventListener("cabinet:open-wish", fn);
     return () => window.removeEventListener("cabinet:open-wish", fn);
@@ -7254,7 +7326,7 @@ export default function App() {
 
     const { data, error } = await supabase
       .from("user_products")
-      .insert({ user_id: authedUser.id, product_id: product.id, status: "using", added_from_user_id: product.addedFrom || null, ...(product.shade ? { shade: String(product.shade).slice(0, 60) } : {}) })
+      .insert({ user_id: authedUser.id, product_id: product.id, status: "using", added_from_user_id: product.addedFrom || null, ...(product.shade ? { shade: String(product.shade).slice(0, 60), shade_hex: product.shadeHex || null } : {}) })
       .select("id")
       .single();
     if (!error && product.shade) requestShadePhoto(product.id, product.shade);
