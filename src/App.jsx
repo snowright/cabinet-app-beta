@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
-import { BeautyDnaFlow, NewDnaCard, showNewDnaCard, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
+import { BeautyDnaFlow, NewDnaCard, SkinToneVisibility, showNewDnaCard, DNA_PREVIEW, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
 
 // ─── FONTS & GLOBAL STYLES ───────────────────────────────────────────────────
 const GlobalStyles = () => (
@@ -2321,6 +2321,7 @@ function EditProfileScreen({ user, onClose, onUpdate }) {
               </span>
               {chevron}
             </button>
+            <SkinToneVisibility user={user} toastError={toastError} onSaved={(patch) => onUpdate({ ...userNow.current, ...patch })} />
           </div>
           <p style={{ margin: "0 4px 22px", fontSize: 12, lineHeight: 1.45, color: "#767676" }}>Others see skin type, undertone and hair pattern. 🔒 Concerns and hair goals stay private, used only for matching.</p>
 
@@ -2354,7 +2355,7 @@ function EditProfileScreen({ user, onClose, onUpdate }) {
   );
   return <>
     {createPortal(screen, document.body)}
-    {moreDna && <BeautyDnaFlow user={user} ui={{ ...dnaUi, openProfile: (id) => { onClose(); openProfile(id); } }} onSaved={(patch) => { onUpdate({ ...userNow.current, ...patch }); }} onClose={() => setMoreDna(false)}
+    {moreDna && <BeautyDnaFlow user={user} via="settings" ui={{ ...dnaUi, openProfile: (id) => { onClose(); openProfile(id); } }} onSaved={(patch) => { onUpdate({ ...userNow.current, ...patch }); }} onClose={() => setMoreDna(false)}
       onDiscover={() => { onClose(); window.dispatchEvent(new Event("cabinet:discover-people")); }} />}
     {privacy && <PrivacySettingsSheet user={user} onClose={() => setPrivacy(false)} onUpdate={(patch) => onUpdate({ ...user, ...patch })} />}
     {invite && <InviteSheet user={user} data={invites} onClose={() => setInvite(false)} />}
@@ -3247,7 +3248,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
         ) : (<>
           {livePrompt && <PromptCard prompt={livePrompt} answers={promptData.answers} people={promptData.people} me={currentUserId}
             onOpen={(mode) => { openedPrompt("feed", livePrompt.id); mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id); }} />}
-          {showNewDnaCard(me) && <NewDnaCard user={me} onOpen={() => setNewDna(true)} onLater={() => dnaLater(n => n + 1)} />}
+          {showNewDnaCard(me) && <NewDnaCard user={me} logEvent={logEvent} onOpen={() => setNewDna(true)} onLater={() => dnaLater(n => n + 1)} />}
           {!showNewDnaCard(me) && showDnaCard(me) && <DNACatchUpCard me={me} onStart={(patch) => setDnaSeed(patch)} onLater={snoozeDna} />}
           {dnaSnoozed && !showDnaCard(me) && (
             <div role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 14px", marginBottom: 12, borderRadius: 14, background: "#F5F1EC", fontSize: 13, color: "#666", animation: "fadeUp 0.25s ease" }}>
@@ -3699,10 +3700,11 @@ function ActivitySheet({ onClose, promptUi = null, onOpenAnswer }) {
 // ─── APP ACTIONS — open a profile / share from anywhere (2026-12-10) ─────────
 // App registers these on mount; any component can call them without prop-drilling.
 // ─── EVENTS (Dec 23, I33) ────────────────────────────────────────────────────
-// Eight events, prompts and notes only (app_events; read them in prompt_funnel). Fire and forget: logging never
+// Prompts, notes and Beauty DNA (app_events; read them in prompt_funnel and dna_funnel). Fire and forget: logging never
 // blocks or breaks anything, and never includes what someone wrote.
-const logEvent = (name, { via = null, promptId = null } = {}) => {
-  try { supabase.from("app_events").insert({ name, via, prompt_id: promptId }).then(({ error }) => { if (error) console.warn("[event]", name, error.message); }, () => {}); } catch {}
+const logEvent = (name, { via = null, promptId = null, step = null } = {}) => {
+  if (DNA_PREVIEW && name.startsWith("dna_")) { console.info("[event, preview only]", name, via, step || ""); return; }
+  try { supabase.from("app_events").insert({ name, via, prompt_id: promptId, ...(step && { step }) }).then(({ error }) => { if (error) console.warn("[event]", name, error.message); }, () => {}); } catch {}
 };
 let promptVia = "feed";   // where the prompt now open came from: popup | feed | discover | notification | bell
 const openedPrompt = (via, promptId) => { promptVia = via; logEvent("prompt_opened", { via, promptId }); };
@@ -6629,7 +6631,7 @@ function AgreeSheet({ user, onDone }) {
   , document.body);
 }
 
-const dnaUi = { ShadePicker, toastError, openProfile: (id) => openProfile(id), followsChanged: () => followsChanged() };
+const dnaUi = { ShadePicker, logEvent: (...a) => logEvent(...a), toastError, openProfile: (id) => openProfile(id), followsChanged: () => followsChanged() };
 
 // ── In-app: members missing Beauty DNA ──
 // Feed card asks the first missing question (hair pattern, then undertone, then skin type);
