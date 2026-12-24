@@ -5,10 +5,10 @@ alter table public.app_events add constraint app_events_name_check check (name i
   'prompt_shown','prompt_dismissed','prompt_opened','prompts_pill_opened','answer_started','answer_posted','note_started','note_saved',
   'dna_shown','dna_later','dna_opened','dna_answered','dna_skipped','dna_left','dna_matched','dna_no_match','dna_failed','dna_followed'));
 alter table public.app_events drop constraint if exists app_events_via_check;
-alter table public.app_events add constraint app_events_via_check check (via in ('popup','feed','discover','notification','bell','cabinet','wishlist','settings','onboarding','email'));
+alter table public.app_events add constraint app_events_via_check check (via in ('popup','feed','discover','notification','bell','cabinet','wishlist','settings','onboarding','link'));
 alter table public.app_events add column if not exists step text;
 alter table public.app_events drop constraint if exists app_events_step_check;
-alter table public.app_events add constraint app_events_step_check check (step in ('shade','type','under','pattern','exact','water','color','scalp'));
+alter table public.app_events add constraint app_events_step_check check (step in ('shade','type','under','pattern','exact','water','color','scalp','concerns','goals'));
 grant insert (step) on public.app_events to authenticated;
 
 -- One row per way in: how many people got to each step (admins and test accounts left out)

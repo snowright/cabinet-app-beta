@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
-import { BeautyDnaFlow, NewDnaCard, SkinToneVisibility, showNewDnaCard, DNA_PREVIEW, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
+import { BeautyDnaFlow, NewDnaCard, SkinToneVisibility, showNewDnaCard, DNA_PREVIEW, StrandBar, signupFill, takeDnaStart, dnaBell, seeDnaBell, DnaBellRow, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
 
 // ─── FONTS & GLOBAL STYLES ───────────────────────────────────────────────────
 const GlobalStyles = () => (
@@ -21,7 +21,6 @@ const GlobalStyles = () => (
     @keyframes cabinetReveal { from { opacity: 0; transform: scaleY(0.95); } to { opacity: 1; transform: scaleY(1); } }
     @keyframes spin { to { transform: rotate(360deg); } }
     @keyframes dnaRing { 0% { transform: scale(.8); opacity: .7; } 100% { transform: scale(1.7); opacity: 0; } }
-    @keyframes segGrow { from { width: var(--seg-from, 0%); } }
     .consent-check input:focus-visible + span { outline: 2px solid #8B6F47; outline-offset: 2px; }
 
     .fade-up { animation: fadeUp 0.45s ease forwards; }
@@ -3222,7 +3221,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
           <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, color: "#1A1A1A" }}>
             cabinet<span style={{ fontStyle: "italic", color: "#C8B8A2" }}>.</span>
           </div>
-          <ActivityBell prompt={livePrompt} promptData={promptData} me={currentUserId} onOpenPrompt={(id) => setPromptSheet(id)} onAnswerPrompt={(p) => setAnswering(p)} />
+          <ActivityBell prompt={livePrompt} promptData={promptData} me={currentUserId} user={me} onOpenDna={() => setNewDna("bell")} onOpenPrompt={(id) => setPromptSheet(id)} onAnswerPrompt={(p) => setAnswering(p)} />
         </div>
         <PillScrollRow fadeColor="#FDFAF7">
           {[{ id: "all", label: "All" }, ...CATEGORIES.map(c => ({ id: c.id, label: c.label }))].map(f => (
@@ -3248,7 +3247,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
         ) : (<>
           {livePrompt && <PromptCard prompt={livePrompt} answers={promptData.answers} people={promptData.people} me={currentUserId}
             onOpen={(mode) => { openedPrompt("feed", livePrompt.id); mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id); }} />}
-          {showNewDnaCard(me) && <NewDnaCard user={me} logEvent={logEvent} onOpen={() => setNewDna(true)} onLater={() => dnaLater(n => n + 1)} />}
+          {showNewDnaCard(me) && <NewDnaCard user={me} logEvent={logEvent} onOpen={() => setNewDna("feed")} onLater={() => dnaLater(n => n + 1)} />}
           {!showNewDnaCard(me) && showDnaCard(me) && <DNACatchUpCard me={me} onStart={(patch) => setDnaSeed(patch)} onLater={snoozeDna} />}
           {dnaSnoozed && !showDnaCard(me) && (
             <div role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 14px", marginBottom: 12, borderRadius: 14, background: "#F5F1EC", fontSize: 13, color: "#666", animation: "fadeUp 0.25s ease" }}>
@@ -3266,7 +3265,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
               : <FeedPostCard key={post.id} post={post} index={i} owned={ownedIds.has(post.product.id)} />)}
         </>)}
       </div>
-      {newDna && me && <BeautyDnaFlow user={me} ui={dnaUi} onSaved={(patch) => onUserPatch?.(patch)} onClose={() => setNewDna(false)} onDiscover={() => onDiscover?.()} />}
+      {newDna && me && <BeautyDnaFlow user={me} via={newDna} ui={dnaUi} onSaved={(patch) => onUserPatch?.(patch)} onClose={() => setNewDna(false)} onDiscover={() => onDiscover?.()} />}
       {dnaSeed && me && <DNACatchUpSheet me={me} seed={dnaSeed} onSaved={(patch) => onUserPatch?.(patch)} onDiscover={onDiscover}
         onClose={() => setDnaSeed(null)} />}
       {surveyOpen && <SurveySheet survey={surveyOpen.survey} userId={currentUserId} preview={surveyOpen.preview}
@@ -3574,7 +3573,7 @@ function PromptBellRow({ item, data, onOpen }) {
   );
 }
 
-function ActivityBell({ prompt = null, promptData = null, me = null, onOpenPrompt, onAnswerPrompt }) {
+function ActivityBell({ prompt = null, promptData = null, me = null, user = null, onOpenDna, onOpenPrompt, onAnswerPrompt }) {
   const { unreadCount: activityUnread } = useActivity();
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -3585,9 +3584,10 @@ function ActivityBell({ prompt = null, promptData = null, me = null, onOpenPromp
   const follows = useFollowStore();
   const [, bump] = useState(0);   // skip / seen live in this phone's storage; re-read after a change
   const item = promptData ? promptForBell(prompt, promptData, me, follows.ids, prompt ? readBell(prompt.id) : {}) : null;
-  const unreadCount = activityUnread + (item?.fresh ? 1 : 0);
+  const dna = dnaBell(user);   // your closest matches are waiting on a question or two
+  const unreadCount = activityUnread + (item?.fresh ? 1 : 0) + (dna?.fresh ? 1 : 0);
   const seen = () => { if (item) { writeBell(item.prompt.id, { seenAt: Date.now() }); bump(n => n + 1); } };
-  const close = () => { seen(); setOpen(false); };
+  const close = () => { seen(); if (dna) seeDnaBell(user.id); setOpen(false); };
   useEffect(() => { if (open && item?.type === "pin") sawPromptCard("bell", item.prompt.id); }, [open, item?.type]);
   const promptUi = item && { item, data: promptData, seen,
     answer: () => { close(); openedPrompt("bell", item.prompt.id); onAnswerPrompt?.(item.prompt); },
@@ -3602,12 +3602,12 @@ function ActivityBell({ prompt = null, promptData = null, me = null, onOpenPromp
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#1A1A1A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
         {unreadCount > 0 && <span style={{ position: "absolute", top: 7, right: 8, width: 10, height: 10, borderRadius: "50%", background: "#D4006A", border: "2px solid #FFF", animation: "popIn 0.3s ease" }} />}
       </button>
-      {open && <ActivitySheet onClose={close} promptUi={promptUi} onOpenAnswer={openAnswer} />}
+      {open && <ActivitySheet onClose={close} promptUi={promptUi} onOpenAnswer={openAnswer} dnaRow={dna && <DnaBellRow item={dna} logEvent={logEvent} onOpen={() => { close(); onOpenDna?.(); }} />} />}
     </>
   );
 }
 
-function ActivitySheet({ onClose, promptUi = null, onOpenAnswer }) {
+function ActivitySheet({ onClose, promptUi = null, onOpenAnswer, dnaRow = null }) {
   const { items, loaded, unreadCount } = useActivity();
   const pin = promptUi?.item.type === "pin" ? promptUi : null, group = promptUi && !pin ? promptUi : null;
   // Who you actually follow (not just what you tapped in this sheet), kept in sync with follows made anywhere
@@ -3680,11 +3680,12 @@ function ActivitySheet({ onClose, promptUi = null, onOpenAnswer }) {
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A" }}>Activity</div>
         {(unreadCount > 0 || group?.item.fresh) && <button onClick={() => { activityStore.markAll(); group?.seen(); }} style={{ background: "none", border: "none", fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#8B6F47", padding: "12px 4px", cursor: "pointer" }}>Mark all read</button>}
       </div>
+      {dnaRow}
       {pin && <PromptPin item={pin.item} data={pin.data} onAnswer={pin.answer} onSkip={pin.skip} />}
       {!loaded
         ? [1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 60, marginBottom: 8 }} />)
         : items.length === 0 && !group
-          ? <div style={{ textAlign: "center", padding: "32px 12px", color: "#999", fontSize: 13, lineHeight: 1.6 }}>Nothing yet. When people comment on, save, or add from your cabinet, you'll see it here.</div>
+          ? dnaRow ? null : <div style={{ textAlign: "center", padding: "32px 12px", color: "#999", fontSize: 13, lineHeight: 1.6 }}>Nothing yet. When people comment on, save, or add from your cabinet, you'll see it here.</div>
           : <>
               {(fresh.length > 0 || group?.item.fresh) && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#888", marginBottom: 8 }}>New</div>}
               {group?.item.fresh && <PromptBellRow item={group.item} data={group.data} onOpen={group.open} />}
@@ -5921,19 +5922,6 @@ const NotifyCopy = () => (
   </div>
 );
 
-function NotifyStep({ user, onBack, onDone, finishing }) {
-  const [busy, setBusy] = useState(false);
-  const turnOn = async () => { setBusy(true); const r = await enableNotifications(user?.id); setBusy(false); if (r === "granted") toast("Notifications on ✓"); onDone(); };
-  const notNow = async () => { recordNotifChoice(user?.id, "dismissed"); onDone(); };
-  return (
-    <OnboardShell step="notify" onBack={onBack} onSkip={notNow} skipLabel="Not now" busy={busy || finishing}
-      footer={<AuthBtn label="Turn on notifications" onClick={turnOn} loading={busy || finishing} />}>
-      <NotifyPreview />
-      <NotifyCopy />
-    </OnboardShell>
-  );
-}
-
 // One-time ask for people who finished onboarding before this existed (or in the browser)
 // and have since opened the Home Screen app: a sheet, once, a moment after the app opens.
 function NotifyAskSheet({ user, onClose }) {
@@ -5956,60 +5944,28 @@ function NotifyAskSheet({ user, onClose }) {
 // visible. Reuses the scan flow + add sheet. Cabinet name is set automatically
 // ("Symone's Cabinet", editable in Edit profile). Next: Beauty DNA (step 3) slots in here.
 const ONBOARD_GOAL = 3;
-const ONBOARD_STEPS = ["promise", "build", "skin", "hair", "people", "notify"];
-// 2026-12-15: the bar shows PHASES (Account · Cabinet · Beauty DNA · Matches); the caption names the
-// step inside a phase. Account also counts sign-up, which happens before onboarding.
-const STEP_META = { signup: ["Account", "Sign up"], promise: ["Account", "Your data"], build: ["Cabinet", "Your cabinet"], skin: ["Beauty DNA", "Skin"], hair: ["Beauty DNA", "Hair"], people: ["Matches", "Cabinets like yours"], notify: ["Matches", "Notifications"] };
-function onboardPhases(steps) {
-  const out = [];
-  for (const s of ["signup", ...steps]) {
-    const label = STEP_META[s][0];
-    let g = out.find(x => x.label === label);
-    if (!g) out.push(g = { label, steps: [] });
-    g.steps.push(s);
-  }
-  return out;
-}
-const onboardSteps = () => shouldAskNotifications() ? ONBOARD_STEPS : ONBOARD_STEPS.filter(s => s !== "notify");
-
+// 2026-12-23: promise → build → dna. Beauty DNA, matches and notifications are one flow (BeautyDNA.jsx), and one strand is the progress bar.
 // App-style frame for every onboarding screen (2026-12-11): fixed header with Back, progress
 // and Skip; a body sized to fit the screen (it only scrolls on very small phones); and a
 // sticky footer, so Continue is always in the same place and never scrolls away.
-function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, footer, children }) {
-  const phases = onboardPhases(onboardSteps());
-  const pi = Math.max(0, phases.findIndex(p => p.steps.includes(step)));
-  const ph = phases[pi], si = Math.max(0, ph.steps.indexOf(step)), n = ph.steps.length;
+function OnboardShell({ step, fill = 0, onBack, onSkip, skipLabel = "Skip", busy = false, footer, children }) {
   const navBtn = { minWidth: 44, height: 44, border: "none", background: "none", fontSize: 14, color: "#767676", fontFamily: "'Jost', sans-serif", padding: "0 4px", cursor: "pointer" };
   return (
-    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#FDFAF7" }}>
-      <div style={{ flexShrink: 0, padding: "calc(8px + env(safe-area-inset-top)) 12px 4px" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", background: "#F7F5F2" }}>
+      <div style={{ flexShrink: 0, padding: "calc(14px + env(safe-area-inset-top)) 12px 4px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 44 }}>
           {onBack
-            ? <button onClick={onBack} disabled={busy} aria-label="Back" style={{ ...navBtn, width: 44, borderRadius: "50%", background: "#F0EDE8", color: "#555", fontSize: 18, padding: 0 }}>←</button>
+            ? <button onClick={onBack} disabled={busy} aria-label="Back" style={{ ...navBtn, width: 44, padding: 0, display: "flex", alignItems: "center", justifyContent: "center" }}><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#1A1A1A" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 4l-6 6 6 6" /></svg></button>
             : <span style={{ width: 44, flexShrink: 0 }} />}
-          <div role="progressbar" aria-label={`${ph.label}: ${STEP_META[step]?.[1] || ""}, step ${si + 1} of ${n}`} aria-valuenow={pi + 1} aria-valuemin={1} aria-valuemax={phases.length} style={{ flex: 1, display: "flex", gap: 4 }}>
-            {phases.map((g, i) => {
-              const fill = i < pi ? 100 : i > pi ? 0 : ((si + 1) / n) * 100;
-              const from = i === pi ? (si / n) * 100 : fill;   // the current phase grows from where the last step left it
-              return (
-                <span key={g.label} style={{ flex: 1, height: 4, borderRadius: 2, background: "#E5E0D8", overflow: "hidden" }}>
-                  <span style={{ display: "block", height: "100%", width: `${fill}%`, background: "#1A140F", borderRadius: 2, "--seg-from": `${from}%`, animation: i === pi ? "segGrow 0.6s cubic-bezier(.22,1,.36,1)" : "none" }} />
-                </span>
-              );
-            })}
-          </div>
+          <div style={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "center" }}><StrandBar fill={fill} /></div>
           {onSkip ? <button onClick={onSkip} disabled={busy} style={navBtn}>{skipLabel}</button> : <span style={{ width: 44, flexShrink: 0 }} />}
         </div>
-        <div aria-hidden="true" style={{ display: "flex", justifyContent: "space-between", padding: "6px 54px 0", fontSize: 12, fontWeight: 600, color: "#767676" }}>
-          <span>{ph.label} · <span style={{ color: "#8B6F47" }}>{STEP_META[step]?.[1]}</span></span>
-          <span>{si + 1} of {n}</span>
-        </div>
       </div>
-      <div key={step} className="onboard-body" style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "10px 24px 12px", display: "flex", flexDirection: "column", gap: 16, animation: "fadeUp 0.3s ease" }}>
-        <style>{`@media (max-height: 700px) { .onboard-body { gap: 10px !important; padding-top: 4px !important; } .onboard-body h1 { font-size: 26px !important; } .person-row { padding: 7px 0 !important; } }`}</style>
+      <div key={step} className="onboard-body" style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "10px 20px 12px", display: "flex", flexDirection: "column", gap: 16, animation: "fadeUp 0.3s ease" }}>
+        <style>{`.onboard-foot button { border-radius: 27px !important; } @media (max-height: 700px) { .onboard-body { gap: 10px !important; padding-top: 4px !important; } .onboard-body h1 { font-size: 26px !important; } .person-row { padding: 7px 0 !important; } }`}</style>
         {children}
       </div>
-      <div style={{ flexShrink: 0, padding: "10px 24px calc(12px + env(safe-area-inset-bottom))", borderTop: "0.5px solid #EDE9E3", background: "#FDFAF7" }}>
+      <div className="onboard-foot" style={{ flexShrink: 0, padding: "10px 20px calc(16px + env(safe-area-inset-bottom))", background: "#F7F5F2" }}>
         {footer}
       </div>
     </div>
@@ -6018,16 +5974,16 @@ function OnboardShell({ step, onBack, onSkip, skipLabel = "Skip", busy = false, 
 
 // catchUp (2026-12-17): people who finished onboarding with fewer than ONBOARD_GOAL products
 // are sent back to the Build step alone on their next open, then on to their Feed.
-function OnboardingScreen({ user, onComplete, catchUp = false }) {
-  const [phase, setPhase]       = useState(catchUp ? "build" : "promise");   // promise → build → skin → hair → people → notify
-  const [dna, setDna]           = useState(() => dnaFromUser(null));
+// demo (previews only): walk through signup with your own account. Nothing is saved, and it skips the promise because you already answered it.
+function OnboardingScreen({ user, onComplete, catchUp = false, demo = false }) {
+  const [phase, setPhase]       = useState(catchUp || demo ? "build" : "promise");   // promise → build → dna
   const [added, setAdded]       = useState([]);        // products added during onboarding
   const [scan, setScan]         = useState(null);      // { mode, file }
   const [showSearch, setShowSearch] = useState(false);
   const [finishing, setFinishing]   = useState(false);
   const shelfPick = useRef(null), productPick = useRef(null);
   useEffect(() => {
-    if (!user?.id) return;
+    if (!user?.id || demo) return;
     supabase.from("user_products").select("products ( id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) ) )")
       .eq("user_id", user.id).is("deleted_at", null).order("created_at", { ascending: true })
       .then(({ data }) => {
@@ -6042,6 +5998,7 @@ function OnboardingScreen({ user, onComplete, catchUp = false }) {
 
   const insertOne = async (p) => {
     if (!p?.id || !user?.id) return "failed";
+    if (demo) return "added";
     const { error } = await supabase.from("user_products").insert({ user_id: user.id, product_id: p.id, status: "using", ...(p.shade ? { shade: String(p.shade).slice(0, 60) } : {}) });
     if (!error) { if (p.shade) requestShadePhoto(p.id, p.shade); return "added"; }
     if (error.code === "23505") return "already";
@@ -6067,6 +6024,8 @@ function OnboardingScreen({ user, onComplete, catchUp = false }) {
   const startScan = (mode, e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setScan({ mode, file }); };
 
   const finish = async (skipped) => {
+    if (demo) { onComplete(); return; }
+    if (finishing) return;
     setFinishing(true);
     const cabinetName = first ? `${first}'s Cabinet` : "My Cabinet";
     if (user?.id) {
@@ -6077,68 +6036,54 @@ function OnboardingScreen({ user, onComplete, catchUp = false }) {
     onComplete(CABINET_THEMES[0], cabinetName, { skipped, added: added.length });
   };
 
-  const tile = { height: 56, background: "#F7F4F0", border: "1.5px solid #EDE9E3", borderRadius: 14, fontSize: 14, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif" };
+  const tile = { height: 56, background: "#FFF", border: "none", borderRadius: 24, fontSize: 16, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", cursor: "pointer" };
   const slots = Math.max(ONBOARD_GOAL, added.length);
 
   if (phase === "promise") return <PromiseStep user={user} onDone={() => setPhase("build")} />;
-  if (phase === "skin") return <SkinStep user={user} value={dna} onChange={setDna} onBack={() => setPhase("build")} onDone={() => setPhase("hair")} onSkip={() => setPhase("people")} />;
-  if (phase === "hair") return <HairStep user={user} value={dna} onChange={setDna} onBack={() => setPhase("skin")} onDone={() => setPhase("people")} onSkip={() => setPhase("people")} finishing={false} />;
-  const afterPeople = () => {
-    if (shouldAskNotifications()) { setPhase("notify"); return; }
-    // Already allowed on this device (e.g. Android, earlier answer): just save the subscription
-    if (pushSupported() && notifPermission() === "granted") savePushSubscription().catch(e => console.warn("[push]", e));
-    else recordNotifChoice(user?.id, pushSupported() ? notifPermission() === "denied" ? "denied" : "unsupported" : "unsupported");
-    finish(false);
+  // Asked over their matches. If we can't or needn't ask, save what this device already allows
+  const notify = {
+    needed: () => {
+      if (demo || shouldAskNotifications()) return true;
+      if (pushSupported() && notifPermission() === "granted") savePushSubscription().catch(e => console.warn("[push]", e));
+      else recordNotifChoice(user?.id, pushSupported() ? notifPermission() === "denied" ? "denied" : "unsupported" : "unsupported");
+      return false;
+    },
+    on: async () => { const r = await enableNotifications(user?.id); if (r === "granted") toast("Notifications on ✓"); },
+    off: async () => { recordNotifChoice(user?.id, "dismissed"); },
   };
-  if (phase === "people") return <PeopleStep user={user} onBack={() => setPhase("hair")} onDone={afterPeople} finishing={finishing} />;
-  if (phase === "notify") return <NotifyStep user={user} onBack={() => setPhase("people")} onDone={() => finish(false)} finishing={finishing} />;
+  if (phase === "dna") return <BeautyDnaFlow user={user} ui={dnaUi} via="onboarding" onSaved={() => {}} onClose={() => finish(false)}
+    signup={{ demo, added, notify, onBack: () => setPhase("build"), onFinish: () => finish(false) }} />;
 
   // No way past this step without ONBOARD_GOAL products: people who skipped it
   // ended up following almost no one (an empty cabinet breaks matching, prompts and your profile).
   return (
-    <OnboardShell step="build" onBack={catchUp ? undefined : () => setPhase("promise")}
+    <OnboardShell step="build" fill={signupFill(added.length)} onBack={catchUp || demo ? undefined : () => setPhase("promise")}
       footer={<>
-        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => catchUp ? onComplete(CABINET_THEMES[0], user?.cabinetName || null) : setPhase("skin")} disabled={remaining > 0} />
+        <AuthBtn label={remaining ? `Add ${remaining} more to continue` : "Continue"} onClick={() => catchUp ? onComplete(CABINET_THEMES[0], user?.cabinetName || null) : setPhase("dna")} disabled={remaining > 0} />
       </>}>
       <input ref={shelfPick}   type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("shelf", e)} />
       <input ref={productPick} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => startScan("product", e)} />
 
-      <div>
-        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Let's fill your cabinet</h1>
-        <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.45, color: "#666" }}>{catchUp ? `Your Feed and matches start with ${ONBOARD_GOAL} things you actually use. Most people do it in one photo.` : `Add ${ONBOARD_GOAL} things you actually use. Most people do it in one photo.`}</p>
-      </div>
+      <h1 style={{ margin: 0, minHeight: 44, display: "flex", alignItems: "center", fontFamily: "'Cormorant Garamond', serif", fontSize: 32, fontWeight: 600, lineHeight: 1.05, letterSpacing: "-0.01em", color: "#1A1A1A" }}>Add three things you use</h1>
 
-      <button onClick={() => shelfPick.current?.click()} style={{ background: "#1A140F", border: "none", borderRadius: 20, padding: "18px 18px", textAlign: "left", display: "flex", alignItems: "center", gap: 16, cursor: "pointer", flexShrink: 0 }}>
-        <span aria-hidden="true" style={{ width: 64, height: 64, borderRadius: 14, background: "#2C1810", display: "flex", flexDirection: "column", justifyContent: "space-around", padding: 8, boxSizing: "border-box", flexShrink: 0 }}>
-          {[["#FFB3C8", "#B8D4E8", "#D4A0A0"], ["#B8D4E8", "#D4A0A0", "#FFB3C8"]].map((row, r) => (
-            <span key={r} style={{ display: "flex", gap: 4, alignItems: "flex-end", borderBottom: "3px solid #A67C52", paddingBottom: 1 }}>
-              {row.map((c, i) => <span key={i} style={{ width: 10, height: [14, 10, 13][(i + r) % 3], borderRadius: 3, background: c }} />)}
-            </span>
-          ))}
-        </span>
-        <span style={{ flex: 1 }}>
-          <span style={{ display: "block", fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#FDFAF7" }}>Snap your shelf</span>
-          <span style={{ display: "block", fontSize: 13, color: "#C8B8A2", marginTop: 4, lineHeight: 1.4 }}>Point at your bathroom shelf. We'll find every product.</span>
-        </span>
+      <button onClick={() => shelfPick.current?.click()} style={{ minHeight: "min(176px, 22vh)", flexShrink: 0, border: "none", borderRadius: 28, background: "#1A1A1A", color: "#FFF", fontFamily: "'Jost', sans-serif", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, cursor: "pointer" }}>
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#FFF" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 8h3l1.6-2.5h6.8L17 8h3v11H4z" /><circle cx="12" cy="13" r="3.4" /></svg>
+        <span style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 26, fontWeight: 600, lineHeight: 1 }}>Snap your shelf</span>
+        <span style={{ fontSize: 15, color: "#D3CABE" }}>One photo adds everything on it</span>
       </button>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
         <button onClick={() => setShowSearch(true)} style={tile}>Search by name</button>
-        <button onClick={() => productPick.current?.click()} style={tile}>Snap one product</button>
+        <button onClick={() => productPick.current?.click()} style={tile}>Snap one</button>
       </div>
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 6 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-          <span style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676" }}>YOUR CABINET</span>
-          <span aria-live="polite" style={{ fontSize: 13, fontWeight: 600, color: added.length >= ONBOARD_GOAL ? "#4A7C59" : "#1A1A1A" }}>
-            {added.length >= ONBOARD_GOAL ? `✓ ${added.length} added` : `${added.length} of ${ONBOARD_GOAL}`}
-          </span>
-        </div>
-        <div style={{ display: "flex", gap: 10, overflowX: "auto", paddingBottom: 2 }}>
-          {Array.from({ length: slots }).map((_, i) => added[i]
-            ? <div key={added[i].id} className="pop-in" title={added[i].name} style={{ position: "relative", flexShrink: 0, borderRadius: 12 }}><ProductThumb product={added[i]} width={52} height={52} radius={12} fontSize={20} style={{ border: "1px solid #EDE9E3" }} />{photoPending(added[i].id) && <PhotoPendingOverlay />}</div>
-            : <div key={"slot" + i} aria-hidden="true" style={{ width: 52, height: 52, borderRadius: 12, border: "1.5px dashed #D8D0C4", boxSizing: "border-box", flexShrink: 0 }} />)}
-        </div>
+      <div role="status" aria-label={`${added.length} added`} style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 12, marginTop: 8 }}>
+        {Array.from({ length: slots }).map((_, i) => added[i]
+          ? <div key={added[i].id + (added[i].shade || "")} className="pop-in" title={added[i].name} style={{ position: "relative", height: 118, borderRadius: 24, background: "#FFF", padding: "10px 8px", boxSizing: "border-box", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 6, overflow: "hidden" }}>
+              <ProductThumb product={added[i]} width={60} height={64} radius={10} fontSize={24} />
+              <span style={{ maxWidth: "100%", fontSize: 13.5, lineHeight: 1.2, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{added[i].brand}</span>
+              {photoPending(added[i].id) && <PhotoPendingOverlay />}</div>
+          : <div key={"slot" + i} aria-hidden="true" style={{ height: 118, borderRadius: 24, border: "1.5px dashed #CFC6BA", boxSizing: "border-box" }} />)}
       </div>
 
       {scan && <ScanFlow mode={scan.mode} file={scan.file} ownedIds={ownedIds} onClose={() => setScan(null)} onDone={(list) => { setScan(null); addMany(list); }} />}
@@ -6177,81 +6122,6 @@ const SectionHead = ({ title, hint }) => (
     <span style={{ fontSize: 11, color: "#8B6F47" }}>{hint}</span>
   </div>
 );
-
-// BeautyDNAStep (one screen) was split into SkinStep + HairStep on 2026-12-15 (see CONSENT, POLICIES + BEAUTY DNA).
-
-// ─── ONBOARDING STEP 4: CABINETS LIKE YOURS (2026-12-11) ─────────────────────
-// cabinets_like_mine() ranks: inviter first (followed automatically, can unfollow), then
-// featured accounts (the founder is always suggested), then products in common + beauty DNA.
-// The same rows will power Discover's People pill.
-function PersonRow({ person, following, busy, onToggle }) {
-  const name = person.username ? "@" + person.username : person.display_name || "cabinet. user";
-  const initials = (person.display_name || person.username || "C").split(/[\s._-]/).map(n => n[0]).filter(Boolean).join("").slice(0, 2).toUpperCase();
-  return (
-    <div className="person-row" style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderBottom: "1px solid #EDE9E3" }}>
-      <Avatar avatarUrl={person.avatar_url} initials={initials} size={44} />
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{ fontSize: 15, fontWeight: 600, color: "#1A1A1A", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</div>
-        <div style={{ fontSize: 12, color: "#767676", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{person.reason}</div>
-      </div>
-      <button onClick={onToggle} disabled={busy} aria-pressed={following} style={{ height: 36, minWidth: 92, padding: "0 16px", borderRadius: 18, fontSize: 13, fontWeight: 500, fontFamily: "'Jost', sans-serif", transition: "all 0.15s", flexShrink: 0,
-        border: following ? "1.5px solid #E5E0D8" : "none", background: following ? "#FFF" : "#1A140F", color: following ? "#1A1A1A" : "#FDFAF7", opacity: busy ? 0.6 : 1 }}>{following ? "Following" : "Follow"}</button>
-    </div>
-  );
-}
-const PeopleLabel = ({ children, first }) => <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#767676", margin: first ? "0 0 2px" : "14px 0 2px" }}>{children}</div>;
-
-function PeopleStep({ user, onBack, onDone, finishing }) {
-  const [people, setPeople]       = useState(null);           // null = loading
-  const [following, setFollowing] = useState(new Set());
-  const [busy, setBusy]           = useState(null);
-
-  const follow = async (id, on) => {
-    setBusy(id);
-    const { error } = on
-      ? await supabase.from("follows").insert({ follower_id: user.id, following_id: id })
-      : await supabase.from("follows").delete().eq("follower_id", user.id).eq("following_id", id);
-    setBusy(null);
-    if (error && error.code !== "23505") { toastError(on ? "Couldn't follow — try again" : "Couldn't unfollow — try again"); return false; }
-    followsChanged();
-    setFollowing(prev => { const s = new Set(prev); on ? s.add(id) : s.delete(id); return s; });
-    return true;
-  };
-
-  useEffect(() => {
-    (async () => {
-      const { data, error } = await supabase.rpc("cabinets_like_mine", { p_limit: 6 });
-      if (error) console.warn("[cabinets_like_mine]", error.message);
-      const list = data || [];
-      setFollowing(new Set(list.filter(p => p.is_following).map(p => p.user_id)));
-      setPeople(list);
-      const inviter = list.find(p => p.is_inviter && !p.is_following);
-      if (inviter) follow(inviter.user_id, true);   // the person who invited you is followed for you
-    })();
-  }, []);
-
-  const inviter = people?.filter(p => p.is_inviter) || [];
-  const rest    = people?.filter(p => !p.is_inviter) || [];
-  const n = following.size;
-
-  return (
-    <OnboardShell step="people" onBack={onBack} onSkip={onDone} busy={finishing}
-      footer={<AuthBtn label={n ? `Continue · ${n} followed` : "Continue"} onClick={onDone} loading={finishing} />}>
-      <div>
-        <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, lineHeight: 1.1, color: "#1A1A1A" }}>Cabinets like yours</h1>
-        <p style={{ margin: "6px 0 0", fontSize: 14, lineHeight: 1.45, color: "#666" }}>Follow a few and your feed fills up with what they use, finish and rebuy.</p>
-      </div>
-      <div>
-        {people === null && [1, 2, 3, 4].map(i => <div key={i} className="skeleton" style={{ height: 56, marginBottom: 8, borderRadius: 12 }} />)}
-        {inviter.length > 0 && <PeopleLabel first>INVITED YOU</PeopleLabel>}
-        {inviter.map(p => <PersonRow key={p.user_id} person={p} following={following.has(p.user_id)} busy={busy === p.user_id} onToggle={() => follow(p.user_id, !following.has(p.user_id))} />)}
-        {rest.length > 0 && <PeopleLabel first={!inviter.length}>BASED ON YOUR CABINET</PeopleLabel>}
-        {rest.map(p => <PersonRow key={p.user_id} person={p} following={following.has(p.user_id)} busy={busy === p.user_id} onToggle={() => follow(p.user_id, !following.has(p.user_id))} />)}
-        {people && people.length === 0 && <div style={{ textAlign: "center", padding: "32px 0", color: "#999", fontSize: 13 }}>You're early. As friends join, their cabinets show up here.</div>}
-      </div>
-    </OnboardShell>
-  );
-}
 
 // ─── CONSENT, POLICIES + BEAUTY DNA (2026-12-15) ─────────────────────────────
 // Approved designs (canvas "cabinet. consent screens"): 18+ / Terms checkbox at sign-up,
@@ -6536,49 +6406,6 @@ const dnaTitle = (t, sub) => (
   </div>
 );
 
-function SkinStep({ user, value, onChange, onBack, onDone, onSkip }) {
-  const [saving, setSaving] = useState(false);
-  const set = (patch) => onChange(v => ({ ...v, ...patch }));
-  const blocked = value.concerns.length > 0 && !value.consent;
-  const picked = value.skinType || value.undertone || value.concerns.length;
-  const save = async () => {
-    if (!picked) { onDone(); return; }
-    setSaving(true);
-    const r = await saveSkinDNA(user?.id, value);
-    setSaving(false);
-    if (!r) { toastError("Couldn't save — try again"); return; }
-    onDone();
-  };
-  return (
-    <OnboardShell step="skin" onBack={onBack} onSkip={onSkip} busy={saving}
-      footer={<AuthBtn label={blocked ? "Check the box to save concerns" : "Continue"} onClick={save} loading={saving} disabled={blocked} />}>
-      {dnaTitle("Your skin", "We use this to find cabinets like yours.")}
-      <SkinFields v={value} set={set} />
-    </OnboardShell>
-  );
-}
-
-function HairStep({ user, value, onChange, onBack, onDone, onSkip, finishing }) {
-  const [saving, setSaving] = useState(false);
-  const set = (patch) => onChange(v => ({ ...v, ...patch }));
-  const picked = value.hairType || value.hairThickness || value.hairGoals.length;
-  const save = async () => {
-    if (!picked) { onDone(); return; }
-    setSaving(true);
-    const r = await saveHairDNA(user?.id, value);
-    setSaving(false);
-    if (!r) { toastError("Couldn't save — try again"); return; }
-    onDone();
-  };
-  return (
-    <OnboardShell step="hair" onBack={onBack} onSkip={onSkip} busy={saving || finishing}
-      footer={<AuthBtn label="Find cabinets like mine →" onClick={save} loading={saving || finishing} />}>
-      {dnaTitle("Your hair", "So we can find your hair twins.")}
-      <HairFields v={value} set={set} />
-    </OnboardShell>
-  );
-}
-
 // ── Next login: agree to v1 (can't be dismissed without agreeing) ──
 function AgreeSheet({ user, onDone }) {
   const [busy, setBusy] = useState(false);
@@ -6603,7 +6430,7 @@ function AgreeSheet({ user, onDone }) {
   );
   const ghost = { flex: 1, minHeight: 44, borderRadius: 22, border: "1.5px solid #E5E0D8", background: "#FFF", fontSize: 14, fontWeight: 500, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", cursor: "pointer" };
   return createPortal(
-    <div role="dialog" aria-modal="true" aria-labelledby="agree-title" style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 9990, background: "rgba(26,20,15,0.55)", backdropFilter: "blur(6px)", display: "flex", alignItems: "flex-end" }}>
+    <div role="dialog" aria-modal="true" aria-labelledby="agree-title" style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 9999, background: "rgba(26,20,15,0.55)", backdropFilter: "blur(6px)", display: "flex", alignItems: "flex-end" }}>
       <div style={{ width: "100%", maxWidth: 480, margin: "0 auto", background: "#FDFAF7", borderRadius: "24px 24px 0 0", maxHeight: "calc(var(--vvh, 100dvh) - 24px)", overflowY: "auto", padding: "12px 22px calc(18px + env(safe-area-inset-bottom))", animation: "slideUp 0.45s cubic-bezier(.22,1,.36,1)" }}>
         <div aria-hidden="true" style={{ width: 36, height: 4, borderRadius: 2, background: "#E5E0D8", margin: "0 auto 20px" }} />
         <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", color: "#8B6F47", marginBottom: 6 }}>WELCOME BACK{first ? `, ${first.toUpperCase()}` : ""}</div>
@@ -7147,6 +6974,9 @@ export default function App() {
     return () => window.removeEventListener("cabinet:discover-people", go);
   }, []);
   const needsAgree = !!authedUser?.extrasLoaded && authedUser.termsVersion !== CURRENT_TERMS;
+  // my-cabinet.app/?dna=start opens the Beauty DNA questions, once you're in and past the Terms sheet
+  const [dnaLink, setDnaLink] = useState(null);   // start | signup (previews: walk through signup)
+  useEffect(() => { if (authedUser?.extrasLoaded && !needsAgree) { const v = takeDnaStart(); if (v) { quietVisit(); setDnaLink(v); } } }, [authedUser?.extrasLoaded, needsAgree]);
   useEffect(() => { if (needsAgree) quietVisit(); }, [needsAgree]);   // the Terms sheet is this visit's one interruption
   const termsSettled = !!authedUser?.extrasFailed || (!!authedUser?.extrasLoaded && !needsAgree);
 
@@ -7610,6 +7440,8 @@ export default function App() {
         onFollowChange={(_id, isNowFollowing) => { setFollowVersion(v => v + 1); setAuthedUser(u => ({ ...u, followingCount: Math.max(0, (u.followingCount || 0) + (isNowFollowing ? 1 : -1)) })); }} />
     )}
     {needsAgree && <AgreeSheet user={authedUser} onDone={patchUser} />}
+    {dnaLink === "start" && <BeautyDnaFlow user={authedUser} via="link" ui={dnaUi} onSaved={patchUser} onClose={() => setDnaLink(null)} onDiscover={() => window.dispatchEvent(new Event("cabinet:discover-people"))} />}
+    {dnaLink === "signup" && createPortal(<div style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 9999, background: "#F7F5F2", display: "flex", flexDirection: "column", maxWidth: 480, margin: "0 auto" }}><OnboardingScreen demo user={authedUser} onComplete={() => setDnaLink(null)} /></div>, document.body)}
     {showNotifyAsk && termsSettled && <NotifyAskSheet user={authedUser} onClose={() => { setShowNotifyAsk(false); try { localStorage.setItem("cabinet_notif_asked_here", "1"); } catch {} setAuthedUser(u => ({ ...u, notifAskedAt: new Date().toISOString() })); }} />}
     <WhatsNew blocked={needsAgree || showNotifyAsk || !!showAddModal} />
     {showAddModal && <AddProductModal onClose={() => setShowAddModal(false)} onAdd={handleAddProduct} onBulkAdd={handleBulkAdd} ownedIds={ownedIndex(myProducts)} userId={authedUser?.id} initialMode={showAddModal} />}

@@ -1,4 +1,5 @@
-// Beauty DNA, new questions (Dec 23): one tap per question, the strand that fills as you answer, and your closest matches.
+// Beauty DNA (Dec 23): the same flow for new and existing members. Shade, skin, pattern, hair, what you're working on,
+// then the strand becomes the loading moment and your closest matches step off it. Existing members only see what we don't know yet.
 // Order matters when this ships: run supabase/migrations/20261223_beauty_dna_barometer.sql BEFORE merging.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -10,8 +11,15 @@ export const DNA_PREVIEW = /\.vercel\.app$|^localhost$|^127\.0\.0\.1$/.test(wind
 export const DNA_EXTRA_COLS = DNA_PREVIEW ? "" : ", skin_tone, skin_tone_public, skin_tone_consent_at, foundation_shade, hair_porosity, hair_color, scalp_type, foundation_line:product_lines!profiles_foundation_line_id_fkey ( id, name, brands ( name ) )";
 // Preview: opening the app with ?dna=reset clears this device's test answers, so the flow can be run again from the start
 const RESET_URL = "/?dna=reset";
-if (DNA_PREVIEW && new URLSearchParams(window.location.search).get("dna") === "reset") {
-  try { Object.keys(localStorage).filter(k => k.startsWith("cabinet_dna_preview_") || k.startsWith("cabinet_dna_new_later_")).forEach(k => localStorage.removeItem(k)); } catch {}
+const askedFor = new URLSearchParams(window.location.search).get("dna");
+// ?dna=start opens the questions (for a text or a push). ?dna=signup, previews only, walks through signup without saving anything.
+if (askedFor === "start" || (askedFor === "signup" && DNA_PREVIEW)) {
+  try { sessionStorage.setItem("cabinet_dna_start", askedFor); } catch {}   // kept through signing in
+  window.history.replaceState(null, "", "/");
+}
+export const takeDnaStart = () => { try { const v = sessionStorage.getItem("cabinet_dna_start"); sessionStorage.removeItem("cabinet_dna_start"); return v; } catch { return null; } };
+if (askedFor === "reset" && DNA_PREVIEW) {
+  try { Object.keys(localStorage).filter(k => k.startsWith("cabinet_dna_preview_") || k.startsWith("cabinet_dna_new_later_") || k.startsWith("cabinet_dna_bell_")).forEach(k => localStorage.removeItem(k)); } catch {}
   window.history.replaceState(null, "", "/");
 }
 const localKey = (id) => `cabinet_dna_preview_${id}`;
@@ -61,62 +69,87 @@ const CSS = `
 
 // ── Drawings: one hair, one drop, one job each ──
 const S = { fill: "none", stroke: INK, strokeWidth: 2.5, strokeLinecap: "round", strokeLinejoin: "round" };
-const Art = ({ children }) => <svg viewBox="0 0 214 120" aria-hidden="true" style={{ flex: "0 1 214px", minWidth: 0, height: "100%", maxHeight: 120 }}>{children}</svg>;
+const Art = ({ children, crop }) => <svg viewBox={crop || "0 0 214 120"} aria-hidden="true" style={crop ? { width: "100%", flex: "1 1 0", minHeight: 0, maxHeight: 76 } : { flex: "0 1 214px", minWidth: 0, height: "100%", maxHeight: 120 }}>{children}</svg>;
 const HAIR = "M8 74 C 52 58, 96 90, 140 72 S 196 66, 206 70";
-const Water = ({ drop, soak }) => <Art>
+const Water = ({ drop, soak }) => <Art crop="56 18 112 84">
   {soak && <path className={soak} d="M66 73 C 88 78, 108 84, 156 69" {...S} stroke="#8FA9B5" strokeWidth="7" pathLength="1" />}
   <path d={HAIR} {...S} /><path className={drop} d="M112 40 C 104 52, 100 58, 100 64 A 12 12 0 0 0 124 64 C 124 58, 120 52, 112 40 Z" fill="#8FA9B5" /></Art>;
 const wave = (y) => `M10 ${y} C 50 ${y - 18}, 88 ${y + 18}, 128 ${y} S 188 ${y - 8}, 204 ${y}`;
-const Lengths = ({ over }) => <Art>{[38, 60, 82].map((y, i) => <g key={y}><path d={wave(y)} {...S} />{over && <path className="dna-paint" style={{ animationDelay: `${0.3 + i * 0.12}s` }} d={wave(y)} {...S} stroke={over} strokeWidth="4" pathLength="1" />}</g>)}</Art>;
-const Scalp = ({ kind }) => <Art>
+const Lengths = ({ over }) => <Art crop="14 14 124 92">{[38, 60, 82].map((y, i) => <g key={y}><path d={wave(y)} {...S} />{over && <path className="dna-paint" style={{ animationDelay: `${0.3 + i * 0.12}s` }} d={wave(y)} {...S} stroke={over} strokeWidth="4" pathLength="1" />}</g>)}</Art>;
+const Scalp = ({ kind }) => <Art crop="52 10 112 88">
   <path d="M10 92 Q 107 58 204 92" {...S} />
   {[[42, 82, -5], [75, 77, -3], [107, 75, 2], [139, 77, 4], [172, 82, 6]].map(([x, y, d]) => <path key={x} d={`M${x} ${y} c ${d * 2 - 9} -14, ${d * 2 + 11} -22, ${d * 2} -36 s ${d - 9} -16, ${d + 3} -30`} {...S} strokeWidth="2" />)}
   {kind === "dry" && [[56, 64], [90, 60], [122, 62], [155, 64]].map(([x, y], i) => <g key={x} className="dna-flake" style={{ animationDelay: `${i * 0.2}s` }}><rect x={x} y={y} width="11" height="6" rx="1.5" transform={`rotate(${(x % 3) * 14 - 12} ${x} ${y})`} fill="#B9A78F" /></g>)}
   {kind === "oily" && [[58, 73], [91, 69], [123, 69], [156, 73]].map(([x, y], i) => <circle key={x} className="dna-pop" style={{ animationDelay: `${0.2 + i * 0.15}s` }} cx={x} cy={y} r="6" fill="#D9BE86" />)}</Art>;
 const strand = (turns, a, b) => Array.from({ length: 181 }, (_, i) => { const t = i / 180, q = t * turns * 2 * Math.PI; return `${i ? "L" : "M"}${(14 + 186 * t - a * Math.sin(q)).toFixed(1)} ${(60 - b * Math.cos(q)).toFixed(1)}`; }).join(" ");
-const Curl = ({ of: [turns, a, b] }) => <Art><path d={strand(turns, a, b)} {...S} /></Art>;
+const Curl = ({ of: [turns, a, b], small }) => <Art crop={small && "4 14 206 92"}><path d={strand(turns, a, b)} {...S} strokeWidth={small ? 4.5 : 2.5} /></Art>;
 const PATTERN = { Straight: [1, 0, 0], Wavy: [2.5, 0, 13], Curly: [6, 11, 18], Coily: [11, 9, 13] };
 const EXACT = { Wavy: ["2", [[1.5, 0, 9], [2.5, 0, 13], [3.5, 2, 17]]], Curly: ["3", [[4, 10, 22], [6, 11, 18], [8, 10, 15]]], Coily: ["4", [[9, 9, 14], [12, 6, 12], [15, 4, 10]]] };
 
-// Every question is one line and one tap. `art` ones are drawn; the rest are words.
-const QUESTIONS = {
-  type: { field: "skinType", title: () => "Your skin is mostly…", options: () => ["Normal", "Dry", "Oily", "Combination", "Sensitive"].map(x => [x, x]) },
-  under: { field: "undertone", title: () => "What's your undertone?", options: () => [["Cool", "cool"], ["Neutral", "neutral"], ["Warm", "warm"], ["Olive", "olive"]] },
-  pattern: { field: "hairType", title: () => "What's your hair pattern?", options: () => Object.keys(PATTERN).map(k => [k, k, <Curl of={PATTERN[k]} />]) },
-  exact: { field: "hairSubtype", title: () => "Which is closest?", options: (v) => (EXACT[v.hairType]?.[1] || []).map((c, i) => { const n = EXACT[v.hairType][0] + "abc"[i]; return [n.toUpperCase(), n, <Curl of={c} />]; }) },
-  water: { field: "hairPorosity", title: () => "When your hair gets wet, water…", options: () => [["Sits on top", "low", <Water drop="dna-sit" />], ["Sinks in slowly", "medium", <Water drop="dna-sink" soak="dna-slow" />], ["Soaks right in", "high", <Water drop="dna-gone" soak="dna-fast" />]] },
-  color: { field: "hairColor", title: () => "Is your hair colored?", options: () => [["Natural", "natural", <Lengths />], ["Colored", "colored", <Lengths over="#A4573F" />], ["Bleached", "bleached", <Lengths over="#D9BE86" />]] },
-  scalp: { field: "scalpType", title: () => "A few days after wash day, your scalp is…", options: () => [["Dry", "dry", <Scalp kind="dry" />], ["Just fine", "balanced", <Scalp />], ["Oily", "oily", <Scalp kind="oily" />]] },
+// ── The questions ──
+const FIELDS = { skinType: "type", undertone: "under", hairType: "pattern", hairSubtype: "exact", hairPorosity: "water", hairColor: "color", scalpType: "scalp" };   // field → its name in events
+const SKIN_ROWS = [["skinType", "Mostly", ["Normal", "Dry", "Oily", "Combination", "Sensitive"].map(x => [x, x])], ["undertone", "Undertone", [["Cool", "cool"], ["Neutral", "neutral"], ["Warm", "warm"], ["Olive", "olive"]]]];
+const HAIR_ROWS = [
+  ["hairPorosity", "When it gets wet, water…", [["Sits on top", "low", <Water drop="dna-sit" />], ["Sinks in", "medium", <Water drop="dna-sink" soak="dna-slow" />], ["Soaks right in", "high", <Water drop="dna-gone" soak="dna-fast" />]]],
+  ["hairColor", "Color", [["Natural", "natural", <Lengths />], ["Colored", "colored", <Lengths over="#A4573F" />], ["Bleached", "bleached", <Lengths over="#D9BE86" />]]],
+  ["scalpType", "Scalp, a few days after wash day", [["Dry", "dry", <Scalp kind="dry" />], ["Just fine", "balanced", <Scalp />], ["Oily", "oily", <Scalp kind="oily" />]]],
+];
+const CONCERNS = [["Acne"], ["Dryness"], ["Dark spots", "Hyperpigmentation"], ["Fine lines"], ["Redness"], ["Sensitivity"], ["Texture", "Uneven texture"], ["Pores"]].map(([a, b]) => [a, b || a]);   // label, saved value
+const GOALS = ["Definition", "Moisture", "Less frizz", "Volume", "Heat protection", "Color care", "Protective styles"].map(x => [x, x]);
+const TITLES = { skin: "What's your skin like?", pattern: "What's your hair pattern?", hair: "What's your hair like?", work: "Working on anything?" };
+// New members see all five screens. Existing members see shade and hair, plus any basics they skipped.
+const skinRows = (user, signup) => signup ? SKIN_ROWS : SKIN_ROWS.filter(([f]) => !real(user[f]));
+const stepsFor = (user, signup) => ["shade", skinRows(user, signup).length && "skin", (signup || !user.hairType) && "pattern", "hair", signup && "work"].filter(Boolean);
+const COUNT = ["", "One quick question", "Two quick questions", "Three quick questions", "Four quick questions", "Five quick questions"];
+export const dnaAsk = (user) => ({ title: "See who your closest matches are", sub: `${COUNT[stepsFor(user, false).length]} first` });   // same words in the Feed, the bell and the push
+const START = 3 / 14;   // signup: the first three products already light the first rungs
+const progress = (v, signup) => {
+  const n = [v.skinTone || v.shade, real(v.skinType), real(v.undertone), v.hairType, v.hairPorosity, v.hairColor, v.scalpType, ...(signup ? [v.concerns.length || v.goals.length] : [])], p = n.filter(Boolean).length / n.length;
+  return signup ? START + (1 - START) * p : p;
 };
-// Only ask what we don't know yet; the four newest always show so they can be changed later.
-const stepsFor = (user, v) => ["shade", !real(user.skinType) && "type", !real(user.undertone) && "under", !user.hairType && "pattern", !user.hairSubtype && EXACT[v.hairType] && "exact", "water", "color", "scalp"].filter(Boolean);
-const progress = (v) => [v.skinTone || v.shade, real(v.skinType), real(v.undertone), v.hairType, v.hairPorosity, v.hairColor, v.scalpType].filter(Boolean).length / 7;
 
 const tileLook = (on) => ({ border: `1.5px solid ${on ? "#8B7760" : "#FFF"}`, background: on ? "#EFE8DE" : "#FFF", borderRadius: 24, color: INK, cursor: "pointer" });
-function WordTiles({ options, value, onPick }) {
-  return <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 12 }}>
-    {options.map(([label, val], i) => <button key={val} type="button" aria-pressed={value === val} onClick={() => onPick(val)} className="dna-card dna-in" style={{ ...tileLook(value === val), animationDelay: `${i * 0.03}s`, height: 88, padding: 0, ...serif, fontSize: 24 }}>{label}</button>)}
+const Label = ({ children }) => <h2 style={{ flexShrink: 0, margin: 0, fontSize: 15, fontWeight: 400, lineHeight: 1.3, color: GREY }}>{children}</h2>;
+const Private = ({ children = "Only you see this" }) => <p style={{ flexShrink: 0, margin: "2px 0 18px", display: "flex", alignItems: "center", gap: 7, fontSize: 15, color: GREY }}>
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke={GREY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="2" /><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" /></svg>{children}</p>;
+const Body = ({ children, gap = 10 }) => <div style={{ flex: 1, minHeight: 0, overflowY: "auto", margin: "0 -4px", padding: "0 4px 12px", display: "flex", flexDirection: "column", gap }}>{children}</div>;
+function WordTiles({ options, value, onPick, height = 88, dim }) {
+  return <div style={{ flexShrink: 0, display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 10 }}>
+    {options.map(([label, val], i) => <button key={val} type="button" aria-pressed={value === val} onClick={() => onPick(val)} className="dna-card dna-in" style={{ ...tileLook(value === val), opacity: dim && value && value !== val ? 0.5 : 1, animationDelay: `${i * 0.03}s`, height, padding: 0, ...serif, fontSize: 23 }}>{label}</button>)}
   </div>;
 }
-function Question({ q, v, onPick }) {
-  const [tapped, setTapped] = useState(null);
-  const options = q.options(v), value = tapped ?? v[q.field];
-  const pick = (val) => { if (tapped !== null) return; setTapped(val); onPick(val); };
-  if (!options[0]?.[2]) return <WordTiles options={options} value={value} onPick={pick} />;
-  return <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: 12 }}>
-    {options.map(([label, val, art], i) => <button key={val} type="button" aria-pressed={value === val} onClick={() => pick(val)} className="dna-card dna-in" style={{ ...tileLook(value === val), opacity: tapped !== null && tapped !== val ? 0.45 : 1, animationDelay: `${i * 0.05}s`, flex: "1 1 0", minHeight: 84, maxHeight: 176, padding: "10px 14px 10px 22px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, textAlign: "left", fontFamily: sans, fontSize: 18, lineHeight: 1.25 }}>
-      <span style={{ width: 96, flexShrink: 0 }}>{label}</span>{art}</button>)}
-  </div>;
-}
+const SkinStep = ({ rows, v, onPick }) => <Body>{rows.map(([field, label, options], i) => <div key={field} role="group" aria-label={label} style={{ flexShrink: 0, display: "flex", flexDirection: "column", gap: 10, marginTop: i ? 16 : 0 }}><Label>{label}</Label><WordTiles options={options} value={v[field]} onPick={x => onPick(field, x)} height="clamp(54px, 8.6vh, 72px)" dim /></div>)}</Body>;
+const HairStep = ({ v, onPick }) => <Body gap={8}>{HAIR_ROWS.map(([field, label, options], i) => <div key={field} role="group" aria-label={label} style={{ flex: "1 1 0", minHeight: 122, maxHeight: 158, display: "flex", flexDirection: "column", gap: 8, marginTop: i ? 8 : 0 }}><Label>{label}</Label>
+  <div style={{ flex: 1, minHeight: 0, display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>{options.map(([text, val, art], k) => { const on = v[field] === val; return (
+    <button key={val} type="button" aria-pressed={on} onClick={() => onPick(field, val)} className="dna-card dna-in" style={{ ...tileLook(on), borderRadius: 22, opacity: v[field] && !on ? 0.5 : 1, animationDelay: `${(i + k) * 0.04}s`, minHeight: 0, padding: "4px 7px 8px", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, overflow: "hidden", fontFamily: sans, fontSize: 15.5, lineHeight: 1.2 }}>{art}{text}</button>); })}</div></div>)}</Body>;
+// The pattern you tap opens to show the exact one, so it's one screen instead of two
+const PatternStep = ({ v, onPick }) => <Body gap={12}>{Object.keys(PATTERN).map((name, i) => { const on = v.hairType === name, exact = on && EXACT[name]; return (
+  <div key={name} className="dna-card dna-in" style={{ ...tileLook(on), flexShrink: 0, overflow: "hidden", animationDelay: `${i * 0.05}s` }}>
+    <button type="button" aria-pressed={on} aria-expanded={EXACT[name] ? !!exact : undefined} onClick={() => onPick("hairType", name)} style={{ width: "100%", height: EXACT[v.hairType] ? "min(92px, 10.5vh)" : "min(134px, 15vh)", padding: "0 14px 0 22px", border: "none", background: "none", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, textAlign: "left", fontFamily: sans, fontSize: 18, color: INK, cursor: "pointer", transition: "height .35s cubic-bezier(.22,1,.36,1)" }}><span style={{ width: 90, flexShrink: 0 }}>{name}</span><Curl of={PATTERN[name]} /></button>
+    {exact && <div role="group" aria-label={`Exact pattern, ${name}`} className="dna-in" style={{ padding: "0 12px 12px", display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+      {exact[1].map((shape, k) => { const val = exact[0] + "abc"[k], sel = v.hairSubtype === val; return <button key={val} type="button" aria-pressed={sel} onClick={() => onPick("hairSubtype", val)} style={{ height: "min(108px, 13vh)", padding: "6px 6px 8px", border: `1.5px solid ${sel ? "#8B7760" : "#F9F6F1"}`, borderRadius: 16, background: sel ? "#FFF" : "#F9F6F1", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 4, fontFamily: sans, fontSize: 17, color: INK, cursor: "pointer" }}><Curl of={shape} small />{val.toUpperCase()}</button>; })}</div>}
+  </div>); })}</Body>;
+const Chips = ({ label, options, picked, max, onChange }) => <div role="group" aria-label={label} style={{ flexShrink: 0, display: "flex", flexDirection: "column", gap: 10 }}><Label>{label}</Label>
+  <div style={{ display: "flex", flexWrap: "wrap", gap: 9 }}>{options.map(([text, val], i) => { const on = picked.includes(val), full = !on && max && picked.length >= max; return (
+    <button key={val} type="button" aria-pressed={on} disabled={full} onClick={() => onChange(on ? picked.filter(x => x !== val) : [...picked, val])} className="dna-card dna-in" style={{ ...tileLook(on), borderRadius: 26, opacity: full ? 0.45 : 1, animationDelay: `${i * 0.02}s`, height: 50, padding: "0 17px", ...serif, fontSize: 20 }}>{text}</button>); })}</div></div>;
+const WorkStep = ({ v, onChange, onUse }) => <><Private /><Body gap={24}>
+  <Chips label="Skin, up to three" options={CONCERNS} picked={v.concerns} max={3} onChange={concerns => onChange({ concerns })} />
+  <Chips label="Hair" options={GOALS} picked={v.goals} onChange={goals => onChange({ goals })} /></Body>
+  {!!(v.concerns.length || v.goals.length) && <div className="dna-up" style={{ flexShrink: 0 }}><Main onClick={onUse}>Match me on these</Main></div>}</>;
 
 // ── Saving: everything answered goes in together ──
-async function saveAnswers(userId, v, toneChanged) {
+async function saveAnswers(userId, v, toneChanged, work) {
   const patch = { skinType: v.skinType, undertone: v.undertone || "unknown", hairType: v.hairType, hairSubtype: v.hairSubtype, hairPorosity: v.hairPorosity, hairColor: v.hairColor, scalpType: v.scalpType };
   if (toneChanged) Object.assign(patch, { skinTone: v.skinTone, shade: v.shade, skinTonePublic: !!(v.skinTone && v.skinTonePublic), skinToneConsentAt: v.skinTone || v.shade ? v.skinToneConsentAt || new Date().toISOString() : null });
+  if (work) Object.assign(patch, { skinConcerns: v.concerns, hairGoals: v.goals, ...(v.concerns.length && { concernsConsentAt: new Date().toISOString() }) });
   if (DNA_PREVIEW) { try { localStorage.setItem(localKey(userId), JSON.stringify({ ...readLocal(userId), ...patch })); } catch {} return patch; }
-  const { error } = await supabase.from("profiles").update({ skin_type: patch.skinType, undertone: patch.undertone, hair_type: patch.hairType, hair_subtype: patch.hairSubtype, hair_porosity: patch.hairPorosity, hair_color: patch.hairColor, scalp_type: patch.scalpType }).eq("id", userId);
+  const { error } = await supabase.from("profiles").update({ ...(work && { skin_concerns: v.concerns, hair_goals: v.goals }), skin_type: patch.skinType, undertone: patch.undertone, hair_type: patch.hairType, hair_subtype: patch.hairSubtype, hair_porosity: patch.hairPorosity, hair_color: patch.hairColor, scalp_type: patch.scalpType }).eq("id", userId);
   if (error) { console.warn("[dna]", error.message); return null; }
   if (toneChanged && !await saveTone(v, patch.skinTonePublic)) return null;
+  if (work && v.concerns.length) {   // "Match me on these" under "Only you see this" is the yes; the server stamps when
+    const { error: e2 } = await supabase.rpc("record_consent", { p_terms_version: null, p_concerns: true });
+    if (e2) { console.warn("[concerns consent]", e2.message); return null; }
+  }
   return patch;
 }
 async function saveTone(v, show) {
@@ -124,29 +157,36 @@ async function saveTone(v, show) {
   if (error) console.warn("[skin tone]", error.message);
   return !error;
 }
-async function loadMatches(userId, v) {
-  if (DNA_PREVIEW) return previewMatches(userId, v);
+async function loadMatches(userId, v, brands) {
+  if (DNA_PREVIEW) return previewMatches(userId, v, brands);
   const { data, error } = await supabase.rpc("cabinets_like_mine", { p_limit: 500 });
   if (error) throw error;
   return data || [];
 }
 // Brands you share with each top match, the ones they own most of first
-async function sharedBrands(userId, ids) {
+async function sharedBrands(userId, ids, brands) {
   const { data, error } = await supabase.from("user_products").select("user_id, products ( product_lines ( brands ( name ) ) )").in("user_id", [userId, ...ids]).is("deleted_at", null).neq("status", "discontinued").limit(1000);
   if (error) throw error;
   const by = {};
   (data || []).forEach(r => { const b = r.products?.product_lines?.brands?.name; if (b) { const m = (by[r.user_id] ||= {}); m[b] = (m[b] || 0) + 1; } });
+  if (brands) by[userId] = Object.fromEntries(brands.map(b => [b, 1]));   // signup walk-through: the shelf only exists on this screen
   return Object.fromEntries(ids.map(id => [id, Object.keys(by[id] || {}).filter(b => by[userId]?.[b]).sort((a, b) => by[id][b] - by[id][a] || a.localeCompare(b))]));
 }
-const pickTop = (people) => {   // new people first; then people you already follow, so the screen is never thin
-  const good = people.filter(p => p.reason_kind !== "other" && p.product_count >= 3);
-  return [...good.filter(p => !p.is_following), ...good.filter(p => p.is_following)].slice(0, 3);
+// New people first, then people you already follow, so the screen is never thin. The founder is always suggested at signup,
+// but last and in her own words, never as a "closest match". Your inviter is followed for you, so they get a line instead.
+const pickTop = (people, signup) => {
+  const good = people.filter(p => p.reason_kind !== "other" && p.product_count >= 3 && !(signup && (p.is_inviter || p.is_featured)));
+  const known = (p) => p.is_inviter || p.is_featured;   // the list puts them first; that isn't the same as being a close match
+  const fresh = good.filter(p => !p.is_following), best = [...fresh.filter(p => !known(p)), ...fresh.filter(known), ...good.filter(p => p.is_following)], founder = signup && people.find(p => p.is_featured && !p.is_inviter && !p.is_following);
+  return founder && best.length ? [...best.slice(0, 2), { ...founder, reason: founder.featured_note || founder.reason, reason_kind: "featured" }] : best.slice(0, 3);
 };
 
 // ── Your foundations and concealers ──
 const CORRECTOR = /correct/i;   // correctors are peach or green on purpose, so they say nothing about skin tone
-async function myShades(userId) {
-  const { data, error } = await supabase.from("user_products").select("id, shade, products ( id, product_lines ( id, name, category, brands ( name ) ) )").eq("user_id", userId).is("deleted_at", null).neq("status", "discontinued");
+async function myShades(userId, added) {
+  if (added && !added.length) return [];
+  const { data, error } = added ? await supabase.from("products").select("id, product_lines ( id, name, category, brands ( name ) )").in("id", added.map(p => p.id)).then(r => ({ ...r, data: (r.data || []).map(p => ({ id: p.id, shade: added.find(a => a.id === p.id)?.shade || null, products: p })) }))
+    : await supabase.from("user_products").select("id, shade, products ( id, product_lines ( id, name, category, brands ( name ) ) )").eq("user_id", userId).is("deleted_at", null).neq("status", "discontinued");
   if (error) { console.warn("[my shades]", error.message); return []; }
   return (data || []).map(r => ({ key: r.id, id: r.products?.id, shade: r.shade, lineId: r.products?.product_lines?.id, name: r.products?.product_lines?.name || "", brand: r.products?.product_lines?.brands?.name || "", category: r.products?.product_lines?.category }))
     .filter(p => p.lineId && p.category === "makeup" && COMPLEXION.test(p.name) && !CORRECTOR.test(p.name)).sort((a, b) => !!b.shade - !!a.shade);
@@ -157,8 +197,7 @@ function ShadeStep({ words, setWords, mine, v, choice, setChoice, onSearch, onAd
   const list = mine ? [...(extra && !mine.some(p => sameShade(p, extra)) ? [{ ...extra, key: "extra" }] : []), ...mine].slice(0, 4) : null;
   const picked = choice || (v.shade ? { shade: v.shade } : v.skinTone ? { tone: v.skinTone } : null);
   return <>
-    <p style={{ margin: "2px 0 18px", display: "flex", alignItems: "center", gap: 7, fontSize: 15, color: GREY }}>
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke={GREY} strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="2" /><path d="M5.2 7V5a2.8 2.8 0 0 1 5.6 0v2" /></svg>{v.skinTone && v.skinTonePublic ? "Your word shows on your cabinet" : "Only you see this"}</p>
+    <Private>{v.skinTone && v.skinTonePublic ? "Your word shows on your cabinet" : "Only you see this"}</Private>
     <div style={{ flex: 1, minHeight: 0, overflowY: "auto", margin: "0 -4px", padding: "0 4px 12px", display: "flex", flexDirection: "column", gap: 12 }}>
       {words ? <WordTiles options={TONES} value={picked?.tone} onPick={t => setChoice({ tone: t })} />
         : !list ? <div role="status" aria-label="Loading your shades" style={{ display: "flex", flexDirection: "column", gap: 12 }}>{[0, 1].map(i => <div key={i} className="dna-sk" style={{ height: 88, animationDelay: `${i * 0.15}s` }} />)}</div>
@@ -253,7 +292,7 @@ function Face({ url, name, tint, size, ink }) {
 // ── The strand: progress while you answer, the loading moment while we match, then your matches step off it ──
 // It never waits for data. Faces join when they arrive; until then it turns on its own.
 const RUNGS = 14, STARS = [9, 13, 18];   // the ends nearest the middle carry the matches
-function Strand({ fill, mode, people, top, slots, header, onLanded }) {
+function Strand({ fill, mode, people = null, top = [], slots, header, onLanded, wide = false }) {
   const canvas = useRef(null), now = useRef({});
   now.current = { fill, mode, people, top, slots, header, onLanded };
   const seats = useMemo(() => {
@@ -285,7 +324,7 @@ function Strand({ fill, mode, people, top, slots, header, onLanded }) {
       k.faces += ((mode !== "ask" && mode !== "message" && seatsRef.current.length ? 1 : 0) - k.faces) * ease(320);
       k.spin += calm ? 0 : dt * (0.0006 + k.big * 0.0011);
       const B = k.big, head = header.current ? header.current.getBoundingClientRect() : null;
-      const midY = mix(head ? head.top + head.height / 2 - box.top : 48, H * (mode === "message" ? 0.34 : 0.48), B), amp = mix(9, Math.min(104, H * 0.135), B), len = mix(Math.min(216, W - 170), 640, B), x0 = W / 2 - len / 2;
+      const midY = mix(head ? head.top + head.height / 2 - box.top : 48, H * (mode === "message" ? 0.34 : 0.48), B), amp = mix(9, Math.min(104, H * 0.135), B), len = mix(Math.min(216, W - (wide ? 0 : 170)), 640, B), x0 = W / 2 - len / 2;
       const at = (i, side) => { const a = k.spin * 2 + i * mix(0.62, 0.5, B) + side * Math.PI; return { x: x0 + (len * i) / (RUNGS - 1), y: midY + Math.sin(a) * amp, z: Math.cos(a) }; };
       const line = (a, b, color, w) => { g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.strokeStyle = color; g.lineWidth = w; g.stroke(); };
       g.lineCap = "round";
@@ -323,14 +362,21 @@ function Strand({ fill, mode, people, top, slots, header, onLanded }) {
   return <canvas ref={canvas} aria-hidden="true" style={{ position: "absolute", inset: 0, zIndex: 1, width: "100%", height: "100%", pointerEvents: "none" }} />;
 }
 
+// The strand on its own, for the other signup screens and the Feed card
+export function StrandBar({ fill, style }) {
+  const box = useRef(null);
+  return <div ref={box} role="progressbar" aria-label="Your progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill * 100)} style={{ position: "relative", height: 28, width: 216, maxWidth: "100%", ...style }}><Strand fill={fill} mode="ask" header={box} wide /></div>;
+}
+export const signupFill = (added) => START * Math.min(3, added) / 3;
+
 // ── Your closest matches ──
-function Matches({ me, top, shared, following, landed, slots, onToggle, onOpen, onFollowAll, onSeeAll, onDone }) {
+function Matches({ me, top, shared, following, landed, slots, onToggle, onOpen, onFollowAll, onSeeAll, onDone, signup, inviter }) {
   const [hero, ...rest] = top, small = window.innerHeight < 740, size = small ? 64 : 80;
   const left = top.filter(p => !following.has(p.user_id)).length, n = top.length;
   const brands = (p) => shared[p.user_id] || [];
   const why = (p) => p.reason_kind === "brand" && brands(p).length > 1 ? `${brands(p).length} brands in common` : p.reason;
   const list = brands(hero), more = list.length - 2;
-  const both = hero.reason_kind === "brand" && list.length < 2 ? "" : list.length > 2 ? `You both own ${list.slice(0, 2).join(", ")} and ${more} more ${more === 1 ? "brand" : "brands"}` : list.length ? `You both own ${list.join(" and ")}` : "";
+  const both = hero.reason_kind === "brand" && list.length < 2 ? "" : list.length > 2 ? `You both own ${list.slice(0, 2).join(", ")} and ${more} more` : list.length ? `You both own ${list.join(" and ")}` : "";
   const FollowBtn = ({ p, wide }) => { const on = following.has(p.user_id); return <button type="button" onClick={() => onToggle(p)} aria-pressed={on} aria-label={`${on ? "Following" : "Follow"} ${nameOf(p)}`} style={{ height: wide ? 48 : 44, width: wide ? "100%" : undefined, minWidth: 92, flexShrink: 0, padding: "0 18px", border: `1.5px solid ${on ? "#EFE8DE" : "#CFC6BA"}`, borderRadius: 24, background: on ? "#EFE8DE" : "#FFF", fontFamily: sans, fontSize: 16, color: INK, cursor: "pointer", transition: "background .25s, border-color .25s" }}>{on ? "Following" : "Follow"}</button>; };
   const heroOn = landed && following.has(hero.user_id), meName = me.displayName || me.username, slide = "transform .45s cubic-bezier(.34,1.4,.5,1), opacity .2s";
   return <>
@@ -342,7 +388,7 @@ function Matches({ me, top, shared, following, landed, slots, onToggle, onOpen, 
           <span style={{ position: "absolute", inset: 0, opacity: heroOn ? 1 : 0, transform: heroOn ? `translateX(${size * 0.41}px)` : "translateX(0) scale(.5)", transition: slide }}><Face url={me.avatarUrl} name={meName} tint={INK} ink="#FFF" size={size} /></span>
           <span style={{ position: "absolute", inset: 0, borderRadius: "50%", boxShadow: "0 0 0 3px #FFF", opacity: landed ? 1 : 0, transform: heroOn ? `translateX(${-size * 0.41}px)` : "none", transition: "transform .45s cubic-bezier(.34,1.4,.5,1)" }}><Face url={hero.avatar_url} name={nameOf(hero)} tint={TINTS[hash(hero.user_id) % 5]} size={size} /></span>
         </div>
-        <button type="button" onClick={() => onOpen(hero)} style={{ minHeight: 44, margin: "8px 0 0", padding: "4px 12px 0", border: "none", background: "none", ...serif, fontSize: 28, lineHeight: 1.1, color: INK, cursor: "pointer" }}>{nameOf(hero)}</button>
+        <button type="button" disabled={signup} onClick={() => onOpen(hero)} style={{ minHeight: 44, margin: "8px 0 0", padding: "4px 12px 0", border: "none", background: "none", ...serif, fontSize: 28, lineHeight: 1.1, color: INK, cursor: "pointer" }}>{nameOf(hero)}</button>
         <p style={{ margin: 0, fontSize: 16.5, lineHeight: 1.35 }}>{why(hero)}</p>
         {both && <p style={{ margin: "6px 0 0", maxWidth: 270, fontSize: 14.5, lineHeight: 1.4, color: GREY, textWrap: "balance" }}>{both}</p>}
         <div style={{ width: "100%", marginTop: 16 }}><FollowBtn p={hero} wide /></div>
@@ -353,27 +399,29 @@ function Matches({ me, top, shared, following, landed, slots, onToggle, onOpen, 
             <span ref={el => { slots.current[i + 1] = el; }} style={{ position: "absolute", inset: 0, opacity: landed ? 1 : 0 }}><Face url={p.avatar_url} name={nameOf(p)} tint={TINTS[hash(p.user_id) % 5]} size={52} /></span>
             <span style={{ position: "absolute", right: -5, bottom: -5, borderRadius: "50%", boxShadow: "0 0 0 2px #FFF", transform: on ? "scale(1)" : "scale(0)", transition: slide }}><Face url={me.avatarUrl} name={meName} tint={INK} ink="#FFF" size={22} /></span>
           </span>
-          <button type="button" onClick={() => onOpen(p)} style={{ flex: 1, minWidth: 0, minHeight: 52, padding: 0, border: "none", background: "none", textAlign: "left", fontFamily: sans, color: INK, cursor: "pointer" }}>
+          <button type="button" disabled={signup} onClick={() => onOpen(p)} style={{ flex: 1, minWidth: 0, minHeight: 52, padding: 0, border: "none", background: "none", textAlign: "left", fontFamily: sans, color: INK, cursor: "pointer" }}>
             <span style={{ display: "block", ...serif, fontSize: 21, lineHeight: 1.15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{nameOf(p)}</span>
             <span style={{ display: "block", marginTop: 2, fontSize: 14.5, lineHeight: 1.25, color: GREY }}>{why(p)}</span></button>
           <FollowBtn p={p} />
         </section>); })}
+      {inviter && <p className="dna-in" style={{ flexShrink: 0, animationDelay: ".7s", margin: "4px 0 0", textAlign: "center", fontSize: 15, lineHeight: 1.35, color: GREY }}>{firstName(inviter)} invited you, so you follow them already</p>}
     </div>
     <div className="dna-in" style={{ flexShrink: 0, animationDelay: ".5s" }}>
-      {left > 1 ? <Main onClick={onFollowAll}>{left === 3 ? "Follow all three" : left === n ? "Follow both" : `Follow the other ${left === 2 ? "two" : left}`}</Main> : <Main onClick={onDone}>Done</Main>}
-      {left > 1 ? <Quiet onClick={onDone}>Not now</Quiet> : <Quiet onClick={onSeeAll}>See everyone like me</Quiet>}
+      {left > 1 ? <Main onClick={onFollowAll}>{left === 3 ? "Follow all three" : left === n ? "Follow both" : `Follow the other ${left === 2 ? "two" : left}`}</Main> : <Main onClick={onDone}>{signup ? "Continue" : "Done"}</Main>}
+      {left > 1 ? <Quiet onClick={onDone}>Not now</Quiet> : signup ? <div style={{ height: 44 }} /> : <Quiet onClick={onSeeAll}>See everyone like me</Quiet>}
     </div>
   </>;
 }
 
 // ── The flow ──
 // Events say which question and what happened, never the answer.
-export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDiscover }) {
-  const [started] = useState(user);
+// signup: { demo, added, onBack, onFinish, notify: { needed, on, off } }. demo walks through it without saving anything.
+export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDiscover, signup = null }) {
+  const demo = !!signup?.demo, [started] = useState(() => signup ? { id: user.id } : user), brandNames = demo ? [...new Set(signup.added.map(p => p.brand).filter(Boolean))] : null;
   const [v, setV] = useState(() => ({
-    skinType: real(user.skinType), undertone: real(user.undertone), skinTone: user.skinTone || null, shade: user.shade || null, skinTonePublic: !!user.skinTonePublic, skinToneConsentAt: user.skinToneConsentAt || null,
-    hairType: user.hairType || null, hairSubtype: user.hairSubtype || null, hairPorosity: user.hairPorosity || null, hairColor: user.hairColor || null, scalpType: user.scalpType || null }));
-  const latest = useRef(v), dirty = useRef(false), toneChanged = useRef(false), moving = useRef(false), opened = useRef(false), timers = useRef([]), run = useRef(0);
+    skinType: real(started.skinType), undertone: real(started.undertone), skinTone: started.skinTone || null, shade: started.shade || null, skinTonePublic: !!started.skinTonePublic, skinToneConsentAt: started.skinToneConsentAt || null,
+    hairType: started.hairType || null, hairSubtype: started.hairSubtype || null, hairPorosity: started.hairPorosity || null, hairColor: started.hairColor || null, scalpType: started.scalpType || null, concerns: [], goals: [] }));
+  const latest = useRef(v), dirty = useRef(false), toneChanged = useRef(false), workDone = useRef(false), next = useRef(null), opened = useRef(false), timers = useRef([]), run = useRef(0);
   const [step, setStep] = useState("shade");
   const [mode, setMode] = useState("ask");          // ask → load → done, or message
   const [message, setMessage] = useState(null);     // none | failed | unsaved
@@ -387,37 +435,51 @@ export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDisc
   const [following, setFollowing] = useState(() => new Set());
   const [landed, setLanded] = useState(false);
   const [word, setWord] = useState(0);
+  const [ask, setAsk] = useState(false);            // signup: notifications, over your matches
   const slots = useRef([]), header = useRef(null), root = useRef(null);
-  const top = useMemo(() => people ? pickTop(people) : [], [people]);
+  const top = useMemo(() => people ? pickTop(people, !!signup) : [], [people]);
+  const inviter = signup && people?.find(p => p.is_inviter);
   const log = (name, q) => ui.logEvent?.(name, { via, step: q });
 
-  useEffect(() => { const prev = document.body.style.overflow; document.body.style.overflow = "hidden"; if (!opened.current) { opened.current = true; log("dna_opened"); } return () => { document.body.style.overflow = prev; run.current++; timers.current.forEach(clearTimeout); }; }, []);
-  useEffect(() => { let live = true; myShades(user.id).then(r => { if (live) setMine(r); }, () => { if (live) setMine([]); }); return () => { live = false; }; }, []);
+  useEffect(() => { const prev = document.body.style.overflow; document.body.style.overflow = "hidden"; if (!opened.current) { opened.current = true; log("dna_opened"); } return () => { document.body.style.overflow = prev; run.current++; clearTimeout(next.current); timers.current.forEach(clearTimeout); }; }, []);
+  useEffect(() => { let live = true; myShades(user.id, demo ? signup.added : null).then(r => { if (live) setMine(r); }, () => { if (live) setMine([]); }); return () => { live = false; }; }, []);
   useEffect(() => { root.current?.querySelector("[data-dna-title]")?.focus({ preventScroll: true }); }, [step, mode]);
 
   const set = (patch) => { latest.current = { ...latest.current, ...patch }; dirty.current = true; setV(latest.current); };
   const later = (fn, ms) => timers.current.push(setTimeout(fn, ms));
-  const steps = stepsFor(started, v), at = steps.indexOf(step);
-  const advance = () => { moving.current = false; const list = stepsFor(started, latest.current), i = list.indexOf(step); if (list[i + 1]) setStep(list[i + 1]); else finish(); };
-  const answer = (q, val) => {
-    if (moving.current) return; moving.current = true;
-    set({ [q.field]: val, ...(q.field === "hairType" && val !== latest.current.hairType ? { hairSubtype: null } : {}) });
-    log("dna_answered", step); later(advance, 620);
+  const steps = stepsFor(started, !!signup), at = steps.indexOf(step), rows = skinRows(started, !!signup);
+  const fieldsOf = { skin: rows.map(r => r[0]), pattern: ["hairType"], hair: HAIR_ROWS.map(r => r[0]) }[step] || [];
+  const answered = step === "shade" ? !!(v.shade || v.skinTone) : step === "work" ? false : fieldsOf.every(f => v[f]);
+  const advance = () => { clearTimeout(next.current); if (steps[at + 1]) setStep(steps[at + 1]); else finish(); };
+  const back = () => { clearTimeout(next.current); setChoice(null); if (at > 0) setStep(steps[at - 1]); else if (signup) signup.onBack(); else leave(); };
+  // One tap per answer. When the screen is complete it moves on by itself; a second tap before that just changes the answer.
+  const answer = (field, val) => {
+    clearTimeout(next.current);
+    set({ [field]: val, ...(field === "hairType" && val !== latest.current.hairType ? { hairSubtype: null } : {}) });
+    log("dna_answered", FIELDS[field]);
+    const now = latest.current, done = step === "pattern" ? !EXACT[now.hairType] || (field === "hairSubtype" && now.hairSubtype) : fieldsOf.every(f => now[f]);
+    if (done) next.current = setTimeout(advance, 620);
   };
   const useShade = () => {
     set(choice.shade ? { shade: choice.shade } : { skinTone: choice.tone, shade: null });
     toneChanged.current = true; setChoice(null); log("dna_answered", "shade"); advance();
   };
-  const skip = () => { if (moving.current) return; setChoice(null); if (!answered) log("dna_skipped", step); advance(); };
-  const answered = step === "shade" ? !!(v.shade || v.skinTone) : !!v[QUESTIONS[step].field];
+  const useWork = () => { workDone.current = true; if (v.concerns.length) log("dna_answered", "concerns"); if (v.goals.length) log("dna_answered", "goals"); advance(); };
+  const skip = () => {
+    setChoice(null);
+    if (step === "work") { set({ concerns: [], goals: [] }); workDone.current = false; log("dna_skipped", "concerns"); }   // not used unless they said so
+    else if (step === "shade") { if (!answered) log("dna_skipped", "shade"); }
+    else fieldsOf.filter(f => !v[f]).forEach(f => log("dna_skipped", FIELDS[f]));
+    advance();
+  };
 
   const save = async () => {
-    if (!dirty.current) return true;
-    const patch = await saveAnswers(user.id, latest.current, toneChanged.current).catch(() => null);
+    if (!dirty.current || demo) return true;
+    const patch = await saveAnswers(user.id, latest.current, toneChanged.current, workDone.current).catch(() => null);
     if (!patch) return false;
-    dirty.current = false; toneChanged.current = false; onSaved(patch); return true;
+    dirty.current = false; toneChanged.current = false; workDone.current = false; onSaved(patch); return true;
   };
-  const leave = async () => { log("dna_left", step); const pending = dirty.current; onClose(); if (pending && !await save()) ui.toastError(); };   // closing early keeps what you answered
+  const leave = async () => { log("dna_left", step === "skin" ? "type" : step === "hair" ? "water" : step); const pending = dirty.current; onClose(); if (pending && !await save()) ui.toastError(); };   // closing early keeps what you answered
   const finish = async () => {
     const id = ++run.current, live = () => run.current === id, wait = (ms) => new Promise(r => setTimeout(r, ms));
     setMode("load"); setMessage(null); setSlow(false); setPeople(null); setLanded(false); setWord(0);
@@ -429,14 +491,16 @@ export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDisc
     if (!await save()) { await min; return say("unsaved"); }
     let found, brands = {};
     try {
-      found = await Promise.race([loadMatches(user.id, latest.current), wait(15000).then(() => { throw new Error("timed out"); })]);
+      found = await Promise.race([loadMatches(user.id, latest.current, brandNames), wait(15000).then(() => { throw new Error("timed out"); })]);
       if (!live()) return end();
       setPeople(found);
-      const ids = pickTop(found).map(p => p.user_id);
-      if (ids.length) brands = await Promise.race([sharedBrands(user.id, ids), wait(4000).then(() => ({}))]).catch(() => ({}));
+      const invitedBy = signup && found.find(p => p.is_inviter && !p.is_following);
+      if (invitedBy && !DNA_PREVIEW) supabase.from("follows").insert({ follower_id: user.id, following_id: invitedBy.user_id }).then(({ error }) => { if (error && error.code !== "23505") console.warn("[inviter follow]", error.message); else ui.followsChanged?.(); });
+      const ids = pickTop(found, !!signup).map(p => p.user_id);
+      if (ids.length) brands = await Promise.race([sharedBrands(user.id, ids, brandNames), wait(4000).then(() => ({}))]).catch(() => ({}));
     } catch (e) { console.warn("[dna matches]", e?.message); if (live()) log("dna_failed"); await min; return say("failed"); }
     await min; if (!live()) return end();
-    const best = pickTop(found);
+    const best = pickTop(found, !!signup);
     if (!best.length) { log("dna_no_match"); return say("none"); }
     end(); setShared(brands); setFollowing(new Set(best.filter(p => p.is_following).map(p => p.user_id))); setMode("done"); log("dna_matched");
   };
@@ -451,11 +515,14 @@ export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDisc
     ui.followsChanged?.();
   };
   const followAll = () => top.filter(p => !following.has(p.user_id)).forEach((p, i) => later(() => follow(p, true), i * 140));
-  const seeAll = () => { onClose(); onDiscover(); };
+  const seeAll = () => { if (signup) { endSignup(); return; } onClose(); onDiscover(); };
+  const endSignup = () => { if (signup.notify.needed()) setAsk(true); else signup.onFinish(); };
+  const close = signup ? endSignup : onClose;
+  const [asking, setAsking] = useState(false);
+  const allow = async (yes) => { setAsking(true); if (!demo) await (yes ? signup.notify.on() : signup.notify.off()); signup.onFinish(); };
 
   const cap = (s) => s && s[0].toUpperCase() + s.slice(1);
   const about = [v.hairSubtype ? `${v.hairSubtype.toUpperCase()} hair` : v.hairType && `${v.hairType} hair`, real(v.skinType) && `${v.skinType} skin`, real(v.undertone) && `${cap(v.undertone)} undertone`, "Your brands"].filter(Boolean);
-  const q = QUESTIONS[step];
   const TEXT = {
     none: ["You're one of the first", "Nobody close yet. New people join every week."],
     failed: ["Your matches didn't load", "Your answers are saved."],
@@ -465,27 +532,37 @@ export function BeautyDnaFlow({ user, ui, via = "feed", onSaved, onClose, onDisc
     <div ref={root} className="dna-flow" role="dialog" aria-modal="true" aria-label="Update your Beauty DNA" style={{ position: "fixed", left: 0, right: 0, top: "var(--vvtop, 0px)", height: "var(--vvh, 100dvh)", zIndex: 10010, background: "#F7F5F2", color: INK, fontFamily: sans }}>
       <style>{CSS}</style>
       <div style={{ position: "relative", maxWidth: 480, height: "100%", margin: "0 auto", overflow: "hidden", display: "flex", flexDirection: "column", boxSizing: "border-box", padding: "calc(14px + env(safe-area-inset-top)) 20px calc(16px + env(safe-area-inset-bottom))" }}>
-        <Strand fill={progress(v)} mode={mode} people={people} top={top} slots={slots} header={header} onLanded={() => setLanded(true)} />
+        <Strand fill={progress(v, !!signup)} mode={mode} people={people} top={top} slots={slots} header={header} onLanded={() => setLanded(true)} />
         <div ref={header} style={{ position: "relative", zIndex: 2, height: 44, flexShrink: 0, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           {mode === "ask" && <>
-            <BackButton onClick={at > 0 ? () => { if (!moving.current) { setChoice(null); setStep(steps[at - 1]); } } : leave} label={at > 0 ? "Back" : "Close"} />
+            <BackButton onClick={back} label={at > 0 || signup ? "Back" : "Close"} />
             <button type="button" onClick={skip} style={{ height: 44, minWidth: 44, marginRight: -8, padding: "0 8px", border: "none", background: "none", fontFamily: sans, fontSize: 16, color: GREY, cursor: "pointer" }}>{answered && !choice ? "Next" : "Skip"}</button></>}
         </div>
         {mode === "ask" && <div key={step} style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          <h1 tabIndex={-1} data-dna-title className="dna-in" style={{ ...h1Style, flexShrink: 0, minHeight: step === "shade" ? 48 : 68, display: "flex", alignItems: "center", margin: step === "shade" ? "10px 0 0" : "10px 0 14px" }}>{step === "shade" ? (words ? "Which word fits you?" : "Which shade matches you?") : q.title(v)}</h1>
+          <h1 tabIndex={-1} data-dna-title className="dna-in" style={{ ...h1Style, flexShrink: 0, minHeight: 48, display: "flex", alignItems: "center", margin: step === "shade" || step === "work" ? "10px 0 0" : step === "pattern" ? "10px 0 14px" : "10px 0 6px" }}>{step === "shade" ? (words ? "Which word fits you?" : "Which shade matches you?") : TITLES[step]}</h1>
           {step === "shade"
             ? <ShadeStep words={words} setWords={setWords} mine={mine} v={v} choice={choice} setChoice={setChoice} onSearch={() => setSheet({})} onAddShade={p => setSheet({ first: p })} onUse={useShade} onRemove={() => { set({ skinTone: null, shade: null, skinTonePublic: false, skinToneConsentAt: null }); toneChanged.current = true; }} />
-            : <Question q={q} v={v} onPick={val => answer(q, val)} />}
-          {DNA_PREVIEW && <p style={{ flexShrink: 0, margin: "10px 0 0", textAlign: "center", fontSize: 12.5, color: "#7A5F3A" }}>Preview: stays on this device</p>}
+            : step === "skin" ? <SkinStep rows={rows} v={v} onPick={answer} />
+            : step === "pattern" ? <PatternStep v={v} onPick={answer} />
+            : step === "hair" ? <HairStep v={v} onPick={answer} />
+            : <WorkStep v={v} onChange={set} onUse={useWork} />}
+          {DNA_PREVIEW && <p style={{ flexShrink: 0, margin: "10px 0 0", textAlign: "center", fontSize: 12.5, color: "#7A5F3A" }}>{demo ? "Preview: nothing here is saved" : "Preview: stays on this device"}</p>}
         </div>}
         {mode === "load" && <>
           <h1 tabIndex={-1} data-dna-title role="status" key={String(slow)} className="dna-in" style={{ ...h1Style, marginTop: "7vh", textAlign: "center", fontSize: 34 }}>{slow ? "Still looking" : "Finding your people"}</h1>
           <p key={word % about.length} aria-hidden="true" className="dna-in" style={{ position: "absolute", left: 0, right: 0, top: "74%", margin: 0, textAlign: "center", fontSize: 18, color: GREY }}>{about[word % about.length]}</p></>}
-        {mode === "done" && <Matches me={user} top={top} shared={shared} following={following} landed={landed} slots={slots} onToggle={p => follow(p, !following.has(p.user_id))} onOpen={p => { onClose(); ui.openProfile(p.user_id); }} onFollowAll={followAll} onSeeAll={seeAll} onDone={onClose} />}
+        {mode === "done" && <Matches me={user} top={top} shared={shared} following={following} landed={landed} slots={slots} onToggle={p => follow(p, !following.has(p.user_id))} onOpen={p => { onClose(); ui.openProfile(p.user_id); }} onFollowAll={followAll} onSeeAll={seeAll} onDone={close} signup={!!signup} inviter={inviter} />}
         {mode === "message" && <>
           <div className="dna-in" style={{ position: "absolute", left: 20, right: 20, top: "58%", textAlign: "center" }}><h1 tabIndex={-1} data-dna-title style={h1Style}>{TEXT[message][0]}</h1><p style={{ margin: "10px 0 0", fontSize: 16.5, lineHeight: 1.45, color: GREY }}>{TEXT[message][1]}</p></div>
-          <div style={{ position: "relative", zIndex: 2, marginTop: "auto" }}>{message === "none" ? <Main onClick={seeAll}>Look around</Main> : <Main onClick={finish}>Try again</Main>}<Quiet onClick={onClose}>{message === "unsaved" ? "Close" : "Done"}</Quiet></div></>}
-        {DNA_PREVIEW && (mode === "done" || mode === "message") && <button type="button" onClick={() => window.location.replace(RESET_URL)} style={{ position: "relative", zIndex: 2, flexShrink: 0, minHeight: 44, marginBottom: -12, border: "none", background: "none", fontFamily: sans, fontSize: 13.5, color: "#7A5F3A", cursor: "pointer" }}>Preview only: start over</button>}
+          <div style={{ position: "relative", zIndex: 2, marginTop: "auto" }}>{message === "none" ? <Main onClick={seeAll}>{signup ? "Continue" : "Look around"}</Main> : <Main onClick={finish}>Try again</Main>}{!(signup && message === "none") && <Quiet onClick={close}>{signup ? "Continue" : message === "unsaved" ? "Close" : "Done"}</Quiet>}</div></>}
+        {DNA_PREVIEW && !demo && (mode === "done" || mode === "message") && <button type="button" onClick={() => window.location.replace(RESET_URL)} style={{ position: "relative", zIndex: 2, flexShrink: 0, minHeight: 44, marginBottom: -12, border: "none", background: "none", fontFamily: sans, fontSize: 13.5, color: "#7A5F3A", cursor: "pointer" }}>Preview only: start over</button>}
+        {ask && <>
+          <div className="dna-in" style={{ position: "absolute", inset: 0, zIndex: 5, background: "rgba(26,20,15,.45)" }} />
+          <div className="dna-up" role="dialog" aria-label="Notifications" style={{ position: "absolute", left: 0, right: 0, bottom: 0, zIndex: 6, padding: "30px 20px calc(16px + env(safe-area-inset-bottom))", borderRadius: "28px 28px 0 0", background: "#F7F5F2", textAlign: "center" }}>
+            <div aria-hidden="true" style={{ borderRadius: 20, background: "#FFF", padding: "14px 16px", display: "flex", gap: 12, alignItems: "flex-start", textAlign: "left", fontSize: 15, lineHeight: 1.35 }}><span style={{ width: 34, height: 34, flexShrink: 0, borderRadius: 10, background: INK, color: "#FFF", ...serif, fontSize: 16, display: "flex", alignItems: "center", justifyContent: "center" }}>c.</span><span style={{ flex: 1 }}>{top[0] ? firstName(top[0]) : "Someone"} added {signup.added[0]?.brand ? `your ${signup.added[0].brand}` : "something of yours"} to their cabinet</span><span style={{ fontSize: 13, color: GREY }}>now</span></div>
+            <h2 style={{ ...h1Style, marginTop: 28 }}>Know when they react</h2><p style={{ margin: "10px 0 26px", fontSize: 16.5, lineHeight: 1.4, color: GREY }}>No promos. Never late at night.</p>
+            <Main disabled={asking} onClick={() => allow(true)}>Turn on notifications</Main><Quiet disabled={asking} onClick={() => allow(false)}>Not now</Quiet>
+          </div></>}
         {sheet && <ShadeSheet mine={mine} first={sheet.first} ui={ui} onClose={() => setSheet(null)} onPick={s => { setChoice({ shade: s }); setSheet(null); }} />}
       </div>
     </div>, document.body);
@@ -518,13 +595,23 @@ export function NewDnaCard({ user, onOpen, onLater, logEvent }) {
   useEffect(() => { if (!cardSeen.has(user.id)) { cardSeen.add(user.id); logEvent?.("dna_shown", { via: "feed" }); } }, []);
   const later = () => { try { localStorage.setItem(snoozeKey(user.id), String(Date.now() + 7 * 864e5)); } catch {} logEvent?.("dna_later", { via: "feed" }); onLater(); };
   return (
-    <section aria-labelledby="new-dna-title" style={{ background: "#FFF", border: "1.5px solid #EDE9E3", borderRadius: 20, padding: 18, marginBottom: 12, fontFamily: sans, color: "#1A1A1A" }}>
-      <h2 id="new-dna-title" style={{ margin: 0, ...serif, fontSize: 25, lineHeight: 1.08 }}>Your Beauty DNA has new questions</h2>
-      <p style={{ margin: "8px 0 14px", fontSize: 14.5, lineHeight: 1.45, color: GREY }}>A few taps, then meet your closest matches.</p>
-      <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
-        <button onClick={onOpen} style={{ minHeight: 44, padding: "0 20px", border: "none", borderRadius: 22, background: "#1A1A1A", color: "#FFF", fontFamily: sans, fontSize: 15, cursor: "pointer" }}>Update mine</button>
-        <button onClick={later} style={{ minHeight: 44, padding: 0, border: "none", background: "none", color: GREY, fontFamily: sans, fontSize: 15, cursor: "pointer" }}>Later</button>
-      </div>
+    <section aria-labelledby="new-dna-title" style={{ background: "#FFF", borderRadius: 28, padding: "26px 22px 10px", marginBottom: 12, fontFamily: sans, color: INK }}>
+      <StrandBar fill={progress({ ...user, skinTone: null, shade: null }, false)} style={{ margin: "0 auto 18px" }} />
+      <h2 id="new-dna-title" style={{ margin: 0, ...serif, fontSize: 28, lineHeight: 1.08, letterSpacing: "-0.01em" }}>{dnaAsk(user).title}</h2>
+      <p style={{ margin: "8px 0 18px", fontSize: 16, lineHeight: 1.4, color: GREY }}>{dnaAsk(user).sub}</p>
+      <Main onClick={onOpen}>Show me</Main><Quiet onClick={later}>Later</Quiet>
     </section>
   );
+}
+
+// ── In the bell ──
+const bellSeen = (id) => `cabinet_dna_bell_${id}`;
+export const dnaBell = (u) => { if (!u?.extrasLoaded || answeredNewDna(u)) return null; let seen = false; try { seen = !!localStorage.getItem(bellSeen(u.id)); } catch {} return { ...dnaAsk(u), fresh: !seen }; };
+export const seeDnaBell = (id) => { try { localStorage.setItem(bellSeen(id), "1"); } catch {} };
+export function DnaBellRow({ item, onOpen, logEvent }) {
+  useEffect(() => { logEvent?.("dna_shown", { via: "bell" }); }, []);
+  return <button type="button" onClick={onOpen} style={{ width: "100%", minHeight: 80, marginBottom: 14, padding: "14px 16px", border: "1.5px solid #EDE9E3", borderRadius: 22, background: "#FFF", fontFamily: sans, color: INK, textAlign: "left", display: "flex", alignItems: "center", gap: 12, cursor: "pointer" }}>
+    <svg width="40" height="40" viewBox="0 0 44 44" fill="none" strokeLinecap="round" aria-hidden="true" style={{ flexShrink: 0 }}><path d="M14 4C14 16 30 28 30 40M30 4C30 16 14 28 14 40" stroke={INK} strokeWidth="2" /><path d="M16 11h12M16 33h12" stroke="#8B7760" strokeWidth="2" /></svg>
+    <span style={{ flex: 1 }}><span style={{ display: "block", fontSize: 16, lineHeight: 1.3 }}>{item.title}</span><span style={{ display: "block", marginTop: 2, fontSize: 14, color: GREY }}>{item.sub}</span></span>
+    {item.fresh && <span style={{ width: 9, height: 9, flexShrink: 0, borderRadius: "50%", background: "#D4006A" }} />}</button>;
 }

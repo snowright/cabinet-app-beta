@@ -14,7 +14,7 @@ const all = async (make) => {   // the API returns 1,000 rows at a time
 };
 const real = (x) => (x && x !== "unknown" ? x : null);
 
-export async function previewMatches(userId, v) {
+export async function previewMatches(userId, v, brands = null) {   // brands: the signup walk-through's shelf
   const [people, items, follows] = await Promise.all([
     all(() => supabase.from("profiles_public").select("id, username, display_name, avatar_url, cabinet_visibility, skin_type, undertone, hair_type").order("id")),
     all(() => supabase.from("user_products").select("id, user_id, products ( product_lines ( category, brand_id, brands ( name ) ) )").is("deleted_at", null).neq("status", "discontinued").order("id")),
@@ -30,7 +30,7 @@ export async function previewMatches(userId, v) {
     if (!owners.has(l.brand_id)) owners.set(l.brand_id, new Set());
     owners.get(l.brand_id).add(i.user_id);
   });
-  const mine = shelf.get(userId)?.brands || new Map();
+  const mine = brands ? new Map([...shelf.values()].flatMap((s) => [...s.brands]).filter(([, name]) => brands.includes(name))) : shelf.get(userId)?.brands || new Map();
   return people.filter((p) => p.id !== userId && p.username && p.cabinet_visibility === "public").map((p) => {
     const s = shelf.get(p.id) || { n: 0, cat: {}, brands: new Map() };
     const backed = (cat) => (s.cat[cat] || 0) >= 3;
