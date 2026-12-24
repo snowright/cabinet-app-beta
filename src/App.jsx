@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
+import { BeautyDnaFlow, NewDnaCard, showNewDnaCard, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
 
 // ─── FONTS & GLOBAL STYLES ───────────────────────────────────────────────────
 const GlobalStyles = () => (
@@ -493,7 +494,7 @@ function useBrandShades(productId) {
 }
 
 // Change your shade (one) or add other shades you own (several). Brand list when we have it, typing when we don't.
-function ShadePicker({ product, mode, current, owned = [], onPick, onCancel }) {
+function ShadePicker({ product, mode, current, owned = [], dots = true, onPick, onCancel }) {
   const shades = useBrandShades(product.id);
   const [q, setQ] = useState("");
   const [typed, setTyped] = useState(null);         // null = list; string = typing
@@ -538,7 +539,7 @@ function ShadePicker({ product, mode, current, owned = [], onPick, onCancel }) {
                 <button key={s.name} role="option" aria-selected={on} disabled={have}
                   onClick={() => multi ? togglePick(s) : onPick([s])}
                   style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "11px 8px", border: "none", borderBottom: "0.5px solid #F3F0EB", background: on ? "#FAF6F0" : "none", textAlign: "left", cursor: have ? "default" : "pointer", opacity: have ? 0.45 : 1, transition: "background 0.15s" }}>
-                  <span style={{ width: 22, display: "flex", justifyContent: "center" }}>{s.hex ? <ShadeDot hex={s.hex} size={18} ring /> : null}</span>
+                  <span style={{ width: 22, display: "flex", justifyContent: "center" }}>{dots && s.hex ? <ShadeDot hex={s.hex} size={18} ring /> : null}</span>
                   <span style={{ flex: 1, fontSize: 15, color: "#1A1A1A" }}>{s.name}</span>
                   {have ? <span style={{ fontSize: 11, color: "#999" }}>in your cabinet</span>
                     : on ? <span aria-hidden="true" style={{ fontSize: 14, color: "#1A1A1A", animation: "popIn 0.2s ease" }}>✓</span> : null}
@@ -2153,6 +2154,8 @@ const groupLabel = { margin: "0 0 8px 4px", fontFamily: "'DM Mono', monospace", 
 const chevron = <span aria-hidden="true" style={{ color: "#A8A097", fontSize: 18 }}>›</span>;
 
 function EditProfileScreen({ user, onClose, onUpdate }) {
+  const [moreDna, setMoreDna] = useState(false);   // the new Beauty DNA questions are open
+  const userNow = useRef(user); userNow.current = user;
   const firstName = (n) => (n || "").split(" ")[0];
   const init = {
     displayName: user?.name?.includes("@") ? user.name.split("@")[0] : user?.name || "",
@@ -2303,11 +2306,18 @@ function EditProfileScreen({ user, onClose, onUpdate }) {
               </span>
               {chevron}
             </button>
-            <button className="ep-row" onClick={() => setView("hair")} style={rowStyle("hair")}>
+            <button className="ep-row" onClick={() => setView("hair")} style={{ ...rowStyle("hair"), borderBottom: "1px solid #F0EBE4" }}>
               <span aria-hidden="true" style={{ width: 34, height: 34, flexShrink: 0, borderRadius: 10, background: "#F5F1EC", display: "flex", alignItems: "center", justifyContent: "center" }}><svg width="18" height="18" viewBox="0 0 28 28" fill="none" stroke="#8B6F47" strokeWidth="2" strokeLinecap="round"><path d={(HAIR_PATTERNS.find(p => p.label === user?.hairType) || HAIR_PATTERNS[2]).path} /></svg></span>
               <span style={{ flex: 1, minWidth: 0 }}>
                 <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, fontWeight: 500 }}>Hair {!hairLabel && <AddTag />}</span>
                 <span style={{ display: "block", fontSize: 12.5, color: "#767676" }}>{hairLabel || "Find your hair twins"}</span>
+              </span>
+              {chevron}
+            </button>
+            <button className="ep-row" onClick={() => setMoreDna(true)} style={{ ...rowStyle("more"), paddingLeft: 60 }}>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 15, fontWeight: 500 }}>Skin tone and hair details {!answeredNewDna(user) && <AddTag />}</span>
+                <span style={{ display: "block", fontSize: 12.5, color: "#767676" }}>Private unless you choose to show it</span>
               </span>
               {chevron}
             </button>
@@ -2344,6 +2354,8 @@ function EditProfileScreen({ user, onClose, onUpdate }) {
   );
   return <>
     {createPortal(screen, document.body)}
+    {moreDna && <BeautyDnaFlow user={user} ui={{ ...dnaUi, openProfile: (id) => { onClose(); openProfile(id); } }} onSaved={(patch) => { onUpdate({ ...userNow.current, ...patch }); }} onClose={() => setMoreDna(false)}
+      onDiscover={() => { onClose(); window.dispatchEvent(new Event("cabinet:discover-people")); }} />}
     {privacy && <PrivacySettingsSheet user={user} onClose={() => setPrivacy(false)} onUpdate={(patch) => onUpdate({ ...user, ...patch })} />}
     {invite && <InviteSheet user={user} data={invites} onClose={() => setInvite(false)} />}
   </>;
@@ -3113,6 +3125,8 @@ function SurveySheet({ survey, userId, preview = false, onClose, onDone }) {
 
 // ─── FEED TAB ────────────────────────────────────────────────────────────────
 function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = null, onPromptOpened, openSurveyKey = null, onSurveyOpened, me = null, onUserPatch, onDiscover }) {
+  const [newDna, setNewDna] = useState(false);         // the new Beauty DNA questions are open
+  const [, dnaLater] = useState(0);
   const [dnaSeed, setDnaSeed] = useState(null);        // the answer tapped on the card → opens the catch-up sheet
   const [dnaSnoozed, setDnaSnoozed] = useState(null);  // { until, count } of the snooze just made (for Undo)
   const snoozeDna = async () => {
@@ -3158,7 +3172,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
   const attentionTried = useRef(false);
   useEffect(() => {
     if (attentionTried.current || loading || !promptData.prompts || !survey.loaded || !currentUserId) return;
-    if (openPromptId || openSurveyKey || surveyOpen || promptSheet || answering || dnaSeed) return;
+    if (openPromptId || openSurveyKey || surveyOpen || promptSheet || answering || dnaSeed || newDna) return;
     let shownThisVisit = false;
     try { shownThisVisit = sessionStorage.getItem("cabinet_attention_shown") === "1"; } catch {}
     if (shownThisVisit) { attentionTried.current = true; return; }
@@ -3233,7 +3247,8 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
         ) : (<>
           {livePrompt && <PromptCard prompt={livePrompt} answers={promptData.answers} people={promptData.people} me={currentUserId}
             onOpen={(mode) => { openedPrompt("feed", livePrompt.id); mode === "answer" ? setAnswering(livePrompt) : setPromptSheet(livePrompt.id); }} />}
-          {showDnaCard(me) && <DNACatchUpCard me={me} onStart={(patch) => setDnaSeed(patch)} onLater={snoozeDna} />}
+          {showNewDnaCard(me) && <NewDnaCard user={me} onOpen={() => setNewDna(true)} onLater={() => dnaLater(n => n + 1)} />}
+          {!showNewDnaCard(me) && showDnaCard(me) && <DNACatchUpCard me={me} onStart={(patch) => setDnaSeed(patch)} onLater={snoozeDna} />}
           {dnaSnoozed && !showDnaCard(me) && (
             <div role="status" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, padding: "10px 14px", marginBottom: 12, borderRadius: 14, background: "#F5F1EC", fontSize: 13, color: "#666", animation: "fadeUp 0.25s ease" }}>
               <span>{(me?.dnaSnoozeCount || 0) >= 2 ? "Got it. Beauty DNA stays in Edit profile." : "We'll ask again next week. It's also in Edit profile."}</span>
@@ -3250,6 +3265,7 @@ function FeedTab({ currentUserId, myProducts = [], onAddProduct, openPromptId = 
               : <FeedPostCard key={post.id} post={post} index={i} owned={ownedIds.has(post.product.id)} />)}
         </>)}
       </div>
+      {newDna && me && <BeautyDnaFlow user={me} ui={dnaUi} onSaved={(patch) => onUserPatch?.(patch)} onClose={() => setNewDna(false)} onDiscover={() => onDiscover?.()} />}
       {dnaSeed && me && <DNACatchUpSheet me={me} seed={dnaSeed} onSaved={(patch) => onUserPatch?.(patch)} onDiscover={onDiscover}
         onClose={() => setDnaSeed(null)} />}
       {surveyOpen && <SurveySheet survey={surveyOpen.survey} userId={currentUserId} preview={surveyOpen.preview}
@@ -6262,13 +6278,13 @@ const dnaFromUser = (u) => ({
 });
 
 // Read once after sign-in, in one place, so the AuthGate and SignIn user mappings stay as they were
-const PROFILE_EXTRAS = "terms_version, terms_agreed_at, concerns_consent_at, undertone, hair_type, hair_subtype, hair_thickness, hair_goals, ai_training_opt_out, ads_opt_out, cabinet_visibility, concerns_public, skin_type, skin_concerns, dna_snoozed_until, dna_snooze_count";
-const extrasToUser = (d) => ({
+const PROFILE_EXTRAS = "terms_version, terms_agreed_at, concerns_consent_at, undertone, hair_type, hair_subtype, hair_thickness, hair_goals, ai_training_opt_out, ads_opt_out, cabinet_visibility, concerns_public, skin_type, skin_concerns, dna_snoozed_until, dna_snooze_count" + DNA_EXTRA_COLS;
+const extrasToUser = (d, userId) => ({
   termsVersion: d.terms_version || null, termsAgreedAt: d.terms_agreed_at || null, concernsConsentAt: d.concerns_consent_at || null,
   undertone: d.undertone || "unknown", hairType: d.hair_type || null, hairSubtype: d.hair_subtype || null, hairThickness: d.hair_thickness || null, hairGoals: d.hair_goals || [],
   aiOptOut: !!d.ai_training_opt_out, adsOptOut: !!d.ads_opt_out, cabinetVisibility: d.cabinet_visibility || "public", concernsPublic: !!d.concerns_public,
   skinType: d.skin_type || null, skinConcerns: d.skin_concerns || [], dnaSnoozedUntil: d.dna_snoozed_until || null, dnaSnoozeCount: d.dna_snooze_count || 0,
-  extrasLoaded: true,
+  extrasLoaded: true, ...dnaExtras(d, userId),
 });
 
 // Saves return the user-object patch, or null on failure. Concerns are only ever written with consent
@@ -6612,6 +6628,8 @@ function AgreeSheet({ user, onDone }) {
     </div>
   , document.body);
 }
+
+const dnaUi = { ShadePicker, toastError, openProfile: (id) => openProfile(id), followsChanged: () => followsChanged() };
 
 // ── In-app: members missing Beauty DNA ──
 // Feed card asks the first missing question (hair pattern, then undertone, then skin type);
@@ -7117,10 +7135,15 @@ export default function App() {
     if (!authedUser?.id) return;
     supabase.from("profiles").select(PROFILE_EXTRAS).eq("id", authedUser.id).maybeSingle().then(({ data, error }) => {
       if (error || !data) { console.warn("[profile extras]", error?.message || "no row"); setAuthedUser(u => u && ({ ...u, extrasFailed: true })); return; }
-      setAuthedUser(u => u && ({ ...u, ...extrasToUser(data) }));
+      setAuthedUser(u => u && ({ ...u, ...extrasToUser(data, u.id) }));
     });
   }, [authedUser?.id]);
   const patchUser = (patch) => setAuthedUser(u => u && ({ ...u, ...patch }));
+  useEffect(() => {   // "See everyone like me" from Edit profile
+    const go = () => { setProfileView(null); setDiscoverFilter("people"); setActiveTab("discover"); };
+    window.addEventListener("cabinet:discover-people", go);
+    return () => window.removeEventListener("cabinet:discover-people", go);
+  }, []);
   const needsAgree = !!authedUser?.extrasLoaded && authedUser.termsVersion !== CURRENT_TERMS;
   useEffect(() => { if (needsAgree) quietVisit(); }, [needsAgree]);   // the Terms sheet is this visit's one interruption
   const termsSettled = !!authedUser?.extrasFailed || (!!authedUser?.extrasLoaded && !needsAgree);
