@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo, Fragment, Children } from "react";
+import { useState, useRef, useEffect, useMemo, Fragment } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "./lib/supabase";
 import { BeautyDnaFlow, NewDnaCard, showNewDnaCard, DNA_PREVIEW, StrandBar, signupFill, takeDnaStart, dnaBell, seeDnaBell, DnaBellRow, answeredNewDna, dnaExtras, DNA_EXTRA_COLS } from "./BeautyDNA";
@@ -965,13 +965,9 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
   const [removing, setRemoving]           = useState(false);
   const [note, setNote]                   = useState(product?.note || "");
 
-  const saveMyNote = async (text) => {
-    const ok = await onSaveNote?.(product, text, note);
-    if (ok === false) return false;
-    setNote(text);
-    toast(text ? "Note saved · visible on your cabinet" : "Note removed");
-    return true;
-  };
+  const [commentCount, setCommentCount] = useState(0);
+  const notes = useItemNotes({ itemId: isOwn || ownerId ? product?.user_product_id : null, userId: ownerId, productId: product?.id, own: isOwn, latest: note,
+    onLatest: async (text, opts) => { const ok = await onSaveNote?.(product, text, note, opts); if (ok === false) return false; setNote(text); return true; } });
   const ownerFirst = ownerName ? ownerName.split(" ")[0] : "Their";
 
   const openUser = (username) => { onClose?.(); openProfile({ username }); };
@@ -985,8 +981,7 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
 
   const handleRemove = () => { setRemoving(true); setTimeout(() => onRemove?.(product), 250); };
   const handleRepurchase = (status) => {
-    onRepurchaseChange?.(product, status);
-    if (status === "discontinued") setTimeout(onClose, 400);
+    onRepurchaseChange?.(product, status);   // the sheet stays open, so you can still say why
   };
 
   return (
@@ -1036,15 +1031,8 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
         </div>
       ) : (
         <>
-          {isOwn && isArchived && (
-            <div style={{ background: "rgba(160,140,128,0.08)", border: "0.5px solid rgba(160,140,128,0.2)", borderRadius: 12, padding: "10px 14px", marginBottom: 14, display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <span style={{ fontSize: 12, color: "#A89E94" }}>In Tried & Moved On</span>
-              <button onClick={() => handleRepurchase("using")} style={{ fontSize: 11, color: "#8B6F47", background: "none", border: "none", cursor: "pointer", textDecoration: "underline" }}>Move back</button>
-            </div>
-          )}
-
-          {(isOwn || ownerName) && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.12em", textTransform: "uppercase", color: isOwn ? "#1F5C38" : "#555", marginBottom: 10 }}>{isOwn ? "In your cabinet" : `In ${ownerName.split(" ")[0]}'s cabinet`}</div>}
-          <ProductThumb product={{ ...product, shade }} height={160} radius={16} fontSize={56} style={{ border: "1px solid #EDE9E3", marginBottom: 12, filter: isArchived ? "saturate(0.4)" : "none" }} />
+          {(isOwn || ownerName) && <div style={{ fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.12em", textTransform: "uppercase", color: isOwn && !isArchived ? "#1F5C38" : "#555", marginBottom: 10 }}>{isOwn ? (isArchived ? "In Tried & moved on" : "In your cabinet") : `In ${ownerName.split(" ")[0]}'s cabinet`}</div>}
+          <ProductThumb product={{ ...product, shade }} height={ownerId ? 120 : 160} radius={16} fontSize={56} style={{ border: "1px solid #EDE9E3", marginBottom: 12, filter: isArchived ? "saturate(0.4)" : "none" }} />
 
           <div style={{ marginBottom: 14, position: "relative", paddingRight: ownerId ? 44 : 0 }}>
             {ownerId && <ShareIcon onClick={() => shareLink({ handle: ownerHandle, productId: product.id, title: product.name, text: `${product.name} on cabinet.` })} />}
@@ -1065,25 +1053,21 @@ function ProductDetailModal({ product, onClose, onRemove, onRepurchaseChange, is
             )}
           </div>
 
-          {(isOwn || ownerId) && (
-            <TakeCard label={isOwn ? "Your take" : (product.note || isRepurchase) ? `${ownerFirst}'s take` : ""}
-              foot={ownerId && <SocialBar card ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} ownerFirst={ownerFirst} productName={product.name} product={{ ...product, shade, shadeHex }} mine={isOwn} showSave={false} autoOpenComments={openComments}
-                onMakeNote={isOwn && !note ? saveMyNote : null} />}>
-              {isOwn && (
-                <div style={{ display: "flex", gap: 8 }}>
-                  {[
-                    { on: isRepurchase, label: "↻ Repurchased", next: isRepurchase ? "using" : "repurchased", c: "#2F6340", bg: "#EAF3EC" },
-                    { on: isArchived, label: "✕ Wouldn't buy again", next: isArchived ? "using" : "discontinued", c: "#75695E", bg: "#F3EEE9" },
-                  ].map(v => (
-                    <button key={v.label} onClick={() => handleRepurchase(v.next)} aria-pressed={v.on} style={{ flex: 1, minHeight: 44, padding: "0 4px", borderRadius: 10, border: `1.5px solid ${v.on ? v.c : "#DDD6CD"}`, background: v.on ? v.bg : "#FFF", color: v.on ? v.c : "#555", fontSize: 13, fontWeight: v.on ? 600 : 400, fontFamily: "'Jost', sans-serif", cursor: "pointer", transition: "all 0.2s" }}>{v.label}</button>
-                  ))}
-                </div>
-              )}
-              {!isOwn && isRepurchase && <span style={{ alignSelf: "flex-start", background: "#EAF3EC", color: "#2F6340", borderRadius: 20, padding: "5px 12px", fontSize: 13, fontWeight: 500 }}>↻ Would rebuy</span>}
-              {isOwn ? <NoteBlock bare label="Your note" note={note} editable onOpenUser={openUser} product={{ ...product, shade }} onSave={saveMyNote} />
-                : product.note ? <NoteBlock bare note={product.note} onOpenUser={openUser} /> : null}
-            </TakeCard>
-          )}
+          {isOwn && <>
+            <NoteField placeholder="Write a note" draftKey={`cab-${itemKey(product)}`} place="cabinet" onSave={async (t) => { const ok = await notes.add(t); if (ok) toast("Note saved · visible on your cabinet"); return ok; }} />
+            <div style={{ display: "flex", gap: 8, margin: "10px 0 18px" }}>
+              {[
+                { on: isRepurchase, label: "↻ Would rebuy", next: isRepurchase ? "using" : "repurchased", c: "#2F6340", bg: "#EAF3EC" },
+                { on: isArchived, label: "✕ Wouldn't rebuy", next: isArchived ? "using" : "discontinued", c: "#5F554C", bg: "#F0EAE3" },
+              ].map(v => (
+                <button key={v.label} onClick={() => handleRepurchase(v.next)} aria-pressed={v.on} style={{ flex: 1, minHeight: 52, padding: "0 4px", borderRadius: 12, border: `1.5px solid ${v.on ? v.c : "#CFC6BB"}`, background: v.on ? v.bg : "#FFF", color: v.on ? v.c : "#1A1A1A", fontSize: 15, fontWeight: 500, fontFamily: "'Jost', sans-serif", cursor: "pointer", transition: "all 0.2s" }}>{v.label}</button>
+              ))}
+            </div>
+          </>}
+          {!isOwn && ownerId && (isRepurchase || isArchived) && <div style={{ fontSize: 16, fontWeight: 600, color: isRepurchase ? "#2F6340" : "#5F554C", marginBottom: 14 }}>{isRepurchase ? "↻" : "✕"} {ownerFirst === "Their" ? "They" : ownerFirst} {isRepurchase ? "would" : "wouldn't"} rebuy</div>}
+          {(isOwn || ownerId) && <NoteList notes={notes} own={isOwn} onOpenUser={openUser} tight={commentCount > 0} />}
+          {ownerId && <SocialBar card onCount={setCommentCount} ownerId={ownerId} productId={product.id} ownerHandle={ownerHandle} ownerFirst={ownerFirst} productName={product.name} product={{ ...product, shade, shadeHex }} mine={isOwn} showSave={false} autoOpenComments={openComments}
+            onMakeNote={isOwn && !notes.list.length ? notes.add : null} />}
 
           {isOwn && onSwapProduct && (
             <button onClick={() => setFixView("menu")} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, marginBottom: 6, background: "none", border: "none", fontFamily: "'Jost', sans-serif", fontSize: 13, color: "#8B6F47", cursor: "pointer" }}>
@@ -2571,7 +2555,6 @@ function ProfileTab({ user, products, theme, onThemeChange, onAddProduct, onRemo
   const handleRepurchase = (product, status) => {
     setSelectedProduct(prev => prev?.id === product.id ? { ...prev, status } : prev);
     onRepurchaseChange(product, status);
-    if (status === "discontinued") setTimeout(() => setSelectedProduct(null), 400);
   };
 
 
@@ -3909,6 +3892,7 @@ function WishlistItemSheet({ item, own = false, wisherId = null, listOwnerName =
     toast(text ? "Note saved · on your wishlist and in the Feed" : "Note removed");
     return true;
   };
+  const wishNotes = useItemNotes({ latest: wishNote, latestAt: noteAt, own, onLatest: saveNote });   // one note: it's why you want it
   const saveShade = async (name, hex) => {
     const n = (name || "").trim().slice(0, 60), h = hex || "";
     if (!n || (n === shade && h === shadeHex)) { setPicking(false); return; }
@@ -3943,14 +3927,10 @@ function WishlistItemSheet({ item, own = false, wisherId = null, listOwnerName =
           ? <ShadeButton shade={shade} hex={shadeHex || sheetShade?.hex} onClick={() => setPicking(true)} emptyLabel="+ Pick a shade" />
           : <ShadeChip shade={shade} hex={shadeHex || sheetShade?.hex} />}</div>}
       </div>
-      {(own || wisherId) && (
-        <TakeCard label={own ? "Your note" : wishNote ? `${listFirst}'s note` : ""}
-          foot={wisherId && <SocialBar card thread="wishlist" likeable={!!wishNote} ownerId={wisherId} ownerFirst={listFirst} productId={item.id} productName={item.name} product={product} initial={{ comments: item.comments || 0 }} mine={own} showSave={false} autoOpenComments={openComments}
-            onMakeNote={own && !wishNote ? saveNote : null} />}>
-          {(own || wishNote) && <NoteBlock bare label="Your note" note={wishNote} editable={own} place="wishlist" onSave={saveNote} product={product}
-            placeholder="Why do you want this?" visibility="On your wishlist + Feed" onOpenUser={openUser} />}
-        </TakeCard>
-      )}
+      {own && !wishNotes.list.length && <div style={{ marginBottom: 14 }}><NoteField placeholder="Write a note. Why do you want this?" draftKey={`wish-${item.id}`} place="wishlist" onSave={wishNotes.add} /></div>}
+      {(own || wisherId) && <NoteList notes={wishNotes} own={own} onOpenUser={openUser} />}
+      {wisherId && <SocialBar card thread="wishlist" likeable={!!wishNote} ownerId={wisherId} ownerFirst={listFirst} productId={item.id} productName={item.name} product={product} initial={{ comments: item.comments || 0 }} mine={own} showSave={false} autoOpenComments={openComments}
+        onMakeNote={own && !wishNote ? wishNotes.add : null} />}
       {item.ownerHandle && (
         <div style={{ fontSize: 13, color: "#555", lineHeight: 1.5, marginBottom: 14 }}>
           Saved from <b style={{ color: "#1A1A1A", fontWeight: 600 }}>@{item.ownerHandle}</b>'s cabinet{item.savedAt ? ` · ${shortDay(item.savedAt)}` : ""}
@@ -4033,26 +4013,11 @@ const ICON_PEN = <path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1z" />;
 const LineIcon = ({ children, size = 18 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>;
 // thread "wishlist": ownerId is the person whose wishlist it is. A bare save gets comments only; once it has
 // a note it's a post (likeable), with the same ♡ · comment · share as every other Feed card.
-// The one card for what someone thinks of an item: their verdict and note on top, the conversation underneath.
-// On your own item the note is the only place to write until someone comments (2026-12-26: people were
-// commenting on their own items when they meant to write a note).
-function TakeCard({ label = "", children, foot = null }) {
-  const top = Children.toArray(children).filter(Boolean);
-  return (
-    <div style={{ marginBottom: 14 }}>
-      {label && <div style={itemLabel}>{label}</div>}
-      <div style={{ background: "#FFF", border: "1px solid #E8E2DA", borderRadius: 16, overflow: "hidden" }}>
-        {top.length > 0 && <div style={{ padding: 14, display: "flex", flexDirection: "column", gap: 14 }}>{top}</div>}
-        {foot}
-      </div>
-    </div>
-  );
-}
 const ShareIcon = ({ onClick }) => (
   <button onClick={onClick} aria-label="Share" style={{ position: "absolute", top: -4, right: -12, width: 44, height: 44, background: "none", border: "none", padding: 0, color: "#555", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer" }}><LineIcon>{ICON_SHARE}</LineIcon></button>
 );
-// card: the bottom of a TakeCard (latest comment, reply or ask, likes) instead of the icon row
-function SocialBar({ card = false, ownerFirst = "", onMakeNote = null, ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false, showSave = true, autoOpenComments = false, thread = "cabinet", likeable = thread === "cabinet", product = null }) {
+// card: the bottom of an item sheet (recent comments, reply or ask, likes) instead of the icon row
+function SocialBar({ card = false, onCount = null, ownerFirst = "", onMakeNote = null, ownerId, productId, ownerHandle, productName = "", initial = null, compact = false, mine = false, showSave = true, autoOpenComments = false, thread = "cabinet", likeable = thread === "cabinet", product = null }) {
   const [likes, setLikes]       = useState(initial?.likes ?? 0);
   const [liked, setLiked]       = useState(initial?.liked_by_me ?? false);
   const [comments, setComments] = useState(initial?.comments ?? 0);
@@ -4078,17 +4043,18 @@ function SocialBar({ card = false, ownerFirst = "", onMakeNote = null, ownerId, 
     });
   }, [ownerId, productId, likeable]);
 
-  const [latest, setLatest] = useState(null);   // card only: the newest comment, shown under the note
-  const loadLatest = async () => {
-    const { data, count, error } = await supabase.from("cabinet_comments").select("id, author_id, body", { count: "exact" })
-      .eq("owner_id", ownerId).eq("product_id", productId).eq("thread", thread).order("created_at", { ascending: false }).limit(1);
+  const [recent, setRecent] = useState([]);   // card only: the last two comments, oldest first
+  const loadRecent = async () => {
+    const { data, count, error } = await supabase.from("cabinet_comments").select("id, author_id, body, created_at", { count: "exact" })
+      .eq("owner_id", ownerId).eq("product_id", productId).eq("thread", thread).order("created_at", { ascending: false }).limit(2);
     if (error) return;
     setComments(count ?? data.length);
-    if (!data.length) { setLatest(null); return; }
-    const { data: who } = await supabase.from("profiles_public").select("id, username, display_name, avatar_url").eq("id", data[0].author_id).maybeSingle();
-    setLatest({ ...data[0], who: who || {} });
+    if (!data.length) { setRecent([]); return; }
+    const { data: who } = await supabase.from("profiles_public").select("id, username, display_name, avatar_url").in("id", [...new Set(data.map(c => c.author_id))]);
+    setRecent(data.map(c => ({ ...c, who: (who || []).find(w => w.id === c.author_id) || {} })).reverse());
   };
-  useEffect(() => { if (card && ownerId && productId) loadLatest(); }, [card, ownerId, productId, thread]);
+  useEffect(() => { if (card && ownerId && productId) loadRecent(); }, [card, ownerId, productId, thread]);
+  useEffect(() => { onCount?.(comments); }, [comments]);
 
   const toggleLike = async () => {
     if (busy || !ownerId || !productId || !me) return;
@@ -4104,34 +4070,43 @@ function SocialBar({ card = false, ownerFirst = "", onMakeNote = null, ownerId, 
 
   const btn = { background: "none", border: "none", padding: 0, display: "flex", alignItems: "center", gap: 5, fontSize: 14, fontWeight: 500, cursor: "pointer" };
   const sheet = showComments && <CommentsSheet ownerId={ownerId} ownerHandle={ownerHandle} productId={productId} productName={productName} product={product} thread={thread} onMakeNote={onMakeNote}
-    onClose={() => { setShowComments(false); if (card) loadLatest(); }} onCountChange={setComments} />;
+    onClose={() => { setShowComments(false); if (card) loadRecent(); }} onCountChange={setComments} />;
   if (card) {
-    const likeCount = likes > 0 && <span aria-label={`${likes} ${likes === 1 ? "like" : "likes"}`} style={{ ...btn, cursor: "default", color: "#C4005F", minHeight: 44, marginLeft: "auto" }}><HeartIcon on size={16} />{likes}</span>;
-    if (isMine && !comments && !(likeable && likes > 0)) return sheet || null;
-    const mineLast = latest && latest.author_id === me;
-    const link = { background: "none", border: "none", padding: 0, minHeight: 44, fontSize: 13, color: "#555", fontFamily: "'Jost', sans-serif", cursor: "pointer" };
-    const name = latest ? (mineLast ? "You" : firstName(latest.who.display_name || latest.who.username || "Someone")) : "";
+    const openThread = () => setShowComments(true);
+    const link = { background: "none", border: "none", padding: 0, minHeight: 44, fontSize: 14, fontFamily: "'Jost', sans-serif", cursor: "pointer" };
+    if (isMine && !comments && !(likeable && likes > 0)) return sheet || null;   // nothing said yet: nothing to mistake for your note
     return (
-      <div style={{ borderTop: "1px solid #F0EBE4", background: "#FAF6F1", padding: "10px 14px" }}>
-        {latest && (
-          <div onClick={() => setShowComments(true)} style={{ display: "flex", gap: 10, cursor: "pointer", padding: "2px 0" }}>
-            <Avatar avatarUrl={latest.who.avatar_url} initials={(latest.who.display_name || latest.who.username || "?").slice(0, 2).toUpperCase()} size={28} />
-            <div style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 1.45, color: "#333", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "break-word" }}><b style={{ fontWeight: 600, color: "#1A1A1A" }}>{name}</b> {latest.body}</div>
+      <div style={{ borderTop: "1px solid #ECE5DC", paddingTop: 14, marginBottom: 14 }}>
+        {(comments > 0 || (isMine && likes > 0)) && (
+          <div style={{ display: "flex", alignItems: "center", minHeight: 24, marginBottom: comments > 0 ? 10 : 0 }}>
+            {comments > 0 && <span style={{ fontSize: 14, fontWeight: 600, color: "#1A1A1A" }}>{comments} {comments === 1 ? "comment" : "comments"}</span>}
+            {isMine && likeable && likes > 0 && <span aria-label={`${likes} ${likes === 1 ? "like" : "likes"}`} style={{ ...btn, cursor: "default", color: "#C4005F", marginLeft: "auto" }}><HeartIcon on size={16} />{likes}</span>}
           </div>
         )}
-        {isMine
-          ? <div style={{ display: "flex", alignItems: "center", gap: 16, marginLeft: latest ? 38 : 0, marginBottom: -6 }}>
-              {comments > 0 && !mineLast && <button onClick={() => setShowComments(true)} style={{ ...link, fontWeight: 600, color: "#1A1A1A" }}>Reply</button>}
-              {(comments > 1 || mineLast) && <button onClick={() => setShowComments(true)} style={link}>{comments > 1 ? `See all ${comments}` : "See comment"}</button>}
-              {likeable && likeCount}
-            </div>
-          : <>
-              {comments > 1 && <button onClick={() => setShowComments(true)} style={{ ...link, marginLeft: 38 }}>See all {comments}</button>}
-              <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: latest && comments < 2 ? 8 : 0 }}>
-                <button onClick={() => setShowComments(true)} style={{ flex: 1, minWidth: 0, minHeight: 44, border: "1px solid #DDD6CD", borderRadius: 22, background: "#FFF", textAlign: "left", padding: "0 16px", fontSize: 14, color: "#666", fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>{ownerFirst && ownerFirst !== "Their" ? `Ask ${ownerFirst} about this` : "Ask about this"}</button>
-                {likeable && <button onClick={toggleLike} aria-label={liked ? "Unlike" : "Like"} aria-pressed={liked} style={{ ...btn, color: liked ? "#C4005F" : "#555", minHeight: 44, minWidth: 44, justifyContent: "center" }}><HeartIcon on={liked} />{likes > 0 ? likes : ""}</button>}
+        {recent.map(c => {
+          const full = c.who.display_name || c.who.username || "Someone";
+          return (
+            <div key={c.id} onClick={openThread} style={{ display: "flex", gap: 10, cursor: "pointer", marginBottom: 12 }}>
+              <Avatar avatarUrl={c.who.avatar_url} initials={full.slice(0, 2).toUpperCase()} size={30} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13, color: "#6B6B6B" }}><b style={{ fontWeight: 600, color: "#1A1A1A" }}>{c.author_id === me ? "You" : full}</b> · {timeAgo(c.created_at)}</div>
+                <div style={{ fontSize: 15, lineHeight: 1.45, color: "#333", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden", wordBreak: "break-word" }}>{c.body}</div>
               </div>
-            </>}
+            </div>
+          );
+        })}
+        {comments > 0 && (comments > 2 || isMine) && (
+          <div style={{ display: "flex", gap: 18, marginLeft: 40, marginTop: -8 }}>
+            {isMine && <button onClick={openThread} style={{ ...link, fontWeight: 600, color: "#1A1A1A" }}>{recent.some(c => c.author_id !== me) ? "Reply" : "Open"}</button>}
+            {comments > 2 && <button onClick={openThread} style={{ ...link, color: "#555" }}>See all {comments}</button>}
+          </div>
+        )}
+        {!isMine && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button onClick={openThread} style={{ flex: 1, minWidth: 0, minHeight: 48, border: "1px solid #DDD6CD", borderRadius: 24, background: "#FFF", textAlign: "left", padding: "0 16px", fontSize: 15, color: "#666", fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>{ownerFirst && ownerFirst !== "Their" ? `Ask ${ownerFirst} about this` : "Ask about this"}</button>
+            {likeable && <button onClick={toggleLike} aria-label={liked ? "Unlike" : "Like"} aria-pressed={liked} style={{ ...btn, color: liked ? "#C4005F" : "#555", minHeight: 44, minWidth: 44, justifyContent: "center" }}><HeartIcon on={liked} />{likes > 0 ? likes : ""}</button>}
+          </div>
+        )}
         {sheet}
       </div>
     );
@@ -4169,7 +4144,7 @@ function CommentBody({ body, onOpenUser }) {
   for (const m of body.matchAll(MENTION_RE)) {
     const handle = m[2].replace(/\.+$/, ""), at = m.index + m[1].length;
     parts.push(body.slice(last, at));
-    parts.push(<span key={at} role="button" tabIndex={0} onClick={() => onOpenUser(handle.toLowerCase())} style={{ fontWeight: 600, color: "#1A1A1A", cursor: "pointer" }}>@{handle}</span>);
+    parts.push(<span key={at} data-at="" role="button" tabIndex={0} onClick={() => onOpenUser(handle.toLowerCase())} style={{ fontWeight: 600, color: "#1A1A1A", cursor: "pointer" }}>@{handle}</span>);
     last = at + 1 + handle.length;
   }
   parts.push(body.slice(last));
@@ -4260,65 +4235,146 @@ function MentionSuggestions({ suggestions, pick, style = {} }) {
   );
 }
 
-// One note block for every item sheet (cabinet note, wishlist note, someone else's note).
-// Not italic; @handles are bold and open that person. Editable ones get the @ picker.
 const itemLabel = { fontFamily: "'DM Mono', monospace", fontSize: 10, letterSpacing: "0.1em", textTransform: "uppercase", color: "#767676", marginBottom: 6 };
-function NoteBlock({ label, note = "", editable = false, onSave, placeholder = "What do you love about this?", visibility = "Visible on your cabinet", onOpenUser, place = "cabinet", bare = false, product = null }) {
-  const [value, setValue]     = useState(note || "");
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft]     = useState(note || "");
-  const [saving, setSaving]   = useState(false);
-  const [err, setErr]         = useState("");
-  const ta = useRef(null);
-  const m = useMentions({ text: draft, setText: setDraft, max: NOTE_MAX, taRef: ta });
-  useEffect(() => { setValue(note || ""); setDraft(note || ""); }, [note]);
-  const open = onOpenUser || ((username) => openProfile({ username }));
-  const save = async () => {
-    const text = draft.trim().slice(0, NOTE_MAX);
-    if (text === value) { setEditing(false); m.reset(); return; }
-    setSaving(true); setErr("");
-    const ok = await onSave?.(text);
-    setSaving(false);
-    if (ok === false) { setErr("Couldn't save — try again"); return; }
-    if (text && !value) logEvent("note_saved", { via: place });
-    setValue(text); setDraft(text); setEditing(false); m.reset();
-  };
-  const startEdit = () => { if (!value) logEvent("note_started", { via: place }); setEditing(true); };   // an unsaved draft is still there if you closed the sheet
-  if (!editable && !value) return null;
-  if (bare) return (
-    <>
-      {value ? (
-        <div onClick={editable ? (e) => { if (!e.target.closest("[role=button]")) startEdit(); } : undefined} style={{ display: "flex", gap: 10, alignItems: "flex-start", cursor: editable ? "pointer" : "default" }}>
-          <div style={{ flex: 1, minWidth: 0, fontSize: 16, color: "#1A1A1A", lineHeight: 1.5, whiteSpace: "pre-wrap", wordBreak: "break-word" }}><CommentBody body={value} onOpenUser={open} /></div>
-          {editable && <button aria-label="Edit your note" style={{ width: 44, height: 44, margin: "-6px -6px -6px 0", border: "none", background: "none", padding: 4, flexShrink: 0, cursor: "pointer" }}><span style={{ width: 36, height: 36, borderRadius: "50%", background: "#F3EEE7", color: "#1A1A1A", display: "flex", alignItems: "center", justifyContent: "center" }}><LineIcon size={16}>{ICON_PEN}</LineIcon></span></button>}
-        </div>
-      ) : (
-        <button onClick={startEdit} style={{ width: "100%", minHeight: 72, border: "1.5px solid #1A1A1A", background: "#FFF", borderRadius: 12, padding: "12px 14px", textAlign: "left", display: "flex", gap: 10, alignItems: "flex-start", color: "#1A1A1A", cursor: "pointer", fontFamily: "'Jost', sans-serif" }}>
-          <LineIcon>{ICON_PEN}</LineIcon>
-          <span>
-            <span style={{ display: "block", fontSize: 16 }}>{draft.trim() ? "Finish your note" : placeholder}</span>
-            <span style={{ display: "block", fontSize: 12, color: "#6B6B6B", marginTop: 3 }}>Your note · {visibility.toLowerCase()}</span>
-          </span>
-        </button>
-      )}
-      {editing && (
-        <BottomSheet onClose={() => { setEditing(false); m.reset(); }} keepFooter padding="4px 20px 16px" footer={
-          <button onMouseDown={e => e.preventDefault()} onClick={save} disabled={saving || (!draft.trim() && !value)} style={{ width: "100%", minHeight: 48, background: saving || (!draft.trim() && !value) ? "#BDB4A8" : "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 15, fontWeight: 500, fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>{saving ? "Saving…" : !draft.trim() && value ? "Remove note" : "Save note"}</button>}>
-          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 22, fontWeight: 600, color: "#1A1A1A", marginBottom: 4 }}>{label}</div>
-          {product && <div style={{ marginBottom: 12 }}><ProductRow product={product} bare lines={1} /></div>}
-          <textarea ref={ta} value={draft} {...m.inputProps} maxLength={NOTE_MAX} placeholder={placeholder} aria-label={label} autoFocus rows={4}
-            style={{ display: "block", width: "100%", boxSizing: "border-box", background: "#FFF", border: "1.5px solid #1A1A1A", borderRadius: 12, outline: "none", fontFamily: "'Jost', sans-serif", fontSize: 16, color: "#1A1A1A", lineHeight: 1.5, padding: "12px 14px", resize: "none" }} />
-          <MentionSuggestions suggestions={m.suggestions} pick={m.pick} style={{ marginTop: 8, marginBottom: 0 }} />
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 12, fontSize: 12, color: "#6B6B6B", marginTop: 8 }}><span>{visibility} · @ to tag someone</span><span>{draft.length}/{NOTE_MAX}</span></div>
-          {err && <div role="alert" style={{ fontSize: 13, color: "#C0392B", marginTop: 8 }}>{err}</div>}
-        </BottomSheet>
-      )}
-    </>
-  );
-  return (   // someone else's note, standing on its own
+// Someone else's note standing on its own (whose cabinet a wishlist item came from)
+function NoteBlock({ label, note = "", onOpenUser }) {
+  if (!note) return null;
+  return (
     <div style={{ marginBottom: 14 }}>
       <div style={itemLabel}>{label}</div>
-      <div style={{ background: "#FFF", border: "1px solid #EDE9E3", borderRadius: 12, padding: "12px 14px", fontSize: 14, color: "#333", lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}><CommentBody body={value} onOpenUser={open} /></div>
+      <div style={{ background: "#FFF", border: "1px solid #EDE9E3", borderRadius: 12, padding: "12px 14px", fontSize: 14, color: "#333", lineHeight: 1.55, whiteSpace: "pre-wrap", wordBreak: "break-word" }}><CommentBody body={note} onOpenUser={onOpenUser} /></div>
+    </div>
+  );
+}
+
+// ─── NOTES OVER TIME (2026-12-27) ────────────────────────────────────────────
+// One box to write in, and a dated list of everything you've written. Another note is the update.
+// Rows live in item_notes; the database keeps user_products.notes equal to the newest one, so the Feed,
+// wishlists and mentions read it as before. Without itemId (wishlists) it's a single note.
+function useItemNotes({ itemId = null, userId = null, productId = null, own = false, latest = "", latestAt = null, onLatest }) {
+  const [rows, setRows] = useState(null);   // null = just the latest note, until (or unless) the full list loads
+  // PREVIEW ONLY, remove when item_notes is live: until then, extra notes are kept on this phone.
+  const [local, setLocal] = useState(null);
+  const localKey = `cabinet_notes_try_${itemId}`;
+  const keepLocal = (list) => { setLocal(list); try { localStorage.setItem(localKey, JSON.stringify(list)); } catch {} };
+  const [localAt, setLocalAt] = useState(null);
+  useEffect(() => {
+    if (!itemId) return;
+    let live = true;
+    supabase.from("item_notes").select("id, body, created_at").eq("user_product_id", itemId).order("created_at", { ascending: false }).then(async ({ data, error }) => {
+      if (!live) return;
+      if (!error) { setRows(data || []); return; }
+      let saved = []; try { saved = JSON.parse(localStorage.getItem(localKey)) || []; } catch {}
+      setLocal(own ? saved : []);
+      const { data: post } = await supabase.from("feed_posts").select("created_at").eq("user_id", userId).eq("product_id", productId).eq("post_type", "note").maybeSingle();
+      if (live) setLocalAt(post?.created_at || null);
+    });
+    return () => { live = false; };
+  }, [itemId]);
+
+  const base = latest ? [{ id: "latest", body: latest, created_at: latestAt || localAt }] : [];
+  const list = rows || [...(local || []), ...base];
+  const save = async (text, opts) => (await onLatest?.(text, opts)) !== false;
+  const add = async (text) => {
+    if (rows) {
+      const { data, error } = await supabase.from("item_notes").insert({ user_product_id: itemId, user_id: userId, body: text }).select("id, body, created_at").single();
+      if (error) { console.warn("[item note]", error.message); return false; }
+      setRows([data, ...rows]);
+      await save(text, { fresh: true });
+      return true;
+    }
+    if (local && latest) { keepLocal([{ id: "local-" + Date.now(), body: text, created_at: new Date().toISOString() }, ...local]); return true; }
+    const ok = await save(text, { fresh: true });
+    if (ok) setLocalAt(new Date().toISOString());
+    return ok;
+  };
+  const edit = async (n, text) => {
+    if (n.id === "latest") return save(text);
+    if (!rows) { keepLocal(local.map(x => x.id === n.id ? { ...x, body: text } : x)); return true; }
+    const { error } = await supabase.from("item_notes").update({ body: text }).eq("id", n.id);
+    if (error) { console.warn("[item note]", error.message); return false; }
+    const newest = rows[0].id === n.id;
+    setRows(rows.map(x => x.id === n.id ? { ...x, body: text } : x));
+    if (newest) await save(text);
+    return true;
+  };
+  const remove = async (n) => {
+    if (n.id === "latest") return save("");
+    if (!rows) { keepLocal(local.filter(x => x.id !== n.id)); return true; }
+    const { error } = await supabase.from("item_notes").delete().eq("id", n.id);
+    if (error) { console.warn("[item note]", error.message); return false; }
+    const newest = rows[0].id === n.id, left = rows.filter(x => x.id !== n.id);
+    setRows(left);
+    if (newest) await save(left[0]?.body || "");
+    return true;
+  };
+  return { list, add, edit, remove };
+}
+
+// What you were typing survives closing the sheet by accident
+const noteDrafts = new Map();
+function NoteField({ initial = "", placeholder = "", draftKey = null, place = "", onSave, onCancel = null, onDelete = null }) {
+  const [text, setText] = useState(initial || (draftKey && noteDrafts.get(draftKey)) || "");
+  const [busy, setBusy] = useState(false);
+  const ta = useRef(null), started = useRef(false);
+  const m = useMentions({ text, setText, max: NOTE_MAX, taRef: ta });
+  useEffect(() => { if (draftKey) { if (text) noteDrafts.set(draftKey, text); else noteDrafts.delete(draftKey); } }, [text]);
+  useEffect(() => { const el = ta.current; if (el) { el.style.height = "auto"; el.style.height = el.scrollHeight + 3 + "px"; } }, [text]);
+  const editing = !!onCancel, body = text.trim();
+  const save = async () => {
+    if (busy || !body) return;
+    if (editing && body === initial.trim()) { onCancel(); return; }
+    setBusy(true);
+    const ok = await onSave(body);
+    setBusy(false);
+    if (ok === false) { toastError("Couldn't save your note — try again"); return; }
+    m.reset();
+    if (!editing) { logEvent("note_saved", { via: place }); setText(""); started.current = false; ta.current?.blur(); }
+  };
+  const quiet = { background: "none", border: "none", padding: 0, minHeight: 44, fontSize: 14, fontFamily: "'Jost', sans-serif", cursor: "pointer" };
+  return (
+    <div>
+      <textarea ref={ta} value={text} {...m.inputProps} maxLength={NOTE_MAX} placeholder={placeholder} aria-label={editing ? "Edit note" : "Write a note"} rows={text ? 2 : 1} autoFocus={editing}
+        onFocus={() => { if (!editing && !started.current) { started.current = true; logEvent("note_started", { via: place }); } }}
+        style={{ display: "block", width: "100%", boxSizing: "border-box", border: "1.5px solid #1A1A1A", borderRadius: 12, background: "#FFF", padding: "13px 14px", fontSize: 16, lineHeight: 1.45, color: "#1A1A1A", fontFamily: "'Jost', sans-serif", resize: "none", outline: "none", overflow: "hidden" }} />
+      <MentionSuggestions suggestions={m.suggestions} pick={m.pick} style={{ marginTop: 8, marginBottom: 0 }} />
+      {(body || editing) && (
+        <div style={{ display: "flex", alignItems: "center", gap: 18, marginTop: 8 }}>
+          {onDelete && <button onMouseDown={e => e.preventDefault()} onClick={onDelete} style={{ ...quiet, color: "#A84848" }}>Delete</button>}
+          <span style={{ flex: 1, fontSize: 12, color: "#6B6B6B" }}>{text.length > NOTE_MAX - 60 ? `${NOTE_MAX - text.length} left` : ""}</span>
+          {editing && <button onMouseDown={e => e.preventDefault()} onClick={onCancel} style={{ ...quiet, color: "#555" }}>Cancel</button>}
+          <button onMouseDown={e => e.preventDefault()} onClick={save} disabled={busy || !body} style={{ minHeight: 44, borderRadius: 22, border: "none", background: busy || !body ? "#BDB4A8" : "#1A1A1A", color: "#FFF", padding: "0 20px", fontSize: 15, fontWeight: 500, fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>{busy ? "Saving…" : "Save"}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// tight: people have commented, so show just the newest note and let their comments sit in view
+function NoteList({ notes, own = false, onOpenUser, tight = false }) {
+  const [openId, setOpenId] = useState(null);   // the note being edited
+  const [all, setAll] = useState(false);
+  const { list } = notes;
+  if (!list.length) return null;
+  const shown = all ? list : list.slice(0, tight ? 1 : 2);
+  return (
+    <div style={{ marginBottom: 4 }}>
+      {shown.map((n, i) => (
+        <div key={n.id} style={{ borderTop: "1px solid #ECE5DC", padding: "14px 0" }}>
+          {openId === n.id
+            ? <NoteField initial={n.body} onCancel={() => setOpenId(null)}
+                onSave={async (t) => { const ok = await notes.edit(n, t); if (ok) { setOpenId(null); toast("Note updated"); } return ok; }}
+                onDelete={async () => { const ok = await notes.remove(n); if (ok) { setOpenId(null); toast("Note deleted"); } else toastError("Couldn't delete — try again"); }} />
+            : <>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 13, color: "#6B6B6B", marginBottom: n.created_at || (i === 0 && shown.length < list.length) ? 3 : 0 }}>
+                  <span>{n.created_at ? shortDay(n.created_at) : ""}</span>
+                  {i === 0 && shown.length < list.length && <button onClick={() => setAll(true)} style={{ minHeight: 44, margin: "-14px 0", background: "none", border: "none", padding: "0 0 0 16px", fontSize: 14, color: "#555", textDecoration: "underline", fontFamily: "'Jost', sans-serif", cursor: "pointer" }}>See all {list.length} notes</button>}
+                </div>
+                <div {...(own ? { ...tapProps(() => setOpenId(n.id)), "aria-label": `Edit note: ${n.body}` } : {})} onClick={own ? (e) => { if (!e.target.closest("[data-at]")) setOpenId(n.id); } : undefined}
+                  style={{ fontSize: 16, lineHeight: 1.5, color: "#1A1A1A", whiteSpace: "pre-wrap", wordBreak: "break-word", cursor: own ? "pointer" : "default" }}><CommentBody body={n.body} onOpenUser={onOpenUser} /></div>
+              </>}
+        </div>
+      ))}
     </div>
   );
 }
@@ -7530,7 +7586,7 @@ export default function App() {
   // Notes are public (visible on the cabinet). The FIRST note on a product creates one
   // feed post; edits update that post's text; clearing the note removes the post.
   // Returns false on failure so the sheet can show an error.
-  const handleSaveNote = async (product, text, previous = "") => {
+  const handleSaveNote = async (product, text, previous = "", { fresh = false } = {}) => {
     if (!authedUser?.id) return false;
     const notes = text || null;
     const q = supabase.from("user_products").update({ notes }).is("deleted_at", null);
@@ -7551,7 +7607,8 @@ export default function App() {
           await supabase.from("feed_posts").update({ note: text }).eq("user_id", authedUser.id).eq("product_id", product.id).eq("post_type", "note");
         }
       } else {
-        await supabase.from("feed_posts").update({ note: text }).eq("user_id", authedUser.id).eq("product_id", product.id).eq("post_type", "note");
+        // one Feed post per item: an edit changes its words, a new note also brings it back to the top
+        await supabase.from("feed_posts").update(fresh ? { note: text, created_at: new Date().toISOString() } : { note: text }).eq("user_id", authedUser.id).eq("product_id", product.id).eq("post_type", "note");
       }
     } catch (e) { console.warn("[handleSaveNote] feed", e); }
     return true;
@@ -7582,10 +7639,10 @@ export default function App() {
     }
     if (silent) return;
     const undo = { label: "Undo", onClick: () => handleRepurchaseChange({ ...product, status }, previous, { silent: true }) };
-    const msg = status === "repurchased" ? "Marked as repurchased ↻"
+    const msg = status === "repurchased" ? "You'd rebuy this ↻"
       : status === "discontinued" ? "Moved to Tried & moved on"
       : previous === "discontinued" ? "Moved back to your cabinet"
-      : "Repurchase removed";
+      : "Rebuy answer removed";
     toast(msg, { action: undo });
   };
 
