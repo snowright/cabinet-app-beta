@@ -256,13 +256,15 @@
   // They sit at the top of Needs review, outside the bulk select.
   let flags = [];
   const REASON = { different_product: "shows a different product", wrong_shade: "wrong shade", bad_photo: "blurry, cropped or not the product alone", other: "something else" };
-  // Brand pulls leave out what isn't beauty. When the check wasn't sure, the product waits here, hidden from everyone.
+  // Brand pulls leave out what isn't beauty and what we already have. When a check wasn't sure (is it beauty, or is it
+  // the same as a product we have), the product waits here, hidden from everyone.
   let held = [];
   function heldCards() {
     if (!held.length) return "";
-    return `<h2 style="font-size:14px;font-weight:600;margin:18px 0 4px">Is this beauty? <span class="meta" style="font-weight:400;color:var(--muted)">${held.length} from brand pulls, hidden until you decide</span></h2>` + held.slice(0, 50).map(h => `
+    return `<h2 style="font-size:14px;font-weight:600;margin:18px 0 4px">Add these? <span class="meta" style="font-weight:400;color:var(--muted)">${held.length} from brand pulls, hidden until you decide</span></h2>` + held.slice(0, 50).map(h => `
       <div class="row hcard" data-held="${esc(h.product_id)}" style="flex-wrap:wrap">
         <div class="info" style="flex:1 1 180px"><div class="brand">${esc(h.brand)}</div><div class="line" style="overflow-wrap:anywhere">${esc(h.name)}</div>
+          <div class="cat">${h.looks_like ? `Same as <b>${esc(h.looks_like)}</b>? If so, leave it out.` : "Is this beauty?"}</div>
           ${/^https?:\/\//.test(h.page || "") ? `<div class="cat"><a href="${esc(h.page)}" target="_blank" rel="noopener" style="color:var(--accent)">see page</a></div>` : ""}</div>
         <select aria-label="Category for ${esc(h.name)}" style="height:44px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:16px;padding:0 8px">${CATS.map(c => `<option ${c === h.category ? "selected" : ""}>${c}</option>`).join("")}</select>
         <button class="btn" data-hd="no" style="min-height:44px">Leave out</button><button class="btn primary" data-hd="yes" style="min-height:44px">Add it</button>
