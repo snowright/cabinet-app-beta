@@ -13,7 +13,8 @@
 // bundles, free gifts, samples, gift cards or merch · no minis or travel sizes for now · at most 150 products
 // per brand, best sellers first where the store has that collection · shades don't count toward the 150: they're
 // saved on the product (metadata.shades), not as products.
-// Already in the catalog (match_catalog ≥ 0.8) → skipped. Photos come after, from the product's own page,
+// Already in the catalog (match_catalog ≥ 0.8) → skipped. Close to something we have (0.65 to 0.8), and that one didn't
+// come from this store → waits in Needs review as a possible duplicate (Dec 28). One pull per brand at a time. Photos come after, from the product's own page,
 // through the same finder rules as every other photo (photo phase below, inside the daily AI budget).
 //
 // Callers:
@@ -39,6 +40,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const UA = "Mozilla/5.0 (compatible; cabinetbot/1.0; +https://my-cabinet.app)";
 const CAP = 150;                 // products per brand (shades don't count)
 const MAX_SHADES = 250;
+const SAME = 0.8, CLOSE = 0.65;  // match_catalog score: already in the catalog / maybe the same product
 const CATEGORIES = ["skincare", "makeup", "haircare", "bodycare", "fragrance", "tools", "supplements", "other"];
 
 export const config = { maxDuration: 300 };
@@ -299,6 +301,9 @@ async function backfillBrand(brand, { dryRun = false, deadline = Date.now() + 20
   const record = async (fields) => { if (!dryRun) await sb(`/rest/v1/brand_backfill`, { method: "POST", headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify({ brand_id: brand.id, ran_at: new Date().toISOString(), by, ...fields, detail: { trail: trail.slice(0, 20), errors: errors.slice(0, 10), ...(fields.detail || {}) } }) }).catch(() => {}); };
 
+  // two people (or one person adding two products) can start the same brand at once: only the first one runs
+  if (!dryRun && (await rpc("claim_brand_pull", { p_brand_id: brand.id, p_by: by })) !== true) return { brand: brand.name, status: "busy", added: 0 };
+
   let site = await findSite(brand, dryRun);
   // a retailer's site lists every brand it sells, not this brand's lineup ("SEPHORA COLLECTION" → sephora.com)
   if (site && RETAILER.test(hostOf(site))) { trail.push({ step: "retailer site skipped", site }); site = null; }
@@ -324,8 +329,9 @@ async function backfillBrand(brand, { dryRun = false, deadline = Date.now() + 20
     seen.add(k); kept.push(p);
   }
   // pulled before? Includes products Symone removed or left out, so a second pull never brings them back
-  const before = new Set((await sb(`/rest/v1/products?select=ext:metadata->>external_id,product_lines!inner(brand_id)&product_lines.brand_id=eq.${brand.id}&metadata->>external_id=not.is.null&limit=1000`)
-    .then(r => r.ok ? r.json() : [])).map(x => x.ext));
+  const pulled = (await sb(`/rest/v1/products?select=id,ext:metadata->>external_id,product_lines!inner(brand_id)&product_lines.brand_id=eq.${brand.id}&metadata->>external_id=not.is.null&limit=1000`)
+    .then(r => r.ok ? r.json() : []));
+  const before = new Set(pulled.map(x => x.ext)), fromStore = new Set(pulled.map(x => x.id));
   for (let i = kept.length - 1; i >= 0; i--) if (kept[i].external_id && before.has(kept[i].external_id)) { kept.splice(i, 1); skipped["already in catalog"]++; }
   // beauty check, names that sound like beauty first
   const looked = [...kept.filter(p => ruleCategory(p)), ...kept.filter(p => !ruleCategory(p))].slice(0, CHECK_MAX);
@@ -340,14 +346,22 @@ async function backfillBrand(brand, { dryRun = false, deadline = Date.now() + 20
   const beauty = kept.filter(p => picked.has(p));               // back in the store's own order (best sellers first)
   // already in the catalog? (same matcher scans use)
   const fresh = [];
+  const bk = (b) => String(b || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
   for (let i = 0; i < beauty.length && fresh.length < CAP; i += 8) {
     const chunk = beauty.slice(i, i + 8);
-    const hits = await Promise.all(chunk.map(p => rpc("match_catalog", { p_brand: brand.name, p_name: p.name, p_limit: 1, p_type: null })));
-    chunk.forEach((p, j) => { const h = hits[j]?.[0]; const bk = (b) => String(b || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (h && h.score >= 0.8 && bk(h.brand) === bk(brand.name)) skipped["already in catalog"]++; else fresh.push(p); });
+    const hits = await Promise.all(chunk.map(p => rpc("match_catalog", { p_brand: brand.name, p_name: p.name, p_limit: 5, p_type: null })));
+    chunk.forEach((p, j) => {
+      const same = (hits[j] || []).filter(h => bk(h.brand) === bk(brand.name));
+      if (same[0]?.score >= SAME) { skipped["already in catalog"]++; return; }
+      // the store lists its own products separately, so a close name only means "maybe the same" for the others
+      const near = same.find(h => h.score >= CLOSE && !fromStore.has(h.product_id));
+      if (near) p.near = { id: near.product_id, name: near.line_name, score: Math.round(near.score * 100) / 100 };
+      fresh.push(p);
+    });
   }
   const toAdd = fresh.slice(0, CAP);
-  const held = toAdd.filter(p => p.gate === "unsure").length;
+  const waits = (p) => p.gate === "unsure" || !!p.near;        // hidden until Symone decides in Needs review
+  const held = toAdd.filter(waits).length;
   const summary = { brand: brand.name, platform, site, mixed, listed: list.length, would_add: toAdd.length - held, held, skipped,
     sample: toAdd.slice(0, 12).map(p => `${p.name} [${p.category}]${p.shades.length ? ` · ${p.shades.length} shades` : ""}`) };
   if (dryRun) return { ...summary, status: "dry_run", trail };
@@ -362,7 +376,7 @@ async function backfillBrand(brand, { dryRun = false, deadline = Date.now() + 20
     const lines = chunk.map(p => {
       let s = slugify(p.name); while (slugs.has(s)) s = `${slugify(p.name)}-${Math.random().toString(36).slice(2, 7)}`; slugs.add(s);
       return { brand_id: brand.id, name: p.name, slug: s, category: p.category || "other", is_verified: true,
-        ...(p.gate === "unsure" ? { deleted_at: now } : { deleted_at: null }),
+        deleted_at: waits(p) ? now : null,
         metadata: { source: "brand_backfill", source_url: p.url, product_type: p.type || null, backfill_at: now } };
     });
     const lr = await sb(`/rest/v1/product_lines?select=id,slug`, { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(lines) });
@@ -370,12 +384,22 @@ async function backfillBrand(brand, { dryRun = false, deadline = Date.now() + 20
     const made = await lr.json();
     const bySlug = new Map(made.map(x => [x.slug, x.id]));
     const prods = chunk.map((p, j) => ({ product_line_id: bySlug.get(lines[j].slug), name: p.name, price_usd: p.price, is_verified: true,
-      deleted_at: p.gate === "unsure" ? now : null,             // hidden until Symone says yes in Needs review
-      metadata: { source: "brand_backfill", source_url: p.url, external_id: p.external_id, image_hint: p.image, shades: p.shades, backfill_at: now, ...(p.gate === "unsure" ? { held: "pending" } : {}) } }))
+      deleted_at: waits(p) ? now : null,
+      metadata: { source: "brand_backfill", source_url: p.url, external_id: p.external_id, image_hint: p.image, shades: p.shades, backfill_at: now, ...(waits(p) ? { held: "pending" } : {}), ...(p.near ? { held_match: p.near } : {}) } }))
       .filter(x => x.product_line_id);
     const pr = await sb(`/rest/v1/products`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(prods) });
-    if (!pr.ok) { errors.push(`products: HTTP ${pr.status} ${(await pr.text()).slice(0, 120)}`); continue; }
-    added += prods.filter(x => !x.deleted_at).length;
+    if (pr.ok) { added += prods.filter(x => !x.deleted_at).length; continue; }
+    errors.push(`products: HTTP ${pr.status} ${(await pr.text()).slice(0, 120)}`);
+    if (pr.status !== 409) continue;
+    // a listing in this batch is already in: add the rest one by one, and hide the empty line of any that's refused
+    for (const x of prods) {
+      const one = await sb(`/rest/v1/products`, { method: "POST", headers: { Prefer: "return=minimal" }, body: JSON.stringify(x) });
+      if (one.ok) { if (!x.deleted_at) added++; }
+      else {
+        if (one.status === 409) skipped["already in catalog"]++;
+        await sb(`/rest/v1/product_lines?id=eq.${x.product_line_id}`, { method: "PATCH", headers: { Prefer: "return=minimal" }, body: JSON.stringify({ deleted_at: now }) }).catch(() => {});
+      }
+    }
   }
   const status = errors.length && !added ? "error" : "done";
   await record({ status, platform, site, found: list.length, added, skipped: Object.values(skipped).reduce((a, b) => a + b, 0), detail: { skipped, held, mixed } });

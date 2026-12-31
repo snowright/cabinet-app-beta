@@ -1387,6 +1387,7 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
   const [cat, setCat]     = useState(CATEGORIES.some(c => c.id === initialCat) ? initialCat : "skincare");
   const [busy, setBusy]   = useState(false);
   const [suggest, setSuggest] = useState(null);
+  const [brandAsk, setBrandAsk] = useState(null);   // the brand looks misspelled: the spelling we'd suggest
   const [shadeFor, setShadeFor] = useState(null);   // picked product that takes a shade: ask which one before adding
   const [shade, setShade] = useState("");
   const finish = (p) => { if (askShade && !toWishlist && needsShade(p)) { setShadeFor(p); return; } onAdded(p); onClose(); };
@@ -1398,9 +1399,10 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
     const { data } = await supabase.from("products").select("id, name, price_usd, image_url, product_lines ( name, category, brands ( name ) )").eq("id", id).maybeSingle();
     return data ? toCardProduct(data) : null;
   };
-  const create = async () => {
+  // chosenBrand = they answered "Is the brand…?": save exactly that spelling
+  const create = async (chosenBrand = null) => {
     setBusy(true);
-    const { data, error } = await supabase.rpc("submit_product", { p_brand: brand, p_name: name, p_category: cat });
+    const { data, error } = await supabase.rpc("submit_product", { p_brand: chosenBrand || brand, p_name: name, p_category: cat, ...(chosenBrand ? { p_brand_exact: true } : {}) });
     if (error) { setBusy(false); toastError(addErrorMsg(error, "Couldn't add — try again")); return; }
     const p = await loadProduct(data?.[0]?.product_id);
     setBusy(false);
@@ -1409,6 +1411,23 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
       if (!data?.[0]?.matched && !p.image_url) findImageFor(p.id);   // fills in the photo shortly after
       if (!data?.[0]?.matched) fillBrandFor(p.id);
     }
+  };
+  // A brand that's new to us might be a typo: ask before it becomes a brand for everyone. Never blocks adding.
+  const checkBrand = async () => {
+    setBusy(true);
+    let ask = null;
+    try {
+      const { data: hits, error } = await supabase.rpc("resolve_brand", { p_brand: brand.trim() });
+      const hit = hits?.[0];
+      if (hit?.how === "fuzzy") ask = hit.name;
+      else if (!hit && !error) {
+        const { data: { session } } = await supabase.auth.getSession();
+        const r = await fetch("/api/check-brand", { method: "POST", signal: AbortSignal.timeout(8000), headers: { "Content-Type": "application/json", Authorization: "Bearer " + session?.access_token }, body: JSON.stringify({ brand, product: name }) });
+        if (r.ok) ask = (await r.json()).suggestion || null;
+      }
+    } catch {}
+    if (ask) { setBusy(false); setSuggest(null); setBrandAsk(ask); return; }
+    create();
   };
   const submit = async () => {
     if (brand.trim().length < 2 || name.trim().length < 2) { toastError("Add the brand and product name"); return; }
@@ -1419,17 +1438,22 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
     const bk = (b) => String(b || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
     // likely already exists — ask first. Another brand's product only when the names are close (≥ 0.6), same rule as scans
     if (top && top.score >= (bk(top.brand) === bk(brand) ? 0.5 : 0.6)) { setSuggest(top); return; }
-    create();
+    checkBrand();
   };
 
   return (
     <BottomSheet onClose={onClose} padding="4px 20px 28px" footer={
       shadeFor
         ? <button onClick={addWithShade} style={{ width: "100%", height: 50, background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 15, fontWeight: 500 }}>{shade.trim() ? `Add ${shade.trim()}` : "Add without a shade"}</button>
+      : brandAsk
+        ? <div style={{ display: "flex", gap: 8 }}>
+            <button disabled={busy} onClick={() => create(brandAsk)} style={{ flex: 1, minHeight: 50, padding: "8px 12px", background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>{busy ? "Adding…" : "Yes, use that"}</button>
+            <button disabled={busy} onClick={() => create(brand.trim())} style={{ flex: 1, minHeight: 50, padding: "8px 12px", background: "#F0EDE8", color: "#555", border: "none", borderRadius: 12, fontSize: 14 }}>No, keep mine</button>
+          </div>
       : suggest
         ? <div style={{ display: "flex", gap: 8 }}>
             <button disabled={busy} onClick={async () => { setBusy(true); const p = await loadProduct(suggest.product_id); setBusy(false); if (p) finish(p); else toastError("Couldn't load that one — try again"); }} style={{ flex: 1, height: 50, background: "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 14, fontWeight: 500 }}>Yes, that's it</button>
-            <button disabled={busy} onClick={create} style={{ flex: 1, height: 50, background: "#F0EDE8", color: "#555", border: "none", borderRadius: 12, fontSize: 14 }}>No, add mine</button>
+            <button disabled={busy} onClick={checkBrand} style={{ flex: 1, height: 50, background: "#F0EDE8", color: "#555", border: "none", borderRadius: 12, fontSize: 14 }}>No, add mine</button>
           </div>
         : <button disabled={busy} onClick={submit} style={{ width: "100%", height: 50, background: busy ? "#AAA" : "#1A1A1A", color: "#FFF", border: "none", borderRadius: 12, fontSize: 15, fontWeight: 500 }}>{busy ? "Checking…" : toWishlist ? "Save to my wishlist" : "Add to my cabinet"}</button>
     } keepFooter>
@@ -1442,6 +1466,12 @@ function AddItYourselfSheet({ initialName = "", initialBrand = "", initialCat = 
             <ProductText product={shadeFor} />
           </div>
           <label style={{ display: "block" }}><span style={label}>Which shade?</span><input autoFocus value={shade} onChange={e => setShade(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addWithShade(); }} placeholder="e.g. Chestnut" style={field} /></label>
+        </div>
+      ) : brandAsk ? (
+        <div style={{ background: "#F7F4F0", borderRadius: 14, padding: 14 }}>
+          <div style={{ fontSize: 13, color: "#555", marginBottom: 6 }}>Is the brand…</div>
+          <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 24, fontWeight: 600, color: "#1A1A1A" }}>{brandAsk}?</div>
+          <div style={{ fontSize: 13, color: "#6F6F6F", marginTop: 6 }}>You typed “{brand.trim()}”.</div>
         </div>
       ) : suggest ? (
         <div style={{ background: "#F7F4F0", borderRadius: 14, padding: 14 }}>
