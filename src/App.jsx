@@ -5390,14 +5390,17 @@ function InvitedLanding({ status, onAccept, onSignIn }) {
   const count = status?.product_count || 0;
   const more = Math.max(0, count - pics.length);
   const rise = (d) => ({ animation: `rise 0.5s ease ${d}s both` });
-  const tile = { flex: 1, aspectRatio: "3 / 4", borderRadius: 14, background: "#1F1A16", border: "1px solid #2C2520", overflow: "hidden" };
+  const tile = { flex: 1, height: "100%", borderRadius: 14, background: "#1F1A16", border: "1px solid #2C2520", overflow: "hidden" };
   return (
-    <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", background: "#0F0D0B", color: "#FDFAF7", fontFamily: "'Jost', sans-serif", padding: "calc(40px + env(safe-area-inset-top)) 28px calc(28px + env(safe-area-inset-bottom))" }}>
-      <style>{`@keyframes rise { from { opacity: 0; transform: translateY(12px) } to { opacity: 1; transform: none } } @keyframes landPop { 0% { transform: scale(.6); opacity: 0 } 70% { transform: scale(1.06) } 100% { transform: scale(1); opacity: 1 } } @media (prefers-reduced-motion: reduce) { .inv * { animation: none !important } }`}</style>
-      <div className="inv" style={{ flex: 1, display: "flex", flexDirection: "column" }}>
+    <>
+    {/* One screen, no scrolling (B63, Dec 30): fixed to the visible viewport, drags do nothing, and the
+        type, gaps and tiles shrink with the screen height so everything fits even with Chrome's bars showing. */}
+    <div style={{ position: "fixed", inset: 0, height: "100dvh", overflow: "hidden", overscrollBehavior: "none", touchAction: "none", display: "flex", flexDirection: "column", background: "#0F0D0B", color: "#FDFAF7", fontFamily: "'Jost', sans-serif", padding: "calc(clamp(16px, 4dvh, 40px) + env(safe-area-inset-top)) 28px calc(clamp(16px, 3dvh, 28px) + env(safe-area-inset-bottom))" }}>
+      <style>{`@keyframes rise { from { opacity: 0; transform: translateY(12px) } to { opacity: 1; transform: none } } @keyframes landPop { 0% { transform: scale(.6); opacity: 0 } 70% { transform: scale(1.06) } 100% { transform: scale(1); opacity: 1 } } @media (prefers-reduced-motion: reduce) { .inv * { animation: none !important } } @media (max-height: 640px) { .inv-tiles { display: none !important } }`}</style>
+      <div className="inv" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
         <div style={{ fontFamily: "'Cormorant Garamond', serif", fontSize: 30, fontWeight: 600, ...rise(0) }}>cabinet<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></div>
         {!status ? <div style={{ flex: 1 }} /> : <>
-          <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center", gap: 24, padding: "28px 0" }}>
+          <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", justifyContent: "center", gap: "clamp(12px, 2.6dvh, 24px)", padding: "clamp(10px, 3dvh, 28px) 0" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 14, animation: "landPop 0.6s cubic-bezier(.34,1.56,.64,1) 0.15s both" }}>
               <div style={{ borderRadius: "50%", boxShadow: "0 0 0 4px #0F0D0B, 0 0 0 5px #3A322B" }}><Avatar avatarUrl={status.avatar_url} initials={initials} size={68} /></div>
               <div>
@@ -5405,10 +5408,10 @@ function InvitedLanding({ status, onAccept, onSignIn }) {
                 <div style={{ fontSize: 15, color: "#C8B8A2", marginTop: 2 }}>@{status.username}{count ? ` · ${count} product${count === 1 ? "" : "s"}` : ""}</div>
               </div>
             </div>
-            <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: 44, fontWeight: 600, lineHeight: 1.02, letterSpacing: "-0.01em", ...rise(0.25) }}>{first} invited you to cabinet<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h1>
+            <h1 style={{ margin: 0, fontFamily: "'Cormorant Garamond', serif", fontSize: "clamp(32px, 5.4dvh, 44px)", fontWeight: 600, lineHeight: 1.02, letterSpacing: "-0.01em", ...rise(0.25) }}>{first} invited you to cabinet<span style={{ color: "#C8B8A2", fontStyle: "italic" }}>.</span></h1>
             <p style={{ margin: 0, fontSize: 15, lineHeight: 1.55, color: "#A8A097", ...rise(0.35) }}>See the products {first} actually uses, finishes and rebuys. Add yours and see who shares your skin and hair.</p>
             {pics.length > 0 && (
-              <div aria-hidden="true" style={{ display: "flex", gap: 8, ...rise(0.45) }}>
+              <div aria-hidden="true" className="inv-tiles" style={{ display: "flex", gap: 8, height: "clamp(84px, 16dvh, 134px)", ...rise(0.45) }}>
                 {pics.map((src, i) => <span key={i} style={tile}><img src={src} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} /></span>)}
                 {more > 0 && <span style={{ ...tile, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'DM Mono', monospace", fontSize: 11, color: "#8C8278" }}>+{more}</span>}
               </div>
@@ -5421,8 +5424,9 @@ function InvitedLanding({ status, onAccept, onSignIn }) {
           </div>
         </>}
       </div>
-      {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
     </div>
+    {policy && <PolicySheet tab={policy} onClose={() => setPolicy(null)} />}
+    </>
   );
 }
 
