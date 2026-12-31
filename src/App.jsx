@@ -686,7 +686,7 @@ function CompactCard({ product, onClick, isOwn, repurchaseStatus, badge = null, 
           ? <div style={{ ...corner, background: "rgba(74,124,89,0.18)", border: "1px solid rgba(74,124,89,0.3)", backdropFilter: "blur(6px)", WebkitBackdropFilter: "blur(6px)", fontSize: 10, color: "#4A7C59" }}>↻</div>
           : repurchaseStatus === "discontinued"
           ? <div style={{ ...corner, background: "rgba(160,140,128,0.15)", border: "1px solid rgba(160,140,128,0.25)", backdropFilter: "blur(6px)", WebkitBackdropFilter: "blur(6px)", fontSize: 9, color: "#A08C80" }}>✕</div>
-          : isOwn && <div style={{ ...corner, background: "rgba(160,140,128,0.06)", border: "1px dashed rgba(160,140,128,0.25)", fontSize: 9, color: "#C8C0B8", opacity: 0.5 }}>?</div>}
+          : null}
         <CardShadeDot product={product} />
       </div>
       <div style={{ padding: "6px 8px 8px", height: 60, boxSizing: "border-box", overflow: "hidden" }}>
